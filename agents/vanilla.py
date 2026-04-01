@@ -20,7 +20,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from utils.agent_utils import(
-    DEFAULT_RUNNABLE_CONFIG,
     create_model,
     DataAgentContext,
     DataAgentState,
@@ -39,6 +38,10 @@ from utils.db_utils import (
 
 from tools.query_db import query_db
 from tools.execute_python import execute_python
+
+
+def get_vanilla_config():
+    return {"configurable": {"thread_id": f"vanilla_agent"}, "recursion_limit": 10000}
 
 
 system_msg = """You are a data analysis agent. Your task is to answer the user's query using data from multiple databases. 
@@ -66,7 +69,7 @@ You **must** strictly follow these rules:
 - When you have obtained enough information to answer the user's query, output a single plain-text message containing the final answer."""
 
 
-def create_vanilla_agent(chat_model, tools, model_call_limit, system_prompt, agent_name="vanilla", checkpointer=InMemorySaver()):
+def create_vanilla_agent(chat_model, tools, model_call_limit, system_prompt, agent_name, checkpointer):
     return create_agent(
         model=chat_model,
         name=agent_name,
@@ -97,6 +100,8 @@ async def run(model: str, model_call_limit: int, query_path: Path):
         tools=[query_db, execute_python],
         model_call_limit=model_call_limit,
         system_prompt=system_msg,
+        agent_name="vanilla",
+        checkpointer=InMemorySaver(),
     )
     
     session_id = f"{Path(__file__).stem}/{model.split('/')[-1]}/{query_path.parent.name}/{query_path.stem}/{get_timestamp()}"
@@ -107,7 +112,7 @@ async def run(model: str, model_call_limit: int, query_path: Path):
         final_state: DataAgentState = await vanilla_agent.ainvoke(
             input=DataAgentState(messages=[HumanMessage(content=f"QUERY: {query.strip()}\nDATABASES: {', '.join([f'{name}({info['db_type']})' for name, info in db_config.items()])}")]),
             context=DataAgentContext(db_config=db_config, session_id=session_id, agent_id="vanilla"),
-            config=DEFAULT_RUNNABLE_CONFIG,
+            config=get_vanilla_config(),
         )
         end_ts = get_timestamp()
 
@@ -126,7 +131,7 @@ async def run(model: str, model_call_limit: int, query_path: Path):
         with open(get_session_path(session_id) / "error.txt", "w") as f:
             f.write(error_msg)
         
-        last_state = list(vanilla_agent.get_state_history(config=DEFAULT_RUNNABLE_CONFIG))[0]
+        last_state = list(vanilla_agent.get_state_history(config=get_vanilla_config()))[0]
         messages = last_state.values['messages']
         with open(get_session_path(session_id) / "messages.txt", "w") as f:
             # f.write("\n\n".join([msg.pretty_repr() for msg in messages]))
@@ -146,7 +151,7 @@ async def run(model: str, model_call_limit: int, query_path: Path):
         
         try:
             with open(get_session_path(session_id) / "checkpoints.pkl", "wb") as f:
-                pickle.dump(list(vanilla_agent.get_state_history(config=DEFAULT_RUNNABLE_CONFIG)), f)
+                pickle.dump(list(vanilla_agent.get_state_history(config=get_vanilla_config())), f)
         except Exception as e:
             logging.warning(f"Error saving checkpoints: {type(e).__name__}: {str(e)}")
 

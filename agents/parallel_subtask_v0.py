@@ -21,7 +21,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from utils.agent_utils import(
-    DEFAULT_RUNNABLE_CONFIG,
     create_model,
     pretty_messages_repr,
     DataAgentContext,
@@ -40,6 +39,9 @@ from utils.db_utils import (
 )
 from tools.query_db import query_db
 from tools.execute_python import execute_python
+
+def get_master_config():
+    return {"configurable": {"thread_id": "master_agent"}, "recursion_limit": 10000}
 
 
 master_system_msg = """You are a data analysis agent. Your task is to answer the user's query using data from multiple databases. 
@@ -246,7 +248,7 @@ async def run(model: str, per_model_call_limit: int, query_path: Path):
         final_state: DataAgentState = await master_agent.ainvoke(
             input=DataAgentState(messages=[HumanMessage(content=f"QUERY: {query.strip()}\n\nDATABASES: {', '.join([f'{name}({info['db_type']})' for name, info in db_config.items()])}")]),
             context=DataAgentContext(db_config=db_config, session_id=session_id, agent_id="master_agent"),
-            config=DEFAULT_RUNNABLE_CONFIG,
+            config=get_master_config(),
         )
         end_ts = get_timestamp()
         
@@ -274,7 +276,7 @@ async def run(model: str, per_model_call_limit: int, query_path: Path):
         with open(get_session_path(session_id) / "error.txt", "w") as f:
             f.write(error_msg)
 
-        last_state = list(master_agent.get_state_history(config=DEFAULT_RUNNABLE_CONFIG))[0]
+        last_state = list(master_agent.get_state_history(config=get_master_config()))[0]
         messages = last_state.values['messages']
         with open(get_session_path(session_id) / "master_agent_messages.txt", "w") as f:
             # f.write("\n\n".join([msg.pretty_repr() for msg in messages]))
@@ -303,7 +305,7 @@ async def run(model: str, per_model_call_limit: int, query_path: Path):
         
         try:
             with open(get_session_path(session_id) / "master_agent_checkpoints.pkl", "wb") as f:
-                pickle.dump(list(master_agent.get_state_history(config=DEFAULT_RUNNABLE_CONFIG)), f)
+                pickle.dump(list(master_agent.get_state_history(config=get_master_config())), f)
             
             for db_name, subagent in subagents.items():
                 with open(get_session_path(session_id) / f"{db_name}_agent_checkpoints.pkl", "wb") as f:

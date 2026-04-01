@@ -22,7 +22,6 @@ from langchain_openai import AzureChatOpenAI
 
 from utils.tool_utils import get_timestamp
 
-DEFAULT_RUNNABLE_CONFIG = {"configurable": {"thread_id": "1"}, "recursion_limit": 10000} 
 
 
 class ToolArtifact(TypedDict):
