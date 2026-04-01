@@ -74,7 +74,7 @@ def master_vs_sub_time(checkpoint_pkl):
             if tc_name == "execute_python":
                 master_latency += latency
             else:
-                assert tc_name.startswith("ask_") and tc_name.endswith("_agent"), f"Unexpected tool call name {tc_name} for subagent call."
+                assert tc_name == 'query_subagent', f"Unexpected tool call name {tc_name} for subagent call."
                 subagents_sum_latency += latency
 
 
@@ -100,37 +100,44 @@ if __name__ == "__main__":
     dataset_dir = Path("/home/ruiying/DataAgentBench-local")
     query_list = [ # threshL gemini-3-pro 0 < pass@1 < 0.1
         "query_bookreview/query2",
-        "query_crmarenapro/query2",
-        "query_crmarenapro/query6",
-        "query_crmarenapro/query7",
-        "query_stockmarket/query5",
+        "query_crmarenapro/query1",
+        "query_crmarenapro/query3",
+        "query_crmarenapro/query4",
+        "query_crmarenapro/query5",
+        "query_crmarenapro/query9",
+        "query_crmarenapro/query11",
+        "query_PANCANCER_ATLAS/query2",
+        "query_stockindex/query1",
+        "query_stockmarket/query1",
+        "query_yelp/query6",
     ]
 
-    llm_model = "gpt-5"
-    arch = "parallel_subtask"
+    llm_model = "gpt-5.4"
+    for arch in [
+        'parallel_subtask_v1',
+        # 'vanilla',
+    ]:
+        for q in query_list:
+            query_dir = dataset_dir / q
+            result_dir = Path(__file__).parent.parent / "results" / arch / llm_model / q
+            trial_folders = list(result_dir.iterdir())
 
-    for q in query_list:
-        query_dir = dataset_dir / q
-        result_dir = Path(__file__).parent.parent / "results" / arch / llm_model / q
-        trial_folders = list(result_dir.iterdir())
+            master_latency_list = []
+            subagents_sum_latency_list = []
+            e2e_duration_list = []
+            for trial_folder in trial_folders:
+                checkpoint_file = trial_folder / "master_agent_checkpoints.pkl"
+                if not checkpoint_file.exists():
+                    logging.getLogger(__name__).warning(f"⚠️ {checkpoint_file} not found")
+                    continue
+                master_latency, subagents_sum_latency, e2e_duration = master_vs_sub_time(checkpoint_file)
+                master_latency_list.append(master_latency)
+                subagents_sum_latency_list.append(subagents_sum_latency)
+                e2e_duration_list.append(e2e_duration)
+            
+            avg_master_latency = sum(master_latency_list)/len(master_latency_list) if master_latency_list else float('nan')
+            avg_subagents_sum_latency = sum(subagents_sum_latency_list)/len(subagents_sum_latency_list) if subagents_sum_latency_list else float('nan')
+            avg_e2e_duration = sum(e2e_duration_list)/len(e2e_duration_list) if e2e_duration_list else float('nan')
 
-        master_latency_list = []
-        subagents_sum_latency_list = []
-        e2e_duration_list = []
-        for trial_folder in trial_folders:
-            checkpoint_file = trial_folder / "master_agent_checkpoints.pkl"
-            if not checkpoint_file.exists():
-                logging.getLogger(__name__).warning(f"⚠️ {checkpoint_file} not found")
-                continue
-            master_latency, subagents_sum_latency, e2e_duration = master_vs_sub_time(checkpoint_file)
-            master_latency_list.append(master_latency)
-            subagents_sum_latency_list.append(subagents_sum_latency)
-            e2e_duration_list.append(e2e_duration)
-        
-        avg_master_latency = sum(master_latency_list)/len(master_latency_list) if master_latency_list else float('nan')
-        avg_subagents_sum_latency = sum(subagents_sum_latency_list)/len(subagents_sum_latency_list) if subagents_sum_latency_list else float('nan')
-        avg_e2e_duration = sum(e2e_duration_list)/len(e2e_duration_list) if e2e_duration_list else float('nan')
+            print(f"Arch: {arch}, Model: {llm_model}, Trials: {len(master_latency_list)}\n- {q}: Master Latency Ratio: {avg_master_latency:.2f}, Subagents Speedup: {avg_subagents_sum_latency:.2f}, E2E Speedup: {avg_e2e_duration:.2f}")
 
-        print(f"{q},{avg_master_latency:.2f},{avg_subagents_sum_latency:.2f},{avg_e2e_duration:.2f}")
-
-        # print(f"Arch: {arch}, Model: {llm_model}, Trials: {len(trial_folders)}\n- {q}: Master Latency: {avg_master_latency:.2f}s, Subagents Sum Latency: {avg_subagents_sum_latency:.2f}s, E2E Duration: {avg_e2e_duration:.2f}s")
