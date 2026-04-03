@@ -49,28 +49,22 @@ def validate_per_answer(query_dir: Path, llm_answer: str, reason: str=None):
 if __name__ == "__main__":
     dataset_dir = Path("/home/ruiying/DataAgentBench-local")
     query_list = [ # threshL gemini-3-pro 0 < pass@1 < 0.1
-        # "query_bookreview/query1",
-        # # "query_crmarenapro/query3",
-        # # "query_crmarenapro/query8",
-        # # "query_DEPS_DEV_V1/query2",
-        # # "query_GITHUB_REPOS/query1",
-        # # "query_stockmarket/query2",
-        # "query_yelp/query2",
-        # "query_yelp/query3",
-        # "query_yelp/query4",
-        # # "query_yelp/query5",
-        # "query_yelp/query7",
         "query_bookreview/query2",
-        "query_crmarenapro/query2",
-        "query_crmarenapro/query6",
-        "query_crmarenapro/query7",
-        "query_stockmarket/query5",
+        "query_crmarenapro/query1",
+        "query_crmarenapro/query3",
+        "query_crmarenapro/query4",
+        "query_crmarenapro/query5",
+        "query_crmarenapro/query9",
+        "query_crmarenapro/query11",
+        "query_PANCANCER_ATLAS/query2",
+        "query_stockindex/query1",
+        "query_stockmarket/query1",
+        "query_yelp/query6",
     ]
 
-    llm_model = "gpt-5"
-    # arch = "vanilla"
-    arch = "parallel_subtask"
-    # arch = "vanilla"
+    llm_model = "gpt-5.4"
+    arch = "vanilla"
+    # arch = "parallel_subtask_v1"
 
     for q in query_list:
         query_dir = dataset_dir / q

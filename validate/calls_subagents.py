@@ -1,0 +1,74 @@
+import pickle
+import json
+from langgraph.types import StateSnapshot
+from langchain.messages import ToolMessage, HumanMessage, AIMessage, SystemMessage, AnyMessage
+from langchain_core.messages.base import BaseMessage
+from pathlib import Path
+import logging
+import sys
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import ModelRetryMiddleware, ModelCallLimitMiddleware, ToolRetryMiddleware, AgentMiddleware, ToolCallLimitMiddleware
+from langchain.tools import tool, ToolRuntime
+from langchain.agents.middleware.types import ResponseT, ContextT
+from langchain.chat_models import init_chat_model
+from langchain.messages import ToolMessage, HumanMessage, AIMessage, SystemMessage, AnyMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+sys.path.append(str(Path(__file__).absolute().parent.parent))
+
+def calls_per_agent(pickle_file):
+    with open(pickle_file, "rb") as f:
+        messages = list(pickle.load(f))
+
+    model_calls = [msg for msg in messages if isinstance(msg, AIMessage)]
+    tool_calls = [msg for msg in messages if isinstance(msg, ToolMessage)]
+    return len(model_calls), len(tool_calls)
+
+
+
+if __name__ == "__main__":
+    dataset_dir = Path("/home/ruiying/DataAgentBench-local")
+    query_list = [ # threshL gemini-3-pro 0 < pass@1 < 0.1
+        "query_bookreview/query2",
+        "query_crmarenapro/query1",
+        "query_crmarenapro/query3",
+        "query_crmarenapro/query4",
+        "query_crmarenapro/query5",
+        "query_crmarenapro/query9",
+        "query_crmarenapro/query11",
+        "query_PANCANCER_ATLAS/query2",
+        "query_stockindex/query1",
+        "query_stockmarket/query1",
+        "query_yelp/query6",
+    ]
+
+    llm_model = "gpt-5.4"
+
+    for arch in [
+        "parallel_subtask_v1",
+        "vanilla",
+    ]:
+        for q in query_list:
+            query_dir = dataset_dir / q
+            result_dir = Path(__file__).parent.parent / "results" / arch / llm_model / q
+            trial_folders = sorted(list(result_dir.iterdir()))
+
+            model_calls_list = []
+            tool_calls_list = []
+            for trial_folder in trial_folders:
+                for pickle_file in trial_folder.glob("*.pkl"):
+                    if pickle_file.name == "master_agent_checkpoints.pkl":
+                        continue
+                    model_calls, tool_calls = calls_per_agent(pickle_file.resolve())
+
+                    model_calls_list.append(model_calls)
+                    tool_calls_list.append(tool_calls)
+
+                    
+
+            avg_model_calls = sum(model_calls_list)/len(model_calls_list) if model_calls_list else float('nan')
+            avg_tool_calls = sum(tool_calls_list)/len(tool_calls_list) if tool_calls_list else float('nan')
+            print(f"Arch: {arch}, Model: {llm_model}, Trials: {len(tool_calls_list)}\n- {q}: Model Calls: {avg_model_calls:.2f}, Tool Calls: {avg_tool_calls:.2f}")
+
