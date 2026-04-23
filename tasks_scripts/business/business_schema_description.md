@@ -24,7 +24,7 @@ The table is accurate and fully clean — anything that may appear anomalous (e.
 
 **Notes**
 - No primary key; a zip prefix may appear in multiple rows (different lat/lng points within the same postal zone).
-- The same zip prefix can be shared by more than one city name (accent variants, or genuinely different neighbourhoods in the same zone).
+- The same ZIP code prefix may correspond to multiple city names (due to accent variants or genuinely different neighborhoods within the same zone). The latitude and longitude for a given (zip_code_prefix, state, city) are determined from rows in the geolocation table that exactly match all three attributes. If multiple matches exist, use the average of their coordinates as the location.
 
 
 ---
@@ -67,7 +67,7 @@ One row per employee.
 
 
 **Notes**
-- If remote work allowed, the company's employees may live anywhere.
+- If remote work is allowed, employees may live anywhere. Otherwise, they must reside within 100 km of their company.
 
 
 ### `salary`
