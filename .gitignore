@@ -1,6 +1,20 @@
 mlflow.db
 results/
 test/
+.history/
+claude_tasks/
+codex_tasks/
+tasks_scripts/business
+tasks_scripts/ecommerce
+tasks_scripts/stockmarket
+tasks_scripts/tpch_250mb
+tasks_scripts/*.py
+tasks_scripts/*.db
+tasks_scripts/*.duckdb
+tasks_scripts/*.out*
+tasks_scripts/tpcds/*/*.duckdb
+tasks_scripts/tpcds/settings.local.json
+
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
