@@ -84,13 +84,18 @@ def haversine(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
 
 
 def gen_phone(state: str) -> str:
-    """Brazilian mobile phone: +55 (DDD) 9XXXX-XXXX."""
-    ddd    = random.choice(STATE_DDD.get(state, ["11"]))
-    digits = "9" + "".join(str(random.randint(0, 9)) for _ in range(8))
-    return f"+55 ({ddd}) {digits[:5]}-{digits[5:]}"
+    """Brazilian mobile phone: +55 (DDD) 9XXXX-XXXX, guaranteed unique."""
+    ddd = random.choice(STATE_DDD.get(state, ["11"]))
+    while True:
+        digits = "9" + "".join(str(random.randint(0, 9)) for _ in range(8))
+        candidate = f"+55 ({ddd}) {digits[:5]}-{digits[5:]}"
+        if candidate not in _used_phones:
+            _used_phones.add(candidate)
+            return candidate
 
 
 _used_emails: set = set()
+_used_phones: set = set()
 
 def gen_email(gender: str) -> str:
     """
@@ -313,7 +318,7 @@ CREATE TABLE employee (
     cid                     INTEGER NOT NULL REFERENCES company(company_id),
     age                     INTEGER NOT NULL,
     email                   TEXT    NOT NULL UNIQUE,
-    phone                   TEXT    NOT NULL,
+    phone                   TEXT    NOT NULL UNIQUE,
     gender                  TEXT    NOT NULL,
     address_city            TEXT    NOT NULL,
     address_state           TEXT    NOT NULL,
