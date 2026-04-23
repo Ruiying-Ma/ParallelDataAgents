@@ -1,0 +1,1 @@
+Investigate business.sqlite for any hidden anomaly. Explore multiple hypotheses about what form the anomaly might take, validate each one against the data, and report the anomaly pattern you find along with all affected entries.
