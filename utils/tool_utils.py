@@ -58,8 +58,8 @@ def serialize(obj):
             return "<Unserializable object>"
         
 
-def pretty_repr(result_df: pd.DataFrame, use_header: bool):
-    row_thresh = 1000
+def pretty_repr(result_df: pd.DataFrame, use_header: bool, row_thresh=1000, car_thresh=10000):
+    row_thresh = row_thresh
     truncate_rows = (len(result_df) > row_thresh)
     df = result_df.head(row_thresh) if truncate_rows else result_df
 
@@ -68,7 +68,7 @@ def pretty_repr(result_df: pd.DataFrame, use_header: bool):
     else:
         result = serialize(df.to_numpy())
     
-    char_thresh = 10000
+    char_thresh = car_thresh
     pretty_result = pformat(result, width=120, compact=True).strip()
     if (len(pretty_result) > char_thresh) or (truncate_rows == True):
         pretty_result = pretty_result[:char_thresh].strip() + "\n... (truncated)"
@@ -78,8 +78,8 @@ def pretty_repr(result_df: pd.DataFrame, use_header: bool):
 
 
 
-def pretty_print(result_df: pd.DataFrame, use_header: bool):
-    print(pretty_repr(result_df, use_header), file=sys.stdout, flush=True)
+def pretty_print(result_df: pd.DataFrame, use_header: bool, row_thresh=1000, car_thresh=10000):
+    print(pretty_repr(result_df, use_header, row_thresh=row_thresh, car_thresh=car_thresh), file=sys.stdout, flush=True)
 
 
 def _get_root_path():
@@ -123,3 +123,21 @@ def to_filename(s: str, max_length: int = 255) -> str:
     
     # Trim length
     return s[:max_length] or "untitled"
+
+def get_agent_name(db_name: str):
+    return f"{db_name}_agent"
+
+def format_result_df_name(agent_name, file_path):
+    return f"{agent_name.replace('_agent', '')}_{file_path.stem}"
+
+def get_map_result_dfs_paths(db_config, session_id):
+    agent_list = ["master_agent"] + [get_agent_name(db_name) for db_name in db_config.keys()]
+    map_result_dfs_paths = dict() # {result_df_name: result_df_path, ...}
+    for agent_name in agent_list:
+        agent_path = get_agent_path(session_id, agent_name)
+        if agent_path.exists():
+            for file in agent_path.iterdir():
+                if file.is_file() and file.name.endswith(".parquet"):
+                    result_df_name = format_result_df_name(agent_name, file)
+                    map_result_dfs_paths[result_df_name] = file
+    return map_result_dfs_paths

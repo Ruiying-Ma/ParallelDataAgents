@@ -18,7 +18,7 @@ query_db_schema = {
 - For SQL databases (PostgreSQL, SQLite, DuckDB), the query should be a valid SQL query string. 
 - For PostgreSQL, unquoted table and column names are automatically converted to lowercase. If your table or column names contain uppercase or mixed-case letters, wrap them in double quotes (") to preserve the exact casing. 
 - For MongoDB, the query should be a JSON string that includes the `collection` field to specify which collection to query, and optional `filter`, `projection`, and `limit` fields to specify the query parameters. To query the database schema, provide an empty JSON `{}` as the query, in which case the tool returns a list of all collection names in the database."""},
-        "result_name": {"type": "string", "description": "The name of the tool result, which will be used to refer to this result in later tool calls."},
+        "result_name": {"type": "string", "description": "The name of the tool result, which will be used to refer to this result in later tool calls. The name should reflect the content of the result to facilitate easier reference in later tool calls."},
     },
     "required": ["db_name", "query", "result_name"],
 }

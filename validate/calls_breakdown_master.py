@@ -5,6 +5,7 @@ from langchain.messages import ToolMessage, HumanMessage, AIMessage, SystemMessa
 from langchain_core.messages.base import BaseMessage
 from pathlib import Path
 import logging
+logging.basicConfig(level=logging.INFO)
 import sys
 
 from langchain.agents import create_agent
@@ -38,7 +39,7 @@ def calls_per_agent(pickle_file):
                 else: 
                     assert tc['name'].startswith("query_"), f"Unknown tool type found: {tc['name']}"
                     query_num += 1
-
+    logging.info({pickle_file.stem: {"model_calls": len(model_calls), "execute_calls": execute_num, "query_calls": query_num}})
     return query_num, execute_num
 
     
