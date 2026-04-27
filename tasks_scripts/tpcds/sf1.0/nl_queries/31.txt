@@ -1,0 +1,1 @@
+List counties where the percentage growth in web sales is consistently higher than the percentage growth in store sales between Q1→Q2 and between Q2→Q3 of 2000. Output the county, year, and the four growth ratios (web Q2/Q1, store Q2/Q1, web Q3/Q2, store Q3/Q2).

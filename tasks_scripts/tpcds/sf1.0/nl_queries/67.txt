@@ -1,0 +1,1 @@
+For store sales over a 12-month period (d_month_seq 1200 to 1211), compute the total sales (sum of sales_price × quantity) using an 8-dimensional ROLLUP across (category, class, brand, product name, year, quarter-of-year, month-of-year, store id). For each grouping, rank by total sales descending within category, returning rows whose rank within category is at most 100.

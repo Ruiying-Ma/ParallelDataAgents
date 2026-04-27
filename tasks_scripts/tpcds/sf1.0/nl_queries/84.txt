@@ -1,0 +1,1 @@
+List all customers living in 'Edgewood' city whose household income band's lower bound is at least 38,128 and upper bound is at most 88,128 (= 38128+50000), and who have at least one store-returns record matching the customer's demographics. Output customer id and concatenated 'last_name, first_name'.

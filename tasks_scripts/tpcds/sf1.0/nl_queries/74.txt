@@ -1,0 +1,1 @@
+Display customers (id, first name, last name) who had positive net-paid store sales AND positive net-paid web sales in 2001, where their year-over-year web-sales growth ratio (2002 net_paid / 2001 net_paid) exceeds their year-over-year store-sales growth ratio.

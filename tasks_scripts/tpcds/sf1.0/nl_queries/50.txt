@@ -1,0 +1,1 @@
+For each store (identified by store name, company id, street number, street name, street type, suite number, city, county, state, and zip code), count the number of items returned during August 2001, broken down into 5 day-range buckets based on (return date − sale date): up to 30 days, 31-60 days, 61-90 days, 91-120 days, and more than 120 days.

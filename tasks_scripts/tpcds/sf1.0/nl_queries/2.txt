@@ -1,0 +1,1 @@
+Report the ratios of weekly web and catalog sales increases from one year (2001) to the next year (2002) for each week. That is, compute the increase of Monday, Tuesday, ... Sunday sales from one year (2001) to the following (2002).

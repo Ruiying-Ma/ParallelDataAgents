@@ -1,0 +1,1 @@
+List all items and their current prices, sold through the catalog channel, from manufacturers (677, 940, 694, 808), with current price in the $30 range from $68 to $98, that had at least one inventory quantity-on-hand record between 100 and 500 during the 60-day period from 2000-02-01 to 2000-04-01.

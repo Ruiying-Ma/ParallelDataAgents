@@ -1,0 +1,1 @@
+For each item in specified categories (Sports, Books, Home) sold through stores during a 30-day period starting 1999-02-22, compute the total store-sales revenue (sum of ext_sales_price) and the ratio (×100) of that item's revenue to the total revenue of all items in the same class.

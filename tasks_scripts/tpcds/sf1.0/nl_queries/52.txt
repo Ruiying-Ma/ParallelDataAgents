@@ -1,0 +1,1 @@
+Report the total extended sales price for store sales in November 2000, grouped by year, brand id, and brand, considering only items with manager id = 1. Sort by year, then by total sales price descending, then by brand id.

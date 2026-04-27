@@ -1,0 +1,1 @@
+For store sales in November 1999 of items with manager id 28, calculate the total extended sales price grouped by brand id and brand. Order results by total sales price descending.

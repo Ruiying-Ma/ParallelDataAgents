@@ -1,0 +1,1 @@
+Find customers whose year-over-year web-sales growth ratio (2002 over 2001) is larger than their year-over-year store-sales growth ratio. Sales are measured as ext_list_price minus ext_discount_amt; only customers with positive sales in 2001 in both channels are considered.

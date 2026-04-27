@@ -1,0 +1,1 @@
+Categorize store sales transactions into 5 buckets by quantity sold (1-20, 21-40, 41-60, 61-80, 81-100). For each bucket, return the average extended discount amount if the bucket's transaction count exceeds a specified threshold (74129, 122840, 56580, 10097, and 165306 respectively); otherwise return the average net paid.

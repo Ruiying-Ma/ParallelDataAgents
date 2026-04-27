@@ -1,0 +1,1 @@
+Across all three channels (store, web, catalog), compute the count and total ext_sales_price of sales where a channel-specific key is NULL — store sales with NULL ss_store_sk, web sales with NULL ws_ship_customer_sk, catalog sales with NULL cs_ship_addr_sk — grouped by channel, the literal name of the null-checked column, year, quarter-of-year, and item category.

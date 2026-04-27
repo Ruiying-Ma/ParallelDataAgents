@@ -1,0 +1,1 @@
+Calculate the total store-sales quantity (SUM of ss_quantity) in 2000 across customers fitting one of three demographic profiles defined by combinations of marital status, education status, and sales-price range, and where their address is in one of three state groups (CO/OH/TX, OR/MN/KY, VA/CA/MS) with a corresponding net-profit range.

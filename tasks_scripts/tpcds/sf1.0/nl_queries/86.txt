@@ -1,0 +1,1 @@
+For web sales over a 12-month period (d_month_seq 1200 to 1211), aggregate sum(ws_net_paid) using ROLLUP on (category, class) — yielding per-(category, class), per-category (class null), and grand-total (both null) rows. Output total sum, category, class, the location-hierarchy level (sum of grouping bits), and the rank within parent group (rank by total_sum descending).

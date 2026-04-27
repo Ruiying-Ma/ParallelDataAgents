@@ -1,0 +1,1 @@
+Report sales, returns, and net profit (computed as gross profit minus net loss) in the store, catalog, and web channels for a 14-day window starting 2000-08-23. Rollup results by sales channel and channel-specific identifier (store id for store sales, catalog page id for catalog sales, and web site id for web sales).

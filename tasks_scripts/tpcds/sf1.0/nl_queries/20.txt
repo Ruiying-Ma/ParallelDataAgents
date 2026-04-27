@@ -1,0 +1,1 @@
+For each item in specified categories (Sports, Books, Home) sold through the catalog channel during a 30-day period starting 1999-02-22, compute the total catalog-sales revenue (extended sales price) and the ratio of that item's revenue to the total revenue of all items in the same class.

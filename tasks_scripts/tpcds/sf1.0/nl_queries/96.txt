@@ -1,0 +1,1 @@
+Compute the count of store-sales transactions at the store named 'ese' to customers with household dependent count = 7, made during the half-hour from 20:30 to 21:00 (t_hour=20 AND t_minute≥30).

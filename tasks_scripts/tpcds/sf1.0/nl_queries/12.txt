@@ -1,0 +1,1 @@
+Compute the revenue ratios across item classes: for each item in a list of given categories (Sports, Books, Home), during a 30-day time period starting 1999-02-22, sold through the web channel, compute the ratio of sales of that item to the sum of all of the sales in that item's class.

@@ -1,0 +1,1 @@
+Compute the total extended discount amount for catalog sales of items from a specific manufacturer (manufact_id 977) over a 90-day period starting 2000-01-27, including only sales whose discount exceeded 130% of the average discount of the same item in the same period.

@@ -1,0 +1,1 @@
+List all items and their current prices, sold through the store channel, from manufacturers (129, 270, 821, 423), with current price in the $30 range from $62 to $92, that had at least one inventory quantity-on-hand record between 100 and 500 during the 60-day period from 2000-05-25 to 2000-07-24.

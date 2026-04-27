@@ -1,0 +1,1 @@
+Report the total catalog sales, grouped by customer zip code, for customers in selected geographical regions (9 specific zip-code prefixes or states CA/WA/GA) or who made large purchases (sales price > $500) for Q2 2001.

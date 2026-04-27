@@ -1,0 +1,1 @@
+For store sales of items in the state of Tennessee (TN) during 2002 by male, single, college-educated customers, compute the average quantity, average list price, average coupon amount, and average sales price, grouped at three levels and unioned: (1) per item × state, (2) per item only (with state set to null), and (3) a grand total (both item and state set to null).
