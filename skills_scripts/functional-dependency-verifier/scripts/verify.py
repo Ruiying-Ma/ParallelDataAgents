@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+import sys
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+
+
+def make_connection():
+    DB_TYPE = os.environ["DB_TYPE"]
+    DB_PATH = os.environ["DB_PATH"]
+    if DB_TYPE == "duckdb":
+        import duckdb
+        return duckdb.connect(DB_PATH, read_only=True)
+    elif DB_TYPE == "sqlite":
+        import sqlite3
+        return sqlite3.connect(DB_PATH)
+    else:
+        raise ValueError(f"Unsupported DB_TYPE: {DB_TYPE!r}")
+
+
+def parse_ref(ref):
+    parts = ref.split(".")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid column reference {ref!r}: expected 'table.column'")
+    return parts[0], parts[1]
+
+
+def build_from_clause(tables, join_on):
+    if len(tables) == 1:
+        return tables[0]
+    from_clause = tables[0]
+    joined = {tables[0]}
+    for table in tables[1:]:
+        conditions = []
+        for left, right in join_on:
+            lt = parse_ref(left)[0]
+            rt = parse_ref(right)[0]
+            if (lt == table and rt in joined) or (rt == table and lt in joined):
+                conditions.append(f"{left} = {right}")
+        if not conditions:
+            raise ValueError(f"No join condition found for table {table!r}")
+        from_clause += f" JOIN {table} ON {' AND '.join(conditions)}"
+        joined.add(table)
+    return from_clause
+
+
+def verify_fd(pair):
+    attributes = pair["attributes"]
+    target = pair["target"]
+    join_on = pair.get("join_on", [])
+
+    tables = list(dict.fromkeys(parse_ref(r)[0] for r in attributes + [target]))
+    from_clause = build_from_clause(tables, join_on)
+    attrs_sql = ", ".join(attributes)
+    query = (
+        f"SELECT COUNT(*) FROM ("
+        f"SELECT {attrs_sql} FROM {from_clause} "
+        f"GROUP BY {attrs_sql} "
+        f"HAVING COUNT(DISTINCT {target}) > 1"
+        f") _violations"
+    )
+
+    conn = make_connection()
+    try:
+        count = conn.execute(query).fetchone()[0]
+    finally:
+        conn.close()
+
+    return count == 0
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("Usage: verify.py '<json_array>'", file=sys.stderr)
+        sys.exit(1)
+
+    pairs = json.loads(sys.argv[1])
+
+    with ThreadPoolExecutor() as executor:
+        results = list(executor.map(verify_fd, pairs))
+
+    print(results)
+
+
+if __name__ == "__main__":
+    main()
