@@ -8,7 +8,6 @@ tasks_scripts/business
 tasks_scripts/ecommerce
 tasks_scripts/stockmarket
 tasks_scripts/tpch_250mb
-<<<<<<< HEAD
 tasks_scripts/*.py
 tasks_scripts/*.db
 tasks_scripts/*.duckdb
@@ -16,21 +15,6 @@ tasks_scripts/*.out*
 tasks_scripts/tpcds/*/*.duckdb
 tasks_scripts/tpcds/settings.local.json
 
-=======
-tasks_scripts/tpcds/sf1.0/*.duckdb
-tasks_scripts/tpcds/sf1.0/nl_queries_randomly_shuffled.md
-tasks_scripts/tpcds/*.py
-tasks_scripts/tpcds/*.sql
-tasks_scripts/tpcds/*.pdf
-tasks_scripts/tpcds/*.txt
-tasks_scripts/tpcds/*.json
-!tasks_scripts/tpcds/generate_tpcds.py
-tasks_scripts/*.py
-tasks_scripts/*.db
-tasks_scripts/*.out*
-
-spider2/
->>>>>>> 506f9c7 (update)
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

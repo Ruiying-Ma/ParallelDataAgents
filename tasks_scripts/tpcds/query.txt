@@ -1,0 +1,49 @@
+Investigate the dataset stored in business.duckdb in the current folder for any hidden anomaly.
+You may reference table schemas in table_schemas.md.
+At the outset, generate a comprehensive set of hypotheses describing potential anomaly patterns. Assign each hypothesis to a dedicated sub-agent, with each sub-agent responsible for validating a single hypothesis against the data.
+Report any confirmed anomaly along with all affected entries. 
+Any detected anomaly must originate from the data itself and must not be attributed to external sources.
+Once all sub-agents have completed their validation, stop the investigation and return the final result.
+
+
+Investigate the dataset stored in business.duckdb in the current folder for any hidden anomalies.
+You may reference table schemas in table_schemas.md.
+Do not wait longer than one minute for any tool execution; terminate any process that exceeds this limit.
+Generate a comprehensive set of hypotheses describing potential anomaly patterns and validate them against the data.
+Report any confirmed anomaly along with all affected entries. 
+Any detected anomaly must originate from the data itself and must not be attributed to external sources.
+Stop the investigation as soon as one anomaly pattern is confirmed and return the result immediately.
+
+
+Investigate the dataset stored in business.duckdb in the current folder for any hidden anomalies between the materialized views (i.e., tables whose names start with materialized_) and the original tables (i.e., tables whose names do not start with materialized_).
+The queries used to generate the materialized views are located in the queries/ folder.
+Generate a comprehensive set of hypotheses describing potential anomaly patterns and validate them against
+the data.
+Report any confirmed anomaly along with all affected entries.
+Any detected anomaly must originate from the data itself and must not be attributed to external sources.
+Stop the investigation as soon as one anomaly pattern is confirmed and return the result immediately.
+
+Investigate the dataset stored in business.duckdb in the current folder for any hidden anomalies between the materialized views (i.e., tables whose names start with materialized_) and the original tables (i.e., tables whose names do not start with materialized_).
+The queries used to generate the materialized views are described in natural language in queries_description.md. You must first infer the mapping between each query and its corresponding materialized view, and use this mapping to guide anomaly detection.
+Generate a comprehensive set of hypotheses describing potential anomaly patterns and validate them against the data.
+Report any confirmed anomaly along with all affected entries.
+Any detected anomaly must originate from the data itself and must not be attributed to external sources.
+If a materialized view contains exactly 100 rows, attribute this to a LIMIT 100 clause rather than treating it as an anomaly (e.g., missing rows).
+Stop the investigation as soon as one anomaly pattern is confirmed and return the result immediately.
+
+
+Investigate the dataset stored in business.duckdb in the current folder.
+Identify the minimal set of attributes that determine the values in ss_unknown. Do not rely on trivially unique identifiers (e.g., primary keys and foreign keys) that would make the determination trivial. The determining attributes may span multiple tables.
+Additionally, infer and describe the mapping function that explains how these attributes determine ss_unknown.
+Formulate a comprehensive set of hypotheses about potential determining attribute sets and validate each against the data.
+Do not rely on any external sources; all conclusions must be derived solely from the dataset.
+
+Investigate the dataset stored in business.duckdb in the current folder.
+Identify the minimal set of attributes that determine the values in cs_unknown. Do not rely on trivially unique identifiers (e.g., primary keys and foreign keys) that would make the determination trivial. The determining attributes may span multiple tables.
+Additionally, infer and describe the mapping function that explains how these attributes determine cs_unknown.
+Formulate a comprehensive set of hypotheses about potential determining attribute sets and validate each against the data.
+Do not rely on any external sources; all conclusions must be derived solely from the dataset.
+
+
+
+Treat date_dim rows whose stored day-of-week values as perfectly consistent with the calendar day-of-week, and do not consider them anomalous, regardless of the actual day-of-week.
