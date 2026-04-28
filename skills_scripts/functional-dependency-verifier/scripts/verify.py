@@ -30,17 +30,23 @@ def build_from_clause(tables, join_on):
         return tables[0]
     from_clause = tables[0]
     joined = {tables[0]}
-    for table in tables[1:]:
-        conditions = []
-        for left, right in join_on:
-            lt = parse_ref(left)[0]
-            rt = parse_ref(right)[0]
-            if (lt == table and rt in joined) or (rt == table and lt in joined):
-                conditions.append(f"{left} = {right}")
-        if not conditions:
-            raise ValueError(f"No join condition found for table {table!r}")
-        from_clause += f" JOIN {table} ON {' AND '.join(conditions)}"
-        joined.add(table)
+    remaining = list(tables[1:])
+    while remaining:
+        progressed = False
+        for table in list(remaining):
+            conditions = []
+            for left, right in join_on:
+                lt = parse_ref(left)[0]
+                rt = parse_ref(right)[0]
+                if (lt == table and rt in joined) or (rt == table and lt in joined):
+                    conditions.append(f"{left} = {right}")
+            if conditions:
+                from_clause += f" JOIN {table} ON {' AND '.join(conditions)}"
+                joined.add(table)
+                remaining.remove(table)
+                progressed = True
+        if not progressed:
+            raise ValueError(f"No join condition found for tables {remaining!r}")
     return from_clause
 
 
