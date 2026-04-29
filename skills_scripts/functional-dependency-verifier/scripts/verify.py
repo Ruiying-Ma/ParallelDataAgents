@@ -59,22 +59,52 @@ def verify_fd(pair):
         tables = list(dict.fromkeys(parse_ref(r)[0] for r in attributes + [target]))
         from_clause = build_from_clause(tables, join_on)
         attrs_sql = ", ".join(attributes)
-        query = (
-            f"SELECT MAX(cnt), SUM(CASE WHEN cnt > 1 THEN 1 ELSE 0 END) FROM ("
-            f"SELECT COUNT(DISTINCT {target}) AS cnt FROM {from_clause} "
-            f"GROUP BY {attrs_sql}"
+
+        groups_query = (
+            f"SELECT "
+            f"  COUNT(*) AS total_groups, "
+            f"  COALESCE(SUM(n), 0) AS total_rows, "
+            f"  COALESCE(MAX(d), 0) AS max_distinct, "
+            f"  COALESCE(SUM(CASE WHEN d > 1 THEN 1 ELSE 0 END), 0) AS violating_groups, "
+            f"  COALESCE(SUM(CASE WHEN d > 1 THEN n ELSE 0 END), 0) AS violating_rows, "
+            f"  COALESCE(MAX(n), 0) AS max_group_size, "
+            f"  COALESCE(SUM(nn), 0) AS null_target_rows "
+            f"FROM ("
+            f"  SELECT COUNT(DISTINCT {target}) AS d, "
+            f"         COUNT(*) AS n, "
+            f"         SUM(CASE WHEN {target} IS NULL THEN 1 ELSE 0 END) AS nn "
+            f"  FROM {from_clause} GROUP BY {attrs_sql}"
             f") _groups"
         )
 
+        targets_query = f"SELECT COUNT(DISTINCT {target}) FROM {from_clause}"
+
         conn = make_connection()
         try:
-            row = conn.execute(query).fetchone()
+            g = conn.execute(groups_query).fetchone()
+            t = conn.execute(targets_query).fetchone()
         finally:
             conn.close()
 
-        max_distinct = int(row[0]) if row[0] is not None else 0
-        violating_groups = int(row[1]) if row[1] is not None else 0
-        return {"max_distinct": max_distinct, "violating_groups": violating_groups}
+        def _i(v):
+            return int(v) if v is not None else 0
+
+        total_groups = _i(g[0])
+        total_rows = _i(g[1])
+        violating_groups = _i(g[3])
+
+        return {
+            "fd_holds": violating_groups == 0,
+            "max_distinct": _i(g[2]),
+            "violating_groups": violating_groups,
+            "violating_rows": _i(g[4]),
+            "total_groups": total_groups,
+            "total_rows": total_rows,
+            "distinct_targets": _i(t[0]),
+            "max_group_size": _i(g[5]),
+            "avg_group_size": (total_rows / total_groups) if total_groups else 0.0,
+            "null_target_rows": _i(g[6]),
+        }
     except Exception as e:
         return str(e)
 
@@ -89,7 +119,7 @@ def main():
     with ThreadPoolExecutor() as executor:
         results = list(executor.map(verify_fd, pairs))
 
-    print(results)
+    print(json.dumps(results, indent=2))
 
 
 if __name__ == "__main__":
