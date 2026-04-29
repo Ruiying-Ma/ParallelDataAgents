@@ -37,4 +37,6 @@ Multi-table example:
 }]
 ```
 
-The script verifies all pairs in parallel and prints a list of booleans.
+The script verifies all pairs in parallel and prints a list, one entry per pair:
+- On success: `{"max_distinct": <int>, "violating_groups": <int>}`, where `max_distinct` is the maximum number of distinct target values across all attribute groups, and `violating_groups` is the number of groups with more than one distinct target value. An FD holds iff `violating_groups == 0`.
+- On error: a string containing the error message.

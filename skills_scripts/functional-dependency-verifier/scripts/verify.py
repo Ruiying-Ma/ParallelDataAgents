@@ -51,28 +51,32 @@ def build_from_clause(tables, join_on):
 
 
 def verify_fd(pair):
-    attributes = pair["attributes"]
-    target = pair["target"]
-    join_on = pair.get("join_on", [])
-
-    tables = list(dict.fromkeys(parse_ref(r)[0] for r in attributes + [target]))
-    from_clause = build_from_clause(tables, join_on)
-    attrs_sql = ", ".join(attributes)
-    query = (
-        f"SELECT COUNT(*) FROM ("
-        f"SELECT {attrs_sql} FROM {from_clause} "
-        f"GROUP BY {attrs_sql} "
-        f"HAVING COUNT(DISTINCT {target}) > 1"
-        f") _violations"
-    )
-
-    conn = make_connection()
     try:
-        count = conn.execute(query).fetchone()[0]
-    finally:
-        conn.close()
+        attributes = pair["attributes"]
+        target = pair["target"]
+        join_on = pair.get("join_on", [])
 
-    return count == 0
+        tables = list(dict.fromkeys(parse_ref(r)[0] for r in attributes + [target]))
+        from_clause = build_from_clause(tables, join_on)
+        attrs_sql = ", ".join(attributes)
+        query = (
+            f"SELECT MAX(cnt), SUM(CASE WHEN cnt > 1 THEN 1 ELSE 0 END) FROM ("
+            f"SELECT COUNT(DISTINCT {target}) AS cnt FROM {from_clause} "
+            f"GROUP BY {attrs_sql}"
+            f") _groups"
+        )
+
+        conn = make_connection()
+        try:
+            row = conn.execute(query).fetchone()
+        finally:
+            conn.close()
+
+        max_distinct = int(row[0]) if row[0] is not None else 0
+        violating_groups = int(row[1]) if row[1] is not None else 0
+        return {"max_distinct": max_distinct, "violating_groups": violating_groups}
+    except Exception as e:
+        return str(e)
 
 
 def main():
