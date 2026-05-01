@@ -19,6 +19,7 @@ Usage:
     python generate_tpcds.py --scale_factor 1 --fd_mode T3A1
     python generate_tpcds.py --scale_factor 1 --fd_mode T5A0
     python generate_tpcds.py --scale_factor 1 --fd_mode T4A1
+    python generate_tpcds.py --scale_factor 1 --fd_mode T4A1b
 
 Modes:
     (none)   clean database — only the 24 original TPC-DS tables
@@ -33,6 +34,7 @@ Modes:
     T3A1     FD column wp_audience_segment on web_page via customer→customer_address
     T5A0     FD column ws_offer_eligibility on web_sales via web_page→customer→hh_demo→income_band
     T4A1     FD column wp_content_value_tier on web_page via customer→hh_demo→income_band
+    T4A1b    FD column ss_service_tier on store_sales via customer→hh_demo→income_band (quantity × income upper bound)
 
 Flags:
     --store_queries   write per-query .sql files to --sql_dir (requires --ad_mode)
@@ -166,6 +168,7 @@ FD_MODES = {
     "T3A1": "add wp_audience_segment to web_page via customer→customer_address (char_count × birth year × location type)",
     "T5A0": "add ws_offer_eligibility to web_sales via web_page→customer→hh_demo→income_band (page type × preferred flag × vehicle count × income)",
     "T4A1": "add wp_content_value_tier to web_page via customer→hh_demo→income_band (char_count × birth year × dep count × income)",
+    "T4A1b": "add ss_service_tier to store_sales via customer→hh_demo→income_band (quantity × income upper bound)",
 }
 CLEAN_DB_FILENAME = "tpcds_base.duckdb"
 
@@ -447,6 +450,38 @@ def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
             "SELECT COUNT(DISTINCT wp_content_value_tier) FROM web_page WHERE wp_content_value_tier <> ''"
         ).fetchone()[0]
         print(f"  Done ({count} distinct wp_content_value_tier categories).")
+    if fd_mode == "T4A1b":
+        print(f"Applying T4A1b: {FD_MODES['T4A1b']}...")
+        con.execute("ALTER TABLE store_sales DROP COLUMN ss_hdemo_sk")
+        con.execute("ALTER TABLE store_sales ADD COLUMN ss_service_tier VARCHAR DEFAULT ''")
+        con.execute("""
+            UPDATE store_sales
+            SET ss_service_tier = CASE
+                WHEN ss_quantity > 50  AND ib.ib_upper_bound > 120000 THEN 'Bulk Premium'
+                WHEN ss_quantity > 50  AND ib.ib_upper_bound > 50000  THEN 'Bulk Mid'
+                WHEN ss_quantity > 50                                   THEN 'Bulk Budget'
+                WHEN ss_quantity > 10  AND ib.ib_upper_bound > 120000 THEN 'Regular Premium'
+                WHEN ss_quantity > 10  AND ib.ib_upper_bound > 50000  THEN 'Regular Mid'
+                WHEN ss_quantity > 10                                   THEN 'Regular Budget'
+                WHEN                      ib.ib_upper_bound > 120000  THEN 'Small Premium'
+                WHEN                      ib.ib_upper_bound > 50000   THEN 'Small Mid'
+                ELSE 'Small Budget'
+            END
+            FROM customer c, household_demographics hd, income_band ib
+            WHERE ss_customer_sk = c.c_customer_sk
+              AND c.c_current_hdemo_sk = hd.hd_demo_sk
+              AND hd.hd_income_band_sk = ib.ib_income_band_sk
+        """)
+        # set all '' to "Small Budget" to avoid empty category
+        con.execute("""
+            UPDATE store_sales
+            SET ss_service_tier = 'Small Budget'
+            WHERE ss_service_tier = ''
+        """)
+        count = con.execute(
+            "SELECT COUNT(DISTINCT ss_service_tier) FROM store_sales WHERE ss_service_tier <> ''"
+        ).fetchone()[0]
+        print(f"  Done (dropped ss_hdemo_sk; {count} distinct ss_service_tier categories).")
 
 
 def generate_tpcds_database(

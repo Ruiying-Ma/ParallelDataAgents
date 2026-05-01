@@ -296,6 +296,87 @@ JOIN customer_address ca ON c.c_current_addr_sk      = ca.ca_address_sk;     -- 
 
 ---
 
+### Task T4A1b — CLOSE — target in T0
+
+**Chain:** `store_sales (T0) → customer (T1) → household_demographics (T2) → income_band (T3)`
+
+Native FKs used (identical structural chain to T4A0, different columns):
+- `store_sales.ss_customer_sk            → customer.c_customer_sk`
+- `customer.c_current_hdemo_sk           → household_demographics.hd_demo_sk`
+- `household_demographics.hd_income_band_sk → income_band.ib_income_band_sk`
+
+"Close" rationale: Same tight demographic cluster as T4A0 — customer → household profile →
+income tier. Differs in that one determinant is drawn from the fact table itself
+(`ss_quantity`), grounding the classification in the actual transaction volume.
+
+FK columns **dropped from dataset**:
+- `store_sales.ss_hdemo_sk`  (direct T0→household_demographics bypass, skips customer)
+
+**Attributes:**
+| # | Table | Column | Domain |
+|---|-------|--------|--------|
+| a1 | `store_sales` (T0) | `ss_quantity` (tiered) | ≤10→'Low', 11–50→'Mid', >50→'High' |
+| a2 | `income_band` (T3) | `ib_upper_bound` | Upper bound of income bracket: 10 000–200 000 |
+
+**New target column on T0:** `store_sales.ss_service_tier`
+
+**Mapping F:**
+```sql
+qty_tier     = CASE WHEN ss_quantity <= 10  THEN 'Low'
+                    WHEN ss_quantity <= 50  THEN 'Mid'
+                    ELSE                         'High' END
+
+income_class = CASE WHEN ib_upper_bound <= 50000   THEN 'Budget'
+                    WHEN ib_upper_bound <= 120000  THEN 'Mid'
+                    ELSE                                'Premium' END
+
+ss_service_tier =
+  CASE
+    WHEN qty_tier = 'High' AND income_class = 'Premium' THEN 'Bulk Premium'
+    WHEN qty_tier = 'High' AND income_class = 'Mid'     THEN 'Bulk Mid'
+    WHEN qty_tier = 'High'                              THEN 'Bulk Budget'
+    WHEN qty_tier = 'Mid'  AND income_class = 'Premium' THEN 'Regular Premium'
+    WHEN qty_tier = 'Mid'  AND income_class = 'Mid'     THEN 'Regular Mid'
+    WHEN qty_tier = 'Mid'                               THEN 'Regular Budget'
+    WHEN                      income_class = 'Premium'  THEN 'Small Premium'
+    WHEN                      income_class = 'Mid'      THEN 'Small Mid'
+    ELSE                                                    'Small Budget'
+  END
+```
+
+**Realism:** The retail analytics team classifies each store transaction by purchase scale
+(quantity tier from the transaction itself) combined with the customer's income ceiling
+(from their household income band). This drives inventory restocking thresholds and
+targeted loyalty outreach: bulk buyers from premium households receive white-glove service
+alerts; small-basket budget shoppers receive couponing nudges.
+
+**SQL:**
+```sql
+SELECT
+  ss.ss_ticket_number,
+  ss.ss_quantity,
+  ib.ib_upper_bound,
+  CASE
+    WHEN ss.ss_quantity > 50  AND ib.ib_upper_bound > 120000 THEN 'Bulk Premium'
+    WHEN ss.ss_quantity > 50  AND ib.ib_upper_bound > 50000  THEN 'Bulk Mid'
+    WHEN ss.ss_quantity > 50                                  THEN 'Bulk Budget'
+    WHEN ss.ss_quantity > 10  AND ib.ib_upper_bound > 120000 THEN 'Regular Premium'
+    WHEN ss.ss_quantity > 10  AND ib.ib_upper_bound > 50000  THEN 'Regular Mid'
+    WHEN ss.ss_quantity > 10                                  THEN 'Regular Budget'
+    WHEN                          ib.ib_upper_bound > 120000 THEN 'Small Premium'
+    WHEN                          ib.ib_upper_bound > 50000  THEN 'Small Mid'
+    ELSE                                                         'Small Budget'
+  END AS ss_service_tier
+FROM store_sales              ss
+JOIN customer                 c  ON ss.ss_customer_sk        = c.c_customer_sk       -- hop 1
+JOIN household_demographics   hd ON c.c_current_hdemo_sk     = hd.hd_demo_sk         -- hop 2
+JOIN income_band               ib ON hd.hd_income_band_sk    = ib.ib_income_band_sk; -- hop 3
+-- Dropped from dataset: ss_hdemo_sk (direct T0→household_demographics bypass)
+-- Mode key T4A1b distinguishes this from T4A0 (same chain, 1 attr drawn from T0 itself)
+```
+
+---
+
 ## n = 4
 
 **Note on available chains:** The only native 4-hop dimension chain in TPC-DS is:
@@ -491,6 +572,7 @@ JOIN income_band             ib ON hd.hd_income_band_sk    = ib.ib_income_band_s
 | **T3A1** | 3 | Distant | `web_page→customer→customer_address` | T1 `web_page` | `web_page.wp_char_count`, `customer.c_birth_year`, `customer_address.ca_location_type` | `wp_audience_segment` |
 | **T5A0** | 4 | Close   | `web_sales→web_page→customer→household_demographics→income_band` | T0 `web_sales` | `web_page.wp_type`, `customer.c_preferred_cust_flag`, `household_demographics.hd_vehicle_count`, `income_band.ib_upper_bound` | `ws_offer_eligibility` |
 | **T4A1** | 4 | Distant | `web_page→customer→household_demographics→income_band` | T1 `web_page` | `web_page.wp_char_count`, `customer.c_birth_year`, `household_demographics.hd_dep_count`, `income_band.ib_lower_bound` | `wp_content_value_tier` |
+| **T4A1b** | 3 | Close   | `store_sales→customer→household_demographics→income_band` | T0 `store_sales` | `store_sales.ss_quantity`, `income_band.ib_upper_bound` | `ss_service_tier` |
 
 ## FK Drops Required (to enforce chain shape, eliminate star shortcuts)
 
@@ -500,4 +582,5 @@ JOIN income_band             ib ON hd.hd_income_band_sk    = ib.ib_income_band_s
 | T4A0 | `store_sales` | `ss_hdemo_sk` | Direct T0→`household_demographics` bypass around `customer` |
 | T5A0 | `web_sales` | `ws_bill_customer_sk` | Direct T0→`customer` bypass around `web_page` |
 | T5A0 | `web_sales` | `ws_bill_hdemo_sk` | Direct T0→`household_demographics` bypass |
+| T4A1b | `store_sales` | `ss_hdemo_sk` | Direct T0→`household_demographics` bypass around `customer` |
 | T3A1, T4A1 | — | — | No drops needed; no native shortcuts exist in these chains |

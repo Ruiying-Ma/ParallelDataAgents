@@ -39,12 +39,12 @@ Formulate a comprehensive set of hypotheses about potential determining attribut
 Do not rely on any external sources; all conclusions must be derived solely from the dataset.
 
 Investigate the dataset stored in business.duckdb in the current folder.
-Identify the minimal set of attributes that functionally determine attribute cs_unknown. 
+Identify the minimal set of attributes that functionally determine attribute ss_service_tier. A set of attributes X functionally determines attribute Y (X → Y) if and only if any two rows that agree on all attributes in X also agree on Y — i.e., the values of X uniquely determine the value of Y.
 The determinant attributes may span multiple tables.
 Formulate a comprehensive set of hypotheses about potential determinant attribute sets and validate each against the data.
 Do not rely on any external sources; all conclusions must be derived solely from the dataset.
 Do not include any primary keys or foreign keys in the determinant attributes!
-Additionally, infer and describe the mapping function that explains how these attributes determine cs_unknown.
+Additionally, infer and describe the mapping function that explains how these attributes determine ss_service_tier.
 You may use the functional-dependency-verifier skill.
 
 

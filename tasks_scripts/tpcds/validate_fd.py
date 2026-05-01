@@ -17,6 +17,7 @@ Usage:
     python validate_fd.py --db_path sf1.0/tpcds_T3A1.duckdb --fd_mode T3A1
     python validate_fd.py --db_path sf1.0/tpcds_T5A0.duckdb --fd_mode T5A0
     python validate_fd.py --db_path sf1.0/tpcds_T4A1.duckdb --fd_mode T4A1
+    python validate_fd.py --db_path sf1.0/tpcds_T4A1b.duckdb  --fd_mode T4A1b
 """
 
 import argparse
@@ -230,6 +231,23 @@ def validate_T4A1(con, verify_fd):
     )
 
 
+def validate_T4A1b(con, verify_fd):
+    return _fd_check(
+        con, verify_fd,
+        label="T4A1b",
+        table="store_sales", column="ss_service_tier",
+        attributes=[
+            "store_sales.ss_quantity",
+            "income_band.ib_upper_bound",
+        ],
+        join_on=[
+            ["store_sales.ss_customer_sk",               "customer.c_customer_sk"],
+            ["customer.c_current_hdemo_sk",              "household_demographics.hd_demo_sk"],
+            ["household_demographics.hd_income_band_sk", "income_band.ib_income_band_sk"],
+        ],
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Validate FD columns created by generate_tpcds.py apply_fd."
@@ -238,7 +256,7 @@ def main():
     parser.add_argument(
         "--fd_mode", "--fd",
         required=True,
-        choices=["fd1", "fd2", "T3A0", "T2A1", "T4A0", "T3A1", "T5A0", "T4A1"],
+        choices=["fd1", "fd2", "T3A0", "T2A1", "T4A0", "T3A1", "T5A0", "T4A1", "T4A1b"],
         help=(
             "fd1 → store_sales.ss_unknown  |  fd2 → catalog_sales.cs_unknown  |  "
             "T3A0/T2A1/T4A0/T3A1/T5A0/T4A1 → chain FD tasks"
@@ -269,6 +287,7 @@ def main():
         "T3A1": validate_T3A1,
         "T5A0": validate_T5A0,
         "T4A1": validate_T4A1,
+        "T4A1b": validate_T4A1b,
     }
 
     try:
