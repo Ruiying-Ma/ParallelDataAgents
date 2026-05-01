@@ -13,6 +13,12 @@ Usage:
     # functional-dependency: 24 base tables + one extra FD column
     python generate_tpcds.py --scale_factor 1 --fd_mode fd1
     python generate_tpcds.py --scale_factor 1 --fd_mode fd2
+    python generate_tpcds.py --scale_factor 1 --fd_mode T3A0
+    python generate_tpcds.py --scale_factor 1 --fd_mode T2A1
+    python generate_tpcds.py --scale_factor 1 --fd_mode T4A0
+    python generate_tpcds.py --scale_factor 1 --fd_mode T3A1
+    python generate_tpcds.py --scale_factor 1 --fd_mode T5A0
+    python generate_tpcds.py --scale_factor 1 --fd_mode T4A1
 
 Modes:
     (none)   clean database — only the 24 original TPC-DS tables
@@ -21,6 +27,12 @@ Modes:
     fd1      FD column ss_unknown on store_sales (year, education, income band, promo dmail)
     fd2      FD column cs_unknown on catalog_sales (net profit, cc division, catalog number,
              warehouse sqft, salutation)
+    T3A0     FD column ss_store_era_class on store_sales via store→date_dim
+    T2A1     FD column web_launch_cohort on web_site via date_dim
+    T4A0     FD column ss_customer_spend_tier on store_sales via customer→hh_demo→income_band
+    T3A1     FD column wp_audience_segment on web_page via customer→customer_address
+    T5A0     FD column ws_offer_eligibility on web_sales via web_page→customer→hh_demo→income_band
+    T4A1     FD column wp_content_value_tier on web_page via customer→hh_demo→income_band
 
 Flags:
     --store_queries   write per-query .sql files to --sql_dir (requires --ad_mode)
@@ -146,8 +158,14 @@ AD_MODES = {
     "ad2": "double i_wholesale_cost for items with brand='importoimporto #1'",
 }
 FD_MODES = {
-    "fd1": "add ss_unknown FD column to store_sales (year, education status, income band, promo dmail)",
-    "fd2": "add cs_unknown FD column to catalog_sales (net profit, cc division, catalog number, warehouse sqft, salutation)",
+    "fd1":  "add ss_unknown FD column to store_sales (year, education status, income band, promo dmail)",
+    "fd2":  "add cs_unknown FD column to catalog_sales (net profit, cc division, catalog number, warehouse sqft, salutation)",
+    "T3A0": "add ss_store_era_class to store_sales via store→date_dim (market_id × closed year)",
+    "T2A1": "add web_launch_cohort to web_site via date_dim (market tier × launch half-year)",
+    "T4A0": "add ss_customer_spend_tier to store_sales via customer→hh_demo→income_band (preferred flag × buy potential × income)",
+    "T3A1": "add wp_audience_segment to web_page via customer→customer_address (char_count × birth year × location type)",
+    "T5A0": "add ws_offer_eligibility to web_sales via web_page→customer→hh_demo→income_band (page type × preferred flag × vehicle count × income)",
+    "T4A1": "add wp_content_value_tier to web_page via customer→hh_demo→income_band (char_count × birth year × dep count × income)",
 }
 CLEAN_DB_FILENAME = "tpcds_base.duckdb"
 
@@ -280,6 +298,155 @@ def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
             "SELECT COUNT(DISTINCT cs_unknown) FROM catalog_sales"
         ).fetchone()[0]
         print(f"  Done ({count} distinct cs_unknown categories).")
+    if fd_mode == "T3A0":
+        print(f"Applying T3A0: {FD_MODES['T3A0']}...")
+        con.execute("ALTER TABLE store_sales DROP COLUMN ss_sold_date_sk")
+        con.execute("ALTER TABLE store_sales ADD COLUMN ss_store_era_class VARCHAR DEFAULT ''")
+        con.execute("""
+            UPDATE store_sales
+            SET ss_store_era_class = CASE
+                WHEN s.s_market_id <= 3 AND d.d_year <= 1998 THEN 'Core Market — Pioneer'
+                WHEN s.s_market_id <= 3 AND d.d_year >  1998 THEN 'Core Market — Expansion'
+                WHEN s.s_market_id <= 7 AND d.d_year <= 1998 THEN 'Growth Market — Pioneer'
+                WHEN s.s_market_id <= 7 AND d.d_year >  1998 THEN 'Growth Market — Expansion'
+                ELSE 'Emerging Market'
+            END
+            FROM store s, date_dim d
+            WHERE ss_store_sk = s.s_store_sk
+              AND s.s_closed_date_sk = d.d_date_sk
+        """)
+        count = con.execute(
+            "SELECT COUNT(DISTINCT ss_store_era_class) FROM store_sales WHERE ss_store_era_class <> ''"
+        ).fetchone()[0]
+        print(f"  Done (dropped ss_sold_date_sk; {count} distinct ss_store_era_class categories).")
+    if fd_mode == "T2A1":
+        print(f"Applying T2A1: {FD_MODES['T2A1']}...")
+        con.execute("ALTER TABLE web_site ADD COLUMN web_launch_cohort VARCHAR DEFAULT ''")
+        con.execute("""
+            UPDATE web_site
+            SET web_launch_cohort = CASE
+                WHEN web_mkt_id <= 2 AND SUBSTRING(d.d_quarter_name, 5, 2) IN ('Q1','Q2')
+                    THEN 'Primary Portal — Spring Cohort'
+                WHEN web_mkt_id <= 2 AND SUBSTRING(d.d_quarter_name, 5, 2) IN ('Q3','Q4')
+                    THEN 'Primary Portal — Fall Cohort'
+                WHEN web_mkt_id <= 4 AND SUBSTRING(d.d_quarter_name, 5, 2) IN ('Q1','Q2')
+                    THEN 'Regional — Spring Cohort'
+                WHEN web_mkt_id <= 4 AND SUBSTRING(d.d_quarter_name, 5, 2) IN ('Q3','Q4')
+                    THEN 'Regional — Fall Cohort'
+                ELSE 'Emerging Cohort'
+            END
+            FROM date_dim d
+            WHERE web_open_date_sk = d.d_date_sk
+        """)
+        count = con.execute(
+            "SELECT COUNT(DISTINCT web_launch_cohort) FROM web_site WHERE web_launch_cohort <> ''"
+        ).fetchone()[0]
+        print(f"  Done ({count} distinct web_launch_cohort categories).")
+    if fd_mode == "T4A0":
+        print(f"Applying T4A0: {FD_MODES['T4A0']}...")
+        con.execute("ALTER TABLE store_sales DROP COLUMN ss_hdemo_sk")
+        con.execute("ALTER TABLE store_sales ADD COLUMN ss_customer_spend_tier VARCHAR DEFAULT ''")
+        con.execute("""
+            UPDATE store_sales
+            SET ss_customer_spend_tier = CASE
+                WHEN c.c_preferred_cust_flag = 'Y'
+                     AND hd.hd_buy_potential IN ('>10000','5001-10000')
+                     AND ib.ib_lower_bound > 70000  THEN 'Premium VIP'
+                WHEN c.c_preferred_cust_flag = 'Y'
+                     AND ib.ib_lower_bound >= 30000  THEN 'Loyal Mid-to-High'
+                WHEN c.c_preferred_cust_flag = 'N'
+                     AND ib.ib_lower_bound > 70000   THEN 'High-Income Occasional'
+                WHEN ib.ib_lower_bound < 30000        THEN 'Budget'
+                ELSE 'Standard'
+            END
+            FROM customer c, household_demographics hd, income_band ib
+            WHERE ss_customer_sk = c.c_customer_sk
+              AND c.c_current_hdemo_sk = hd.hd_demo_sk
+              AND hd.hd_income_band_sk = ib.ib_income_band_sk
+        """)
+        count = con.execute(
+            "SELECT COUNT(DISTINCT ss_customer_spend_tier) FROM store_sales WHERE ss_customer_spend_tier <> ''"
+        ).fetchone()[0]
+        print(f"  Done (dropped ss_hdemo_sk; {count} distinct ss_customer_spend_tier categories).")
+    if fd_mode == "T3A1":
+        print(f"Applying T3A1: {FD_MODES['T3A1']}...")
+        con.execute("ALTER TABLE web_page ADD COLUMN wp_audience_segment VARCHAR DEFAULT ''")
+        con.execute("""
+            UPDATE web_page
+            SET wp_audience_segment = CASE
+                WHEN wp_char_count > 5000
+                     AND c.c_birth_year >= 1980
+                     AND ca.ca_location_type = 'apartment'  THEN 'Digital Native Urban'
+                WHEN wp_char_count > 5000
+                     AND c.c_birth_year < 1980              THEN 'Engaged Established'
+                WHEN wp_char_count < 2000
+                     AND c.c_birth_year >= 1980             THEN 'Mobile Young'
+                WHEN wp_char_count BETWEEN 2000 AND 5000    THEN 'Mainstream'
+                ELSE 'General'
+            END
+            FROM customer c, customer_address ca
+            WHERE wp_customer_sk = c.c_customer_sk
+              AND c.c_current_addr_sk = ca.ca_address_sk
+        """)
+        count = con.execute(
+            "SELECT COUNT(DISTINCT wp_audience_segment) FROM web_page WHERE wp_audience_segment <> ''"
+        ).fetchone()[0]
+        print(f"  Done ({count} distinct wp_audience_segment categories).")
+    if fd_mode == "T5A0":
+        print(f"Applying T5A0: {FD_MODES['T5A0']}...")
+        con.execute("ALTER TABLE web_sales DROP COLUMN ws_bill_customer_sk")
+        con.execute("ALTER TABLE web_sales DROP COLUMN ws_bill_hdemo_sk")
+        con.execute("ALTER TABLE web_sales ADD COLUMN ws_offer_eligibility VARCHAR DEFAULT ''")
+        con.execute("""
+            UPDATE web_sales
+            SET ws_offer_eligibility = CASE
+                WHEN wp.wp_type IN ('ad','order')
+                     AND c.c_preferred_cust_flag = 'Y'
+                     AND ib.ib_upper_bound > 70000   THEN 'VIP Premium Offer'
+                WHEN wp.wp_type IN ('ad','order')
+                     AND c.c_preferred_cust_flag = 'Y' THEN 'VIP Standard Offer'
+                WHEN wp.wp_type = 'general'
+                     AND hd.hd_vehicle_count >= 2
+                     AND ib.ib_upper_bound > 70000   THEN 'Auto-Segment High'
+                WHEN c.c_preferred_cust_flag = 'N'
+                     AND ib.ib_upper_bound <= 30000  THEN 'Budget Targeting'
+                ELSE 'General Offer'
+            END
+            FROM web_page wp, customer c, household_demographics hd, income_band ib
+            WHERE ws_web_page_sk = wp.wp_web_page_sk
+              AND wp.wp_customer_sk = c.c_customer_sk
+              AND c.c_current_hdemo_sk = hd.hd_demo_sk
+              AND hd.hd_income_band_sk = ib.ib_income_band_sk
+        """)
+        count = con.execute(
+            "SELECT COUNT(DISTINCT ws_offer_eligibility) FROM web_sales WHERE ws_offer_eligibility <> ''"
+        ).fetchone()[0]
+        print(f"  Done (dropped ws_bill_customer_sk, ws_bill_hdemo_sk; {count} distinct ws_offer_eligibility categories).")
+    if fd_mode == "T4A1":
+        print(f"Applying T4A1: {FD_MODES['T4A1']}...")
+        con.execute("ALTER TABLE web_page ADD COLUMN wp_content_value_tier VARCHAR DEFAULT ''")
+        con.execute("""
+            UPDATE web_page
+            SET wp_content_value_tier = CASE
+                WHEN wp_char_count > 5000
+                     AND ib.ib_lower_bound >= 70000
+                     AND hd.hd_dep_count = 0        THEN 'Premium Childless Affluent'
+                WHEN wp_char_count > 5000
+                     AND hd.hd_dep_count >= 2        THEN 'Rich Content Family'
+                WHEN wp_char_count < 2000
+                     AND c.c_birth_year >= 1980      THEN 'Snackable Youth'
+                WHEN ib.ib_lower_bound < 30000        THEN 'Value Reach'
+                ELSE 'Broad Audience'
+            END
+            FROM customer c, household_demographics hd, income_band ib
+            WHERE wp_customer_sk = c.c_customer_sk
+              AND c.c_current_hdemo_sk = hd.hd_demo_sk
+              AND hd.hd_income_band_sk = ib.ib_income_band_sk
+        """)
+        count = con.execute(
+            "SELECT COUNT(DISTINCT wp_content_value_tier) FROM web_page WHERE wp_content_value_tier <> ''"
+        ).fetchone()[0]
+        print(f"  Done ({count} distinct wp_content_value_tier categories).")
 
 
 def generate_tpcds_database(

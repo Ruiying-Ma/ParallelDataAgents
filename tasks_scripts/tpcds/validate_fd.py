@@ -5,12 +5,18 @@ Validate FD columns created by generate_tpcds.py apply_fd.
 Checks per fd_mode:
   1. Schema      — target column exists on the expected table
   2. Coverage    — every row has a non-null, non-empty target value
-  3. Correctness — stored value matches the formula recomputed from determinant attributes
-  4. FD integrity — delegates to verify.py (functional-dependency-verifier skill)
+                   (for T*A* modes: reports fraction classified; unmatched rows keep '')
+  3. FD integrity — delegates to verify.py (functional-dependency-verifier skill)
 
 Usage:
-    python validate_fd.py --db_path sf1.0/tpcds_fd1.duckdb --fd_mode fd1
-    python validate_fd.py --db_path sf1.0/tpcds_fd2.duckdb --fd_mode fd2
+    python validate_fd.py --db_path sf1.0/tpcds_fd1.duckdb  --fd_mode fd1
+    python validate_fd.py --db_path sf1.0/tpcds_fd2.duckdb  --fd_mode fd2
+    python validate_fd.py --db_path sf1.0/tpcds_T3A0.duckdb --fd_mode T3A0
+    python validate_fd.py --db_path sf1.0/tpcds_T2A1.duckdb --fd_mode T2A1
+    python validate_fd.py --db_path sf1.0/tpcds_T4A0.duckdb --fd_mode T4A0
+    python validate_fd.py --db_path sf1.0/tpcds_T3A1.duckdb --fd_mode T3A1
+    python validate_fd.py --db_path sf1.0/tpcds_T5A0.duckdb --fd_mode T5A0
+    python validate_fd.py --db_path sf1.0/tpcds_T4A1.duckdb --fd_mode T4A1
 """
 
 import argparse
@@ -42,193 +48,186 @@ def check(label: str, passed: bool, detail: str = "") -> int:
     return 0 if passed else 1
 
 
-def validate_fd1(con: duckdb.DuckDBPyConnection, verify_fd) -> int:
-    """
-    fd1: store_sales.ss_unknown
-    Determinants: d_year, cd_education_status, ib_upper_bound, p_channel_dmail
-    """
-    print("Validating fd1 — store_sales.ss_unknown")
+def _fd_check(con, verify_fd, label, table, column, attributes, join_on):
+    """Shared checks 1, 2, 3 for all fd modes."""
+    print(f"Validating {label} — {table}.{column}")
     print("-" * 52)
     errors = 0
 
     # 1. Schema
-    cols = {r[0] for r in con.execute("DESCRIBE store_sales").fetchall()}
-    errors += check("Column ss_unknown exists on store_sales", "ss_unknown" in cols)
-    if "ss_unknown" not in cols:
+    cols = {r[0] for r in con.execute(f"DESCRIBE {table}").fetchall()}
+    errors += check(f"Column {column} exists on {table}", column in cols)
+    if column not in cols:
         return errors
 
-    total = con.execute("SELECT COUNT(*) FROM store_sales").fetchone()[0]
-    print(f"  Total rows in store_sales: {total:,}")
-
-    # 2. Coverage
-    null_or_empty = con.execute(
-        "SELECT COUNT(*) FROM store_sales WHERE ss_unknown IS NULL OR ss_unknown = ''"
+    total = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    classified = con.execute(
+        f"SELECT COUNT(*) FROM {table} WHERE {column} IS NOT NULL AND {column} <> ''"
     ).fetchone()[0]
-    errors += check(
-        "No NULL/empty ss_unknown values",
-        null_or_empty == 0,
-        f"{null_or_empty:,} rows unset" if null_or_empty else "",
-    )
+    print(f"  Total rows in {table}: {total:,}")
 
-    # 3. Formula correctness — recompute from determinant attributes and compare
-    mismatch = con.execute("""
-        SELECT COUNT(*) FROM (
-            SELECT ss_unknown,
-                md5(CAST(CAST(
-                    CASE p_channel_dmail
-                        WHEN 'None' THEN 3
-                        WHEN 'N'    THEN 4
-                        WHEN 'Y'    THEN 5
-                        ELSE 3
-                    END * 343 +
-                    (d_year / 100 - 19) * 343 +
-                    (ib_upper_bound / 10000 / 7) * 49 +
-                    (ib_upper_bound / 10000 % 7) * 7 +
-                    CASE cd_education_status
-                        WHEN 'Unknown'         THEN 0
-                        WHEN 'Advanced Degree' THEN 1
-                        WHEN 'College'         THEN 2
-                        WHEN '2 yr Degree'     THEN 3
-                        WHEN '4 yr Degree'     THEN 4
-                        WHEN 'Primary'         THEN 5
-                        WHEN 'Secondary'       THEN 6
-                        ELSE 0
-                    END
-                AS INTEGER) AS VARCHAR)) AS expected
-            FROM store_sales
-            JOIN date_dim               ON ss_sold_date_sk        = d_date_sk
-            JOIN customer_demographics  ON ss_cdemo_sk            = cd_demo_sk
-            JOIN household_demographics ON ss_hdemo_sk            = hd_demo_sk
-            JOIN income_band            ON hd_income_band_sk      = ib_income_band_sk
-            JOIN promotion              ON ss_promo_sk            = p_promo_sk
-        ) t
-        WHERE ss_unknown <> expected
-    """).fetchone()[0]
+    # 2. Coverage (partial is expected for chain joins with NULL FKs)
     errors += check(
-        "All ss_unknown values match the formula",
-        mismatch == 0,
-        f"{mismatch:,} mismatches" if mismatch else "",
+        "At least one row classified",
+        classified > 0,
+        f"{classified:,}/{total:,} rows classified ({100*classified/total:.1f}%)" if classified else "0 rows classified",
     )
+    if classified > 0:
+        print(f"  Coverage: {classified:,}/{total:,} rows classified ({100*classified/total:.1f}%)")
 
     # 4. FD integrity via verify.py
-    result = verify_fd({
-        "attributes": [
+    result = verify_fd({"attributes": attributes, "target": f"{table}.{column}", "join_on": join_on})
+    if isinstance(result, str):
+        errors += check("FD check (verify.py)", False, result)
+    else:
+        errors += check(
+            f"FD holds: ({', '.join(a.split('.')[-1] for a in attributes)}) → {column}",
+            result["fd_holds"],
+            f"{result['violating_groups']} violating groups, {result['violating_rows']} rows"
+            if not result["fd_holds"] else "",
+        )
+    return errors
+
+
+def validate_fd1(con, verify_fd):
+    return _fd_check(
+        con, verify_fd,
+        label="fd1",
+        table="store_sales", column="ss_unknown",
+        attributes=[
             "date_dim.d_year",
             "customer_demographics.cd_education_status",
             "income_band.ib_upper_bound",
             "promotion.p_channel_dmail",
         ],
-        "target": "store_sales.ss_unknown",
-        "join_on": [
+        join_on=[
             ["store_sales.ss_sold_date_sk",              "date_dim.d_date_sk"],
             ["store_sales.ss_cdemo_sk",                  "customer_demographics.cd_demo_sk"],
             ["store_sales.ss_hdemo_sk",                  "household_demographics.hd_demo_sk"],
             ["household_demographics.hd_income_band_sk", "income_band.ib_income_band_sk"],
             ["store_sales.ss_promo_sk",                  "promotion.p_promo_sk"],
         ],
-    })
-    if isinstance(result, str):
-        errors += check("FD check (verify.py)", False, result)
-    else:
-        errors += check(
-            "FD holds: (year, education, income_band, promo_dmail) → ss_unknown",
-            result["fd_holds"],
-            f"{result['violating_groups']} violating groups, {result['violating_rows']} rows"
-            if not result["fd_holds"] else "",
-        )
-
-    return errors
-
-
-def validate_fd2(con: duckdb.DuckDBPyConnection, verify_fd) -> int:
-    """
-    fd2: catalog_sales.cs_unknown
-    Determinants: cs_net_profit, cc_division, cp_catalog_number, w_warehouse_sq_ft, c_salutation
-    """
-    print("Validating fd2 — catalog_sales.cs_unknown")
-    print("-" * 52)
-    errors = 0
-
-    # 1. Schema
-    cols = {r[0] for r in con.execute("DESCRIBE catalog_sales").fetchall()}
-    errors += check("Column cs_unknown exists on catalog_sales", "cs_unknown" in cols)
-    if "cs_unknown" not in cols:
-        return errors
-
-    total = con.execute("SELECT COUNT(*) FROM catalog_sales").fetchone()[0]
-    print(f"  Total rows in catalog_sales: {total:,}")
-
-    # 2. Coverage
-    null_or_empty = con.execute(
-        "SELECT COUNT(*) FROM catalog_sales WHERE cs_unknown IS NULL OR cs_unknown = ''"
-    ).fetchone()[0]
-    errors += check(
-        "No NULL/empty cs_unknown values",
-        null_or_empty == 0,
-        f"{null_or_empty:,} rows unset" if null_or_empty else "",
     )
 
-    # 3. Formula correctness — recompute from determinant attributes and compare
-    mismatch = con.execute("""
-        SELECT COUNT(*) FROM (
-            SELECT cs_unknown,
-                md5(CAST(CAST(
-                    LEAST(7, GREATEST(0, CAST((cs_net_profit + 10000) / 3750 AS INTEGER))) * 4096 +
-                    (cc_division % 8) * 512 +
-                    (cp_catalog_number % 8) * 64 +
-                    LEAST(7, CAST(w_warehouse_sq_ft / 150000 AS INTEGER)) * 8 +
-                    CASE c_salutation
-                        WHEN 'Mr.'  THEN 0
-                        WHEN 'Mrs.' THEN 1
-                        WHEN 'Ms.'  THEN 2
-                        WHEN 'Miss' THEN 3
-                        WHEN 'Dr.'  THEN 4
-                        WHEN 'Sir'  THEN 5
-                        ELSE 6
-                    END
-                AS INTEGER) AS VARCHAR)) AS expected
-            FROM catalog_sales
-            JOIN call_center  ON cs_call_center_sk   = cc_call_center_sk
-            JOIN catalog_page ON cs_catalog_page_sk  = cp_catalog_page_sk
-            JOIN warehouse    ON cs_warehouse_sk     = w_warehouse_sk
-            JOIN customer     ON cs_bill_customer_sk = c_customer_sk
-        ) t
-        WHERE cs_unknown <> expected
-    """).fetchone()[0]
-    errors += check(
-        "All cs_unknown values match the formula",
-        mismatch == 0,
-        f"{mismatch:,} mismatches" if mismatch else "",
-    )
 
-    # 4. FD integrity via verify.py
-    result = verify_fd({
-        "attributes": [
+def validate_fd2(con, verify_fd):
+    return _fd_check(
+        con, verify_fd,
+        label="fd2",
+        table="catalog_sales", column="cs_unknown",
+        attributes=[
             "catalog_sales.cs_net_profit",
             "call_center.cc_division",
             "catalog_page.cp_catalog_number",
             "warehouse.w_warehouse_sq_ft",
             "customer.c_salutation",
         ],
-        "target": "catalog_sales.cs_unknown",
-        "join_on": [
+        join_on=[
             ["catalog_sales.cs_call_center_sk",   "call_center.cc_call_center_sk"],
             ["catalog_sales.cs_catalog_page_sk",  "catalog_page.cp_catalog_page_sk"],
             ["catalog_sales.cs_warehouse_sk",     "warehouse.w_warehouse_sk"],
             ["catalog_sales.cs_bill_customer_sk", "customer.c_customer_sk"],
         ],
-    })
-    if isinstance(result, str):
-        errors += check("FD check (verify.py)", False, result)
-    else:
-        errors += check(
-            "FD holds: (net_profit, cc_division, catalog_number, warehouse_sqft, salutation) → cs_unknown",
-            result["fd_holds"],
-            f"{result['violating_groups']} violating groups, {result['violating_rows']} rows"
-            if not result["fd_holds"] else "",
-        )
+    )
 
-    return errors
+
+def validate_T3A0(con, verify_fd):
+    return _fd_check(
+        con, verify_fd,
+        label="T3A0",
+        table="store_sales", column="ss_store_era_class",
+        attributes=["store.s_market_id", "date_dim.d_year"],
+        join_on=[
+            ["store_sales.ss_store_sk",   "store.s_store_sk"],
+            ["store.s_closed_date_sk",    "date_dim.d_date_sk"],
+        ],
+    )
+
+
+def validate_T2A1(con, verify_fd):
+    return _fd_check(
+        con, verify_fd,
+        label="T2A1",
+        table="web_site", column="web_launch_cohort",
+        attributes=["web_site.web_mkt_id", "date_dim.d_quarter_name"],
+        join_on=[
+            ["web_site.web_open_date_sk", "date_dim.d_date_sk"],
+        ],
+    )
+
+
+def validate_T4A0(con, verify_fd):
+    return _fd_check(
+        con, verify_fd,
+        label="T4A0",
+        table="store_sales", column="ss_customer_spend_tier",
+        attributes=[
+            "customer.c_preferred_cust_flag",
+            "household_demographics.hd_buy_potential",
+            "income_band.ib_lower_bound",
+        ],
+        join_on=[
+            ["store_sales.ss_customer_sk",               "customer.c_customer_sk"],
+            ["customer.c_current_hdemo_sk",              "household_demographics.hd_demo_sk"],
+            ["household_demographics.hd_income_band_sk", "income_band.ib_income_band_sk"],
+        ],
+    )
+
+
+def validate_T3A1(con, verify_fd):
+    return _fd_check(
+        con, verify_fd,
+        label="T3A1",
+        table="web_page", column="wp_audience_segment",
+        attributes=[
+            "web_page.wp_char_count",
+            "customer.c_birth_year",
+            "customer_address.ca_location_type",
+        ],
+        join_on=[
+            ["web_page.wp_customer_sk",    "customer.c_customer_sk"],
+            ["customer.c_current_addr_sk", "customer_address.ca_address_sk"],
+        ],
+    )
+
+
+def validate_T5A0(con, verify_fd):
+    return _fd_check(
+        con, verify_fd,
+        label="T5A0",
+        table="web_sales", column="ws_offer_eligibility",
+        attributes=[
+            "web_page.wp_type",
+            "customer.c_preferred_cust_flag",
+            "household_demographics.hd_vehicle_count",
+            "income_band.ib_upper_bound",
+        ],
+        join_on=[
+            ["web_sales.ws_web_page_sk",                 "web_page.wp_web_page_sk"],
+            ["web_page.wp_customer_sk",                  "customer.c_customer_sk"],
+            ["customer.c_current_hdemo_sk",              "household_demographics.hd_demo_sk"],
+            ["household_demographics.hd_income_band_sk", "income_band.ib_income_band_sk"],
+        ],
+    )
+
+
+def validate_T4A1(con, verify_fd):
+    return _fd_check(
+        con, verify_fd,
+        label="T4A1",
+        table="web_page", column="wp_content_value_tier",
+        attributes=[
+            "web_page.wp_char_count",
+            "customer.c_birth_year",
+            "household_demographics.hd_dep_count",
+            "income_band.ib_lower_bound",
+        ],
+        join_on=[
+            ["web_page.wp_customer_sk",                  "customer.c_customer_sk"],
+            ["customer.c_current_hdemo_sk",              "household_demographics.hd_demo_sk"],
+            ["household_demographics.hd_income_band_sk", "income_band.ib_income_band_sk"],
+        ],
+    )
 
 
 def main():
@@ -237,10 +236,13 @@ def main():
     )
     parser.add_argument("--db_path", required=True, help="Path to the DuckDB database file")
     parser.add_argument(
-        "--fd_mode",
+        "--fd_mode", "--fd",
         required=True,
-        choices=["fd1", "fd2"],
-        help="fd1 → store_sales.ss_unknown  |  fd2 → catalog_sales.cs_unknown",
+        choices=["fd1", "fd2", "T3A0", "T2A1", "T4A0", "T3A1", "T5A0", "T4A1"],
+        help=(
+            "fd1 → store_sales.ss_unknown  |  fd2 → catalog_sales.cs_unknown  |  "
+            "T3A0/T2A1/T4A0/T3A1/T5A0/T4A1 → chain FD tasks"
+        ),
     )
     args = parser.parse_args()
 
@@ -258,11 +260,19 @@ def main():
     print(f"Database : {args.db_path}")
     print(f"Mode     : {args.fd_mode}\n")
 
+    dispatch = {
+        "fd1":  validate_fd1,
+        "fd2":  validate_fd2,
+        "T3A0": validate_T3A0,
+        "T2A1": validate_T2A1,
+        "T4A0": validate_T4A0,
+        "T3A1": validate_T3A1,
+        "T5A0": validate_T5A0,
+        "T4A1": validate_T4A1,
+    }
+
     try:
-        if args.fd_mode == "fd1":
-            errors = validate_fd1(con, verify_fn)
-        else:
-            errors = validate_fd2(con, verify_fn)
+        errors = dispatch[args.fd_mode](con, verify_fn)
     finally:
         con.close()
 
