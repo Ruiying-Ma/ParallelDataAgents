@@ -3,19 +3,34 @@
 Generate a TPC-DS DuckDB database.
 
 Usage:
-    python generate_tpcds.py --ad_mode "clean" --scale_factor 1
-    python generate_tpcds.py --fd_mode "ss_year_custedustat_hdincup_promodmail" --scale_factor 1
+    # clean: 24 base tables only
+    python generate_tpcds.py --scale_factor 1
 
-Exactly one of --ad_mode or --fd_mode must be specified (--ad_mode clean is the default
-when neither is given).
+    # anomaly-detection: 24 base tables + all 99 materialized query results + anomaly
+    python generate_tpcds.py --scale_factor 1 --ad_mode ad1
+    python generate_tpcds.py --scale_factor 1 --ad_mode ad2 --store_queries
 
-ad_mode: loads the 24 base TPC-DS tables and materializes all 99 query results as
-         named tables.  'clean' also writes per-query .sql files.
-fd_mode: loads only the 24 base TPC-DS tables (no materialized views), then optionally
-         adds a functional-dependency column to one table.
+    # functional-dependency: 24 base tables + one extra FD column
+    python generate_tpcds.py --scale_factor 1 --fd_mode fd1
+    python generate_tpcds.py --scale_factor 1 --fd_mode fd2
+
+Modes:
+    (none)   clean database — only the 24 original TPC-DS tables
+    ad1      anomaly: swap sm_carrier DHL ↔ MSC in ship_mode
+    ad2      anomaly: double i_wholesale_cost for brand 'importoimporto #1'
+    fd1      FD column ss_unknown on store_sales (year, education, income band, promo dmail)
+    fd2      FD column cs_unknown on catalog_sales (net profit, cc division, catalog number,
+             warehouse sqft, salutation)
+
+Flags:
+    --store_queries   write per-query .sql files to --sql_dir (requires --ad_mode)
+
+A shared clean base database (sf<N>/tpcds_base.duckdb) is created once and copied for
+each mode, so the expensive data-generation step only runs once per scale factor.
 """
 
 import sys
+import shutil
 import argparse
 from pathlib import Path
 import duckdb
@@ -126,15 +141,41 @@ QUERY_TABLE_NAMES = {
 }
 
 
-AD_MODES = {"clean", "swap_sm_carrier", "double_importo1_i_wholesale_cost"}
-FD_MODES = {"clean", "ss_year_custedustat_hdincup_promodmail", "cs_csnetprof_ccdiv_cpcatalog_wsqft_cusalut"}
+AD_MODES = {
+    "ad1": "swap sm_carrier DHL ↔ MSC in ship_mode",
+    "ad2": "double i_wholesale_cost for items with brand='importoimporto #1'",
+}
+FD_MODES = {
+    "fd1": "add ss_unknown FD column to store_sales (year, education status, income band, promo dmail)",
+    "fd2": "add cs_unknown FD column to catalog_sales (net profit, cc division, catalog number, warehouse sqft, salutation)",
+}
+CLEAN_DB_FILENAME = "tpcds_base.duckdb"
+
+
+def ensure_clean_db(scale_factor: float, clean_db_path: str) -> None:
+    """Ensure a clean TPC-DS base database (24 tables only) exists at clean_db_path."""
+    if os.path.exists(clean_db_path):
+        print(f"Clean base database found at '{clean_db_path}', skipping generation.")
+        return
+
+    print(f"Creating clean TPC-DS base database at '{clean_db_path}' (scale factor: {scale_factor})")
+    parent = os.path.dirname(clean_db_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    con = duckdb.connect(clean_db_path)
+    print("Installing and loading TPC-DS extension...")
+    con.execute("INSTALL tpcds")
+    con.execute("LOAD tpcds")
+    print(f"Generating TPC-DS tables (sf={scale_factor})...")
+    con.execute(f"CALL dsdgen(sf={scale_factor})")
+    print("Base data generation complete.\n")
+    con.close()
 
 
 def apply_anomaly(con: duckdb.DuckDBPyConnection, ad_mode: str) -> None:
-    if ad_mode == "clean":
-        return
-    if ad_mode == "swap_sm_carrier":
-        print("Applying anomaly: swapping sm_carrier values for DHL <-> MSC in ship_mode...")
+    if ad_mode == "ad1":
+        print(f"Applying anomaly ad1: {AD_MODES['ad1']}...")
         con.execute("""
             UPDATE ship_mode
             SET sm_carrier = CASE sm_carrier
@@ -148,8 +189,8 @@ def apply_anomaly(con: duckdb.DuckDBPyConnection, ad_mode: str) -> None:
             "SELECT COUNT(*) FROM ship_mode WHERE sm_carrier IN ('DHL', 'MSC')"
         ).fetchone()[0]
         print(f"  Done ({affected} rows now carry swapped values).")
-    if ad_mode == "double_importo1_i_wholesale_cost":
-        print("Applying anomaly: doubling i_wholesale_cost for items with brand='importoimporto #1'...")
+    if ad_mode == "ad2":
+        print(f"Applying anomaly ad2: {AD_MODES['ad2']}...")
         con.execute(
             "UPDATE item SET i_wholesale_cost = i_wholesale_cost * 2 WHERE i_brand = 'importoimporto #1'"
         )
@@ -160,14 +201,12 @@ def apply_anomaly(con: duckdb.DuckDBPyConnection, ad_mode: str) -> None:
 
 
 def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
-    if fd_mode == "clean":
-        return
-    if fd_mode == "ss_year_custedustat_hdincup_promodmail":
+    if fd_mode == "fd1":
         # ss_unknown = (century_index * 7) + edu_int
         # century_index = d_year / 100 - 19  (e.g. 1900s→0, 2000s→1, 2100s→2)
         # edu_int: Unknown=0, Advanced Degree=1, College=2, 2 yr Degree=3,
         #          4 yr Degree=4, Primary=5, Secondary=6
-        print("Adding 'ss_unknown' column to store_sales (fd_mode: ss_year_custedustat_hdincup_promodmail)...")
+        print(f"Applying fd1: {FD_MODES['fd1']}...")
         con.execute("ALTER TABLE store_sales ADD COLUMN ss_unknown VARCHAR DEFAULT ''")
         con.execute("""
             UPDATE store_sales
@@ -203,7 +242,7 @@ def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
             "SELECT COUNT(DISTINCT ss_unknown) FROM store_sales"
         ).fetchone()[0]
         print(f"  Done ({count} distinct ss_unknown categories).")
-    if fd_mode == "cs_csnetprof_ccdiv_cpcatalog_wsqft_cusalut":
+    if fd_mode == "fd2":
         # cs_unknown encodes 5 attributes, each bucketed into 0-7 (8-ary), combined as:
         #   net_profit_bucket * 8^4 + cc_division_bucket * 8^3
         #   + catalog_number_bucket * 8^2 + warehouse_sqft_bucket * 8 + salutation_bucket
@@ -212,7 +251,7 @@ def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
         # catalog_number_bucket: cp_catalog_number % 8
         # warehouse_sqft_bucket: w_warehouse_sq_ft / 150000, clamped to [0, 7]
         # salutation_bucket:    Mr.=0, Mrs.=1, Ms.=2, Miss=3, Dr.=4, Sir=5, else=6
-        print("Adding 'cs_unknown' column to catalog_sales (fd_mode: cs_csnetprof_ccdiv_cpcatalog_wsqft_cusalut)...")
+        print(f"Applying fd2: {FD_MODES['fd2']}...")
         con.execute("ALTER TABLE catalog_sales ADD COLUMN cs_unknown VARCHAR DEFAULT ''")
         con.execute("""
             UPDATE catalog_sales
@@ -249,6 +288,7 @@ def generate_tpcds_database(
     sql_dir: Path,
     ad_mode: str | None,
     fd_mode: str | None,
+    store_queries: bool,
 ) -> None:
     if os.path.exists(db_path):
         print(
@@ -257,23 +297,29 @@ def generate_tpcds_database(
             file=sys.stderr,
         )
         sys.exit(1)
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
 
-    mode_desc = f"ad_mode: {ad_mode}" if ad_mode is not None else f"fd_mode: {fd_mode}"
+    clean_db_path = f"sf{scale_factor}/{CLEAN_DB_FILENAME}"
+    if ad_mode is not None:
+        mode_desc = f"ad_mode: {ad_mode}"
+    elif fd_mode is not None:
+        mode_desc = f"fd_mode: {fd_mode}"
+    else:
+        mode_desc = "clean"
     print(f"Creating TPC-DS database at '{db_path}' (scale factor: {scale_factor}, {mode_desc})")
+
+    ensure_clean_db(scale_factor, clean_db_path)
+
+    print(f"Copying base database to '{db_path}'...")
+    parent = os.path.dirname(db_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    shutil.copy2(clean_db_path, db_path)
 
     con = duckdb.connect(db_path)
 
-    print("Installing and loading TPC-DS extension...")
-    con.execute("INSTALL tpcds")
-    con.execute("LOAD tpcds")
-
-    print(f"Generating TPC-DS tables (sf={scale_factor})...")
-    con.execute(f"CALL dsdgen(sf={scale_factor})")
-    print("Data generation complete.\n")
-
     if ad_mode is not None:
-        store_queries = ad_mode == "clean"
+        con.execute("INSTALL tpcds")
+        con.execute("LOAD tpcds")
         if store_queries:
             sql_dir.mkdir(parents=True, exist_ok=True)
             print(f"SQL files will be written to: {sql_dir}\n")
@@ -329,9 +375,10 @@ def main():
     parser = argparse.ArgumentParser(
         description=(
             "Generate a TPC-DS DuckDB database. "
-            "Use --ad_mode to also materialize all 99 query results; "
-            "use --fd_mode to load only the 24 base tables and optionally add an FD column. "
-            "Exactly one mode may be specified (default: --ad_mode clean)."
+            "Use --ad_mode to materialize all 99 query results and apply an anomaly; "
+            "use --fd_mode to apply a functional-dependency column; "
+            "omit both for a clean database with only the 24 base tables. "
+            "A shared clean base database is created once and reused across modes."
         )
     )
     parser.add_argument(
@@ -351,19 +398,25 @@ def main():
     parser.add_argument(
         "--sql_dir",
         default=None,
-        help="Directory to write per-query .sql files (ad_mode clean only)",
+        help="Directory to write per-query .sql files (requires --ad_mode and --store_queries)",
     )
     parser.add_argument(
         "--ad_mode",
         default=None,
         choices=sorted(AD_MODES),
-        help="Anomaly-detection mode. Options: " + ", ".join(sorted(AD_MODES)),
+        help="Anomaly-detection mode. Options: " + "; ".join(f"{k}: {v}" for k, v in sorted(AD_MODES.items())),
     )
     parser.add_argument(
         "--fd_mode",
         default=None,
         choices=sorted(FD_MODES),
-        help="Functional-dependency mode (no materialized views). Options: " + ", ".join(sorted(FD_MODES)),
+        help="Functional-dependency mode (no materialized views). Options: " + "; ".join(f"{k}: {v}" for k, v in sorted(FD_MODES.items())),
+    )
+    parser.add_argument(
+        "--store_queries",
+        action="store_true",
+        default=False,
+        help="Write per-query .sql files to --sql_dir (only valid with --ad_mode)",
     )
     args = parser.parse_args()
 
@@ -371,19 +424,21 @@ def main():
         print("Error: --ad_mode and --fd_mode are mutually exclusive.", file=sys.stderr)
         sys.exit(1)
 
-    if args.ad_mode is None and args.fd_mode is None:
-        args.ad_mode = "clean"
+    if args.store_queries and args.ad_mode is None:
+        print("Error: --store_queries requires --ad_mode.", file=sys.stderr)
+        sys.exit(1)
 
     if args.scale_factor <= 0:
         print("Error: scale_factor must be a positive number.", file=sys.stderr)
         sys.exit(1)
 
-    mode_name = args.ad_mode if args.ad_mode is not None else args.fd_mode
+    mode_name = args.ad_mode or args.fd_mode or "clean"
     db_path = args.db_path or f"sf{args.scale_factor}/tpcds_{mode_name}.duckdb"
     sql_dir = args.sql_dir or f"sf{args.scale_factor}/queries"
     generate_tpcds_database(
         args.scale_factor, db_path, Path(sql_dir),
         ad_mode=args.ad_mode, fd_mode=args.fd_mode,
+        store_queries=args.store_queries,
     )
 
 
