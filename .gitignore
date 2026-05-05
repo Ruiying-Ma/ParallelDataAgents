@@ -14,6 +14,7 @@ tasks_scripts/*.duckdb
 tasks_scripts/*.out*
 tasks_scripts/tpcds/*/*.duckdb
 tasks_scripts/tpcds/settings.local.json
+traces/
 
 
 # Byte-compiled / optimized / DLL files
