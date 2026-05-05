@@ -199,6 +199,7 @@ def main():
     parser.add_argument("prompt_file", type=Path, help="Path to file containing the prompt")
     parser.add_argument("--name", required=True, help="Run name (used as trace filename)")
     parser.add_argument("--model", default="sonnet", help="Model to use (e.g. sonnet, opus, haiku, claude-sonnet-4-6)")
+    parser.add_argument("--python-only", action="store_true", help="Restrict Claude to only write and execute Python code")
     args = parser.parse_args()
 
     if not args.folder.is_dir():
@@ -212,6 +213,16 @@ def main():
     if not prompt:
         print(f"Error: prompt file '{args.prompt_file}' is empty", file=sys.stderr)
         sys.exit(1)
+
+    if args.python_only:
+        prompt = (
+            "CONSTRAINT: Every single tool call (i.e., every step you take) must invoke Python — "
+            "e.g., `python <script>.py`, `python -c '...'`, or any other valid way of running Python code. "
+            "You are NOT allowed to run bare shell commands, bash scripts, or any non-Python executable. "
+            "If you need to do anything — read files, process data, call APIs — do it through Python. "
+            "No exceptions.\n\n"
+            + prompt
+        )
 
     TRACES_DIR.mkdir(exist_ok=True)
     out_file = TRACES_DIR / f"{args.name}.jsonl"
@@ -248,7 +259,7 @@ def main():
     }
 
     # --settings overrides project settings.json, ensuring our endpoints take precedence
-    settings_override = json.dumps({"env": {
+    settings_dict = {"env": {
         "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
         "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1",
         "OTEL_TRACES_EXPORTER": "otlp",
@@ -263,7 +274,14 @@ def main():
         "OTEL_LOG_TOOL_DETAILS": "1",
         "OTEL_LOG_TOOL_CONTENT": "1",
         "OTEL_LOG_RAW_API_BODIES": "1",
-    }})
+    }}
+    if args.python_only:
+        # Hard enforcement: only allow Bash invocations that start with "python"
+        settings_dict["permissions"] = {
+            "allow": ["Bash(python*)"],
+            "deny": ["Bash(*)"],
+        }
+    settings_override = json.dumps(settings_dict)
 
     clear_memory(args.folder)
     clear_memory(Path.home() / "ParallelAgents")
@@ -294,6 +312,7 @@ def main():
         "end_time": end_time.isoformat(),
         "duration_s": round((end_time - start_time).total_seconds(), 2),
         "exit_code": result.returncode,
+        "python_only": args.python_only,
         "memory_dir": str(project_memory_dir(args.folder)),
         **resource_info,
     }
