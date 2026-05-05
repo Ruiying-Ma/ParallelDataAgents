@@ -56,7 +56,16 @@ def token_summary(span: dict) -> str:
     return "  ".join(parts)
 
 
-def print_span(span: dict, depth: int = 0):
+def extract_text_from_content(content) -> str:
+    """Pull text out of an API content block (string or list of blocks)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(b.get("text", "") for b in content if b.get("type") == "text")
+    return ""
+
+
+def print_span(span: dict, depth: int = 0, response_bodies: dict = None, request_bodies: dict = None):
     pad   = "    " * depth
     t     = time_str(span.get("startTime", ""))
     dur   = f"{span.get('durationMs', 0):.0f}ms"
@@ -83,6 +92,30 @@ def print_span(span: dict, depth: int = 0):
               f"  stop={stop}  ctx={context}")
         if tokens:
             print(f"             {pad}  {styled(tokens, DIM)}")
+
+        # Show last user message from request body
+        req_id = span.get("request_id")
+        if request_bodies and req_id and req_id in request_bodies:
+            try:
+                body = json.loads(request_bodies[req_id].get("body", "{}"))
+                messages = body.get("messages", [])
+                last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+                if last_user:
+                    text = extract_text_from_content(last_user.get("content", ""))
+                    if text.strip():
+                        print(f"             {pad}  {styled('user: ' + trunc(text, 120), DIM)}")
+            except Exception:
+                pass
+
+        # Show assistant response text
+        if response_bodies and req_id and req_id in response_bodies:
+            try:
+                body = json.loads(response_bodies[req_id].get("body", "{}"))
+                text = extract_text_from_content(body.get("content", []))
+                if text.strip():
+                    print(f"             {pad}  {styled('asst: ' + trunc(text, 120), WHITE)}")
+            except Exception:
+                pass
 
     elif name == "claude_code.tool":
         tool = span.get("tool_name", "?")
@@ -159,17 +192,19 @@ def print_log(log: dict):
             print(f"{styled(t, DIM)}  {styled('API RESPONSE', DIM)}  (parse error)")
 
 
-def print_tree(span_id: str, spans: dict, depth: int = 0):
+def print_tree(span_id: str, spans: dict, depth: int = 0,
+               response_bodies: dict = None, request_bodies: dict = None):
     span = spans.get(span_id)
     if not span:
         return
-    print_span(span, depth)
+    print_span(span, depth, response_bodies=response_bodies, request_bodies=request_bodies)
     children = sorted(
         [s for s in spans.values() if s.get("parentSpanId") == span_id],
         key=lambda s: s.get("startTime", "")
     )
     for child in children:
-        print_tree(child["spanId"], spans, depth + 1)
+        print_tree(child["spanId"], spans, depth + 1,
+                   response_bodies=response_bodies, request_bodies=request_bodies)
 
 
 def main():
@@ -192,6 +227,16 @@ def main():
     spans  = {r["spanId"]: r for r in lines if r.get("recordType") == "span" and "spanId" in r}
     logs   = [r for r in lines if r.get("recordType") == "log"]
 
+    # Index log events by request_id for fast lookup when printing LLM spans
+    response_bodies = {
+        r["request_id"]: r for r in logs
+        if r.get("event.name") == "api_response_body" and r.get("request_id")
+    }
+    request_bodies = {
+        r["request_id"]: r for r in logs
+        if r.get("event.name") == "api_request_body" and r.get("request_id")
+    }
+
     # ── Header ──────────────────────────────────────────────────────────────
     W = 64
     print(styled("━" * W, CYAN))
@@ -212,7 +257,8 @@ def main():
         key=lambda s: s.get("startTime", "")
     )
     for root in roots:
-        print_tree(root["spanId"], spans)
+        print_tree(root["spanId"], spans,
+                   response_bodies=response_bodies, request_bodies=request_bodies)
 
     # ── API bodies (optional) ────────────────────────────────────────────────
     if args.with_api_bodies:
