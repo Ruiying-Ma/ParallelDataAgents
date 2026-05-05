@@ -421,6 +421,12 @@ def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
               AND c.c_current_hdemo_sk = hd.hd_demo_sk
               AND hd.hd_income_band_sk = ib.ib_income_band_sk
         """)
+        # set '' as "General Offer" to avoid empty category
+        con.execute("""
+            UPDATE web_sales
+            SET ws_offer_eligibility = 'General Offer'
+            WHERE ws_offer_eligibility = ''
+        """)
         count = con.execute(
             "SELECT COUNT(DISTINCT ws_offer_eligibility) FROM web_sales WHERE ws_offer_eligibility <> ''"
         ).fetchone()[0]
