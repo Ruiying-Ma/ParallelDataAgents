@@ -36,6 +36,14 @@ adds the following methods on the connection:
 * ``con.period_ratio(...)`` -- per-identity ratio of a metric in one
   period vs the same identity's metric across reference periods.
 
+* ``con.search_determinant_attributes(...)`` -- sweep candidate attribute
+  sets and count, for each, how many groups violate functional dependency
+  ``cols → target``. Returns group-level and row-level violation stats.
+
+* ``con.count_distinct_values(...)`` -- count distinct value
+  combinations for each candidate attribute set, with a
+  ``uniqueness_ratio`` showing how close the set is to a unique key.
+
 The templated builders all accept a ``source`` argument that is
 either a plain table/view name or an arbitrary ``SELECT`` (auto-wrapped
 as a CTE), so the caller can label, filter, or pre-aggregate rows
@@ -783,7 +791,7 @@ class LoopConnection:
               .reset_index(drop=True)
         )
 
-    def count_distinct_combinations(
+    def count_distinct_values(
         self,
         source: str,
         cols: "Sequence[str] | Sequence[Sequence[str]]",
@@ -835,14 +843,14 @@ class LoopConnection:
 
         """
         # Single-column granularity sweep:
-        # con.count_distinct_combinations(
+        # con.count_distinct_values(
         #     source="store_sales",
         #     cols=["ss_store_sk", "ss_item_sk", "ss_promo_sk"],
         #     depth=1,
         # )
 
         # Explicit sets of varying size:
-        # con.count_distinct_combinations(
+        # con.count_distinct_values(
         #     source="store_sales",
         #     cols=[["ss_store_sk"], ["ss_store_sk", "ss_item_sk"]],
         # )
@@ -857,7 +865,7 @@ class LoopConnection:
             for cset in cols_list:
                 cset = list(cset)
                 if not cset:
-                    raise ValueError("count_distinct_combinations: each explicit set must be non-empty.")
+                    raise ValueError("count_distinct_values: each explicit set must be non-empty.")
                 cols_csv = ", ".join(cset)
                 label = ", ".join(cset).replace("'", "''")
                 parts.append(f"""
@@ -871,7 +879,7 @@ class LoopConnection:
                     ) _d
                 """)
             if not parts:
-                raise ValueError("count_distinct_combinations: cols list is empty.")
+                raise ValueError("count_distinct_values: cols list is empty.")
             sql = prefix + "\nUNION ALL\n".join(parts)
             df = self._conn.execute(sql).df()
 
