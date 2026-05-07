@@ -24,7 +24,7 @@ inline without first materializing a temp view.
 ``connect()`` accepts ``memory_limit=`` and ``threads=`` kwargs that
 emit the corresponding ``PRAGMA`` automatically.
 
-See ``duckloop.README.md`` for full usage examples.
+See ``duckloop_fd.README.md`` for full usage examples.
 """
 
 from __future__ import annotations
@@ -602,7 +602,7 @@ def connect(
     * ``threads`` -- if given, emits ``PRAGMA threads=<value>``.
 
     ```python
-    con = duckloop.connect("warehouse.duckdb",
+    con = duckloop_fd.connect("warehouse.duckdb",
                            read_only=True,
                            memory_limit="4GB",
                            threads=4)

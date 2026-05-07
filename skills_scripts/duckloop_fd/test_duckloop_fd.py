@@ -14,9 +14,9 @@ import os
 import pytest
 import pandas as pd
 
-# Allow importing duckloop from the same directory as this test file.
+# Allow importing duckloop_fd from the same directory as this test file.
 sys.path.insert(0, os.path.dirname(__file__))
-import duckloop as dl                # the duckloop_fd module
+import duckloop_fd as dl
 
 
 # ---------------------------------------------------------------------------
