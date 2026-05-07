@@ -26,6 +26,8 @@ working unchanged. The additions are:
 | `con.validate_predicates(source, ref, predicates)` | Evaluate a batch of candidate boolean predicates against a reference predicate; return a confusion matrix per candidate. |
 | `con.self_join_trend(source, ...)` | Templated period-over-period self-join, optionally split into multiple labelled partitions. Supports `extra_metrics` for arbitrary aggregates alongside `metric_y1`/`metric_y2`. |
 | `con.period_ratio(source, ...)` | Per-identity ratio of a metric in a target period vs reference periods. |
+| `con.search_determinant_attributes(source, target, cols)` | Sweep candidate attribute sets and measure how many groups violate functional dependency `cols → target`. Returns group-level and row-level violation stats. |
+| `con.count_distinct_combinations(source, cols)` | Count distinct value combinations for each candidate attribute set, with a `uniqueness_ratio` that measures how close the set is to a unique key. |
 
 `connect()` accepts `memory_limit=` and `threads=` kwargs that emit the
 matching `PRAGMA` automatically:
@@ -158,10 +160,12 @@ Defaults to `"\nUNION ALL\n"`. Override for `UNION` (deduped),
 
 ## Templated builders
 
-The four builders below are built on top of `loop()` and `loop_sql()`.
+The builders below are built on top of `loop()` and `loop_sql()`.
 They package the SQL idioms that recur across exploratory analysis
 work: predicate sweeps, predicate evaluation against a label,
-period-over-period joins, and per-identity time ratios.
+period-over-period joins, per-identity time ratios, functional
+dependency violation sweeps, and
+attribute-set granularity counts.
 
 ### The `source` argument convention
 
@@ -591,6 +595,182 @@ con.period_ratio(
 * Surface relative-value outliers whose absolute value stays within
   the normal range.
 
+### `search_determinant_attributes`
+
+```python
+con.search_determinant_attributes(
+    source,
+    target,
+    cols,
+    *,
+    depth=1,
+    filter_predicate="TRUE",
+    pair_filter=None,
+) -> DataFrame
+```
+
+For each candidate attribute set, group `source` by that set and count the
+number of distinct values of `target` per group. A group with more than one
+distinct target value is a *violation* of the functional dependency
+`cols → target`. Returns one row per candidate with both group-level and
+row-level violation statistics.
+
+`cols` accepts two shapes:
+
+* **Flat list** (`["x", "y", "z"]`): auto mode. `depth=1` tests each column
+  individually; `depth=2` tests every upper-triangular pair `(a, b)` with
+  `a < b`. `O(|cols|)` or `O(|cols|²/2)` SQL branches.
+* **Explicit list of sets** (`[["x"], ["x","y"], ["x","y","z"]]`): each entry
+  is tested as-is, regardless of size. `depth` and `pair_filter` are ignored.
+  `O(|sets|)` SQL branches.
+
+Pass a pre-joined `SELECT` as `source` to sweep attributes that span multiple
+tables without materialising a temp view.
+
+| Parameter | Meaning |
+| --- | --- |
+| `source` | Table name or inline `SELECT`. |
+| `target` | Column whose functional determination is being tested. |
+| `cols` | Flat list (auto mode) or explicit list of column sets. |
+| `depth` | Auto mode only. `1` sweeps single columns; `2` sweeps pairs. |
+| `filter_predicate` | Boolean SQL expression restricting which rows are considered. Default `"TRUE"`. |
+| `pair_filter` | `callable(a, b) -> bool`. Auto `depth=2` only. Default `a < b`. |
+
+**Output**
+
+| Column | Meaning |
+| --- | --- |
+| `lhs` | String representation of the candidate attribute set. |
+| `violations` | Groups with more than one distinct target value. 0 = FD holds exactly. |
+| `clean_groups` | Groups with at most one distinct target value (including all-NULL groups). |
+| `total_groups` | `violations + clean_groups`. |
+| `max_d` | Worst-case distinct target values in a single group. |
+| `avg_d` | Average distinct target values per group. |
+| `n_violation_rows` | Rows belonging to a violating group. |
+| `n_clean_rows` | Rows belonging to a clean group. |
+| `total_rows` | `n_violation_rows + n_clean_rows`. |
+| `violation_rate` | `violations / total_groups`. |
+| `row_violation_rate` | `n_violation_rows / total_rows`. Near-zero means the FD holds for almost all data even if a few groups formally violate it. |
+
+Sorted by `violations` ascending, then `n_violation_rows` ascending, so
+exact-FD candidates surface first.
+
+```python
+# Auto depth=1: which single column already determines net_profit?
+df = con.search_determinant_attributes(
+    source="store_sales",
+    target="ss_net_profit",
+    cols=["ss_store_sk", "ss_item_sk", "ss_promo_sk", "ss_ticket_number"],
+    depth=1,
+)
+df[df["violations"] == 0]  # exact single-column FDs
+
+# Auto depth=2: which column pair fully determines net_profit?
+con.search_determinant_attributes(
+    source="store_sales",
+    target="ss_net_profit",
+    cols=["ss_store_sk", "ss_item_sk", "ss_promo_sk", "ss_ticket_number"],
+    depth=2,
+)
+
+# Explicit mode: test specific sets of any size, including cross-table joins
+con.search_determinant_attributes(
+    source="""
+        SELECT ss.*, d.d_year
+        FROM store_sales ss JOIN date_dim d ON ss.ss_sold_date_sk = d.d_date_sk
+    """,
+    target="ss_net_profit",
+    cols=[
+        ["ss_ticket_number"],
+        ["ss_store_sk", "d_year"],
+        ["ss_item_sk", "ss_promo_sk"],
+    ],
+)
+
+# Filter to a sub-population before testing
+con.search_determinant_attributes(
+    source="store_sales",
+    target="ss_net_profit",
+    cols=["ss_store_sk", "ss_item_sk"],
+    depth=1,
+    filter_predicate="ss_quantity > 0",
+)
+```
+
+**Common use cases:**
+* Find which single attribute (or minimal set) uniquely determines a derived
+  column — i.e., discover functional dependencies in the data.
+* Quantify how "close" a near-FD is via `violation_rate` and
+  `row_violation_rate` — a low rate may indicate fixable data-quality noise
+  rather than a fundamentally wrong hypothesis.
+* Sweep cross-table attribute combinations when the determinant may span
+  multiple joined tables.
+
+### `count_distinct_combinations`
+
+```python
+con.count_distinct_combinations(
+    source,
+    cols,
+    *,
+    depth=1,
+    filter_predicate="TRUE",
+    pair_filter=None,
+) -> DataFrame
+```
+
+For each attribute set in `cols`, count how many distinct value combinations
+appear in `source`. The `uniqueness_ratio` output tells you how close a
+candidate is to being a unique key: 1.0 means the set identifies every row
+uniquely.
+
+`cols` accepts the same two shapes as `search_determinant_attributes`:
+a flat list (auto mode, `depth=1` or `depth=2`) or an explicit list of
+column sets of any size.
+
+| Parameter | Meaning |
+| --- | --- |
+| `source` | Table name or inline `SELECT`. |
+| `cols` | Flat list (auto mode) or explicit list of column sets. |
+| `depth` | Auto mode only. `1` sweeps single columns; `2` sweeps pairs. |
+| `filter_predicate` | Boolean SQL expression restricting which rows are counted. Default `"TRUE"`. |
+| `pair_filter` | `callable(a, b) -> bool`. Auto `depth=2` only. Default `a < b`. |
+
+**Output**
+
+`attr_set, n_distinct, total_rows, uniqueness_ratio`
+
+Sorted by `n_distinct` descending (most granular candidates first).
+
+```python
+# How many distinct values does each column have?
+con.count_distinct_combinations(
+    source="store_sales",
+    cols=["ss_store_sk", "ss_item_sk", "ss_promo_sk", "ss_ticket_number"],
+    depth=1,
+)
+
+# Explicit sets of varying size
+con.count_distinct_combinations(
+    source="store_sales",
+    cols=[
+        ["ss_ticket_number"],
+        ["ss_store_sk", "ss_item_sk"],
+        ["ss_store_sk", "ss_item_sk", "ss_promo_sk"],
+    ],
+)
+```
+
+**Common use cases:**
+* Understand the granularity of candidate attribute sets before running a
+  full FD sweep — a set with `uniqueness_ratio = 1.0` is already a unique
+  key and trivially determines everything.
+* Compare how much additional discrimination each extra attribute provides
+  (e.g. does adding `ss_promo_sk` to `ss_store_sk, ss_item_sk` increase
+  `n_distinct` meaningfully?).
+* Quickly rule out low-cardinality columns that cannot possibly determine
+  a high-cardinality target.
+
 ---
 
 ## End-to-end example: explaining a metric shift
@@ -716,7 +896,7 @@ exhaustive.
   building any SQL with f-strings.
 * **No template caching.** Each call re-renders. The cost is
   negligible compared to query execution.
-* **No hidden iteration / driver layer.** The four templated builders
+* **No hidden iteration / driver layer.** The templated builders
   package recurring SQL idioms; they don't decide *what* to ask. The
   caller composes them into a workflow.
 
