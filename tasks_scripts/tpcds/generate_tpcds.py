@@ -160,7 +160,7 @@ AD_MODES = {
     "ad2": "double i_wholesale_cost for items with brand='importoimporto #1'",
 }
 FD_MODES = {
-    "fd1":  "add ss_unknown FD column to store_sales (year, education status, income band, promo dmail)",
+    "fd1":  "add ss_loyalty_level FD column to store_sales (year, education status, income band, promo dmail)",
     "fd2":  "add cs_unknown FD column to catalog_sales (net profit, cc division, catalog number, warehouse sqft, salutation)",
     "T3A0": "add ss_store_era_class to store_sales via store→date_dim (market_id × closed year)",
     "T2A1": "add web_launch_cohort to web_site via date_dim (market tier × launch half-year)",
@@ -223,15 +223,12 @@ def apply_anomaly(con: duckdb.DuckDBPyConnection, ad_mode: str) -> None:
 
 def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
     if fd_mode == "fd1":
-        # ss_unknown = (century_index * 7) + edu_int
-        # century_index = d_year / 100 - 19  (e.g. 1900s→0, 2000s→1, 2100s→2)
-        # edu_int: Unknown=0, Advanced Degree=1, College=2, 2 yr Degree=3,
-        #          4 yr Degree=4, Primary=5, Secondary=6
         print(f"Applying fd1: {FD_MODES['fd1']}...")
-        con.execute("ALTER TABLE store_sales ADD COLUMN ss_unknown VARCHAR DEFAULT ''")
+        con.execute("ALTER TABLE store_sales ADD COLUMN ss_loyalty_level INTEGER DEFAULT 0")
+        # Step 1: write the raw (sparse) formula integer.
         con.execute("""
             UPDATE store_sales
-            SET ss_unknown = md5(CAST(CAST(
+            SET ss_loyalty_level = CAST(
                 CASE p_channel_dmail
                     WHEN 'None' THEN 3
                     WHEN 'N'   THEN 4
@@ -251,7 +248,7 @@ def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
                     WHEN 'Secondary'       THEN 6
                     ELSE 0
                 END
-            AS INTEGER) AS VARCHAR))
+            AS INTEGER)
             FROM date_dim, customer_demographics, household_demographics, income_band, promotion
             WHERE ss_sold_date_sk = d_date_sk
               AND ss_cdemo_sk = cd_demo_sk
@@ -259,10 +256,27 @@ def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
               AND hd_income_band_sk = ib_income_band_sk
               AND ss_promo_sk = p_promo_sk
         """)
+        # Step 2: remap sparse values to contiguous 1..N via dense rank.
+        con.execute("""
+            UPDATE store_sales
+            SET ss_loyalty_level = mapping.new_level
+            FROM (
+                SELECT raw_val,
+                       ROW_NUMBER() OVER (ORDER BY RANDOM()) AS new_level
+                FROM (
+                    SELECT DISTINCT ss_loyalty_level AS raw_val
+                    FROM store_sales
+                    WHERE ss_loyalty_level > 0
+                ) t
+            ) mapping
+            WHERE store_sales.ss_loyalty_level = mapping.raw_val
+        """)
+        # Step 3: rows that missed the join (still 0) default to level 1.
+        con.execute("UPDATE store_sales SET ss_loyalty_level = 1 WHERE ss_loyalty_level = 0")
         count = con.execute(
-            "SELECT COUNT(DISTINCT ss_unknown) FROM store_sales"
+            "SELECT COUNT(DISTINCT ss_loyalty_level) FROM store_sales"
         ).fetchone()[0]
-        print(f"  Done ({count} distinct ss_unknown categories).")
+        print(f"  Done ({count} distinct ss_loyalty_level values).")
     if fd_mode == "fd2":
         # cs_unknown encodes 5 attributes, each bucketed into 0-7 (8-ary), combined as:
         #   net_profit_bucket * 8^4 + cc_division_bucket * 8^3
