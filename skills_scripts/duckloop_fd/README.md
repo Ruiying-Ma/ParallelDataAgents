@@ -27,7 +27,7 @@ working unchanged. The additions are:
 | `con.self_join_trend(source, ...)` | Templated period-over-period self-join, optionally split into multiple labelled partitions. Supports `extra_metrics` for arbitrary aggregates alongside `metric_y1`/`metric_y2`. |
 | `con.period_ratio(source, ...)` | Per-identity ratio of a metric in a target period vs reference periods. |
 | `con.search_determinant_attributes(source, target, cols)` | Sweep candidate attribute sets and measure how many groups violate functional dependency `cols → target`. Returns group-level and row-level violation stats. |
-| `con.count_distinct_combinations(source, cols)` | Count distinct value combinations for each candidate attribute set, with a `uniqueness_ratio` that measures how close the set is to a unique key. |
+| `con.count_distinct_values(source, cols)` | Count distinct value combinations for each candidate attribute set, with a `uniqueness_ratio` that measures how close the set is to a unique key. |
 
 `connect()` accepts `memory_limit=` and `threads=` kwargs that emit the
 matching `PRAGMA` automatically:
@@ -706,10 +706,10 @@ con.search_determinant_attributes(
 * Sweep cross-table attribute combinations when the determinant may span
   multiple joined tables.
 
-### `count_distinct_combinations`
+### `count_distinct_values`
 
 ```python
-con.count_distinct_combinations(
+con.count_distinct_values(
     source,
     cols,
     *,
@@ -744,14 +744,14 @@ Sorted by `n_distinct` descending (most granular candidates first).
 
 ```python
 # How many distinct values does each column have?
-con.count_distinct_combinations(
+con.count_distinct_values(
     source="store_sales",
     cols=["ss_store_sk", "ss_item_sk", "ss_promo_sk", "ss_ticket_number"],
     depth=1,
 )
 
 # Explicit sets of varying size
-con.count_distinct_combinations(
+con.count_distinct_values(
     source="store_sales",
     cols=[
         ["ss_ticket_number"],
