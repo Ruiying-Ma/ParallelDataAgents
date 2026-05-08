@@ -21,8 +21,8 @@ either a plain table/view name or an arbitrary ``SELECT`` (auto-wrapped
 as a CTE), so the caller can label, filter, or pre-aggregate rows
 inline without first materializing a temp view.
 
-``connect()`` accepts ``memory_limit=`` and ``threads=`` kwargs that
-emit the corresponding ``PRAGMA`` automatically.
+``connect()`` always emits ``PRAGMA memory_limit='4GB'`` and
+``PRAGMA threads=4`` on every new connection.
 
 See ``duckloop_fd.README.md`` for full usage examples.
 """
@@ -40,6 +40,22 @@ from duckdb import *  # noqa: F401,F403  re-export the entire duckdb API
 
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_]\w*)\}")
 _IDENT_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?$")
+_JOIN_RE = re.compile(r"\bJOIN\b", re.IGNORECASE)
+_MAX_JOINS = 5
+
+
+def _check_join_count(source: str) -> None:
+    """Raise if a SQL source contains more than _MAX_JOINS JOIN keywords."""
+    s = source.strip().rstrip(";")
+    if _IDENT_RE.match(s):
+        return  # plain table name — no joins possible
+    n = len(_JOIN_RE.findall(s))
+    if n > _MAX_JOINS:
+        raise ValueError(
+            f"source contains {n} JOINs; at most {_MAX_JOINS} are allowed "
+            f"to avoid materialising a large intermediate result in memory. "
+            f"Split the source into smaller queries with fewer joins."
+        )
 
 
 def _as_list(v: Any) -> list:
@@ -232,64 +248,65 @@ class LoopConnection:
         cols: "Sequence[str] | Sequence[Sequence[str]]",
         *,
         depth: int = 1,
-        filter_predicate: str = "TRUE",
-        pair_filter: "Callable[..., bool] | None" = None,
+        sweep_filter: "Callable[..., bool] | None" = None,
     ):
-        """Sweep candidate LHS attribute sets and measure how well each
+        """Sweep candidate attribute sets and measure how well each
         functionally determines ``target``.
 
-        For each candidate left-hand side (LHS) -- one column, a column pair, or
-        an arbitrary column set -- groups ``source`` by that LHS and counts, for
+        For each candidate attribute set -- one column, a column pair, or
+        an arbitrary column set -- groups ``source`` by that set and counts, for
         every group, the number of distinct ``target`` values (``d``).  A group
-        with ``d > 1`` is a *violation* of the FD ``LHS → target``.
+        with ``d > 1`` is a *violation* of the FD ``attr_set → target``.
 
-        Returns one row per LHS candidate with both **group-level** stats
+        Returns one row per candidate with both **group-level** stats
         (how many groups violate) and **row-level** stats (how many rows fall
         inside violating groups).
 
         Two input modes for ``cols``:
 
         * **Flat list of strings** (``["x", "y", "z"]``): auto mode.  ``depth=1``
-          tests each column individually; ``depth=2`` tests every upper-triangular
-          pair ``(a, b)`` with ``a < b`` by default.  ``O(|cols|)`` or
+          tests each column individually; ``depth=2`` tests every unique
+          unordered pair (self-pairs excluded).  ``O(|cols|)`` or
           ``O(|cols|^2 / 2)`` SQL branches.
         * **List of lists/tuples** (``[["x"], ["x","y"], ["x","y","z"]]``):
           explicit mode.  Each entry is tested as-is, regardless of its length.
-          ``depth`` and ``pair_filter`` are ignored.  ``O(|sets|)`` SQL branches.
+          ``depth`` is ignored.  ``O(|sets|)`` SQL branches.
 
         Parameters
         ----------
         source : str
             Table/view name or ``SELECT`` (CTE-wrapped automatically).  Pass a
             pre-joined ``SELECT`` to sweep columns that span multiple tables.
+            At most 5 JOIN keywords are allowed; more will raise a
+            ``ValueError`` to prevent a large intermediate result from
+            exhausting memory.
         target : str
-            The column whose functional determination is being tested (the RHS).
+            The column whose functional determination is being tested.
         cols : sequence of str, or sequence of sequences of str
             Flat list of columns (auto mode) or explicit list of column sets.
         depth : 1 or 2
             Auto-mode only.  ``1`` sweeps single columns; ``2`` sweeps pairs.
-        filter_predicate : str, default ``"TRUE"``
-            Boolean SQL expression restricting which rows are considered.
-            Equivalent to a WHERE clause applied before grouping.
-        pair_filter : callable(a, b) -> bool, optional
-            Auto-mode ``depth=2`` only.  Custom filter on ``(a, b)`` pairs.
-            Default is ``a < b`` (upper triangle; ``(x,y)`` and ``(y,x)``
-            represent the same determinant set).
+        sweep_filter : callable, optional
+            Auto-mode only.  Skips candidates that do not satisfy the
+            predicate.  For ``depth=1``, called as ``sweep_filter(c=col)``
+            and any column for which it returns ``False`` is excluded.  For
+            ``depth=2``, called as ``sweep_filter(a=col_a, b=col_b)`` and
+            any pair for which it returns ``False`` is excluded.
+            Ignored in explicit mode.
 
         Returns
         -------
         pandas.DataFrame with columns:
 
-        ``lhs``
+        ``attr_set``
             String representation of the candidate attribute set.
         ``violations``
-            Number of LHS-value groups with ``d > 1``.  0 means the FD holds
-            exactly over the filtered rows.
+            Number of groups with ``d > 1``.  0 means the FD holds exactly.
         ``clean_groups``
-            Number of LHS-value groups with ``d <= 1`` (perfectly determined,
-            including groups where every ``target`` value is NULL).
+            Number of groups with ``d <= 1`` (perfectly determined, including
+            groups where every ``target`` value is NULL).
         ``total_groups``
-            Total distinct LHS-value groups (``violations + clean_groups``).
+            Total distinct groups (``violations + clean_groups``).
         ``max_d``
             Maximum distinct ``target`` values in any single group.  1 means all
             groups are clean; higher values indicate the worst-case fan-out.
@@ -298,12 +315,11 @@ class LoopConnection:
             clean; significantly above 1.0 = widespread non-determinism.
         ``n_violation_rows``
             Total rows that belong to a violating group (``d > 1``).  Rows that
-            cannot be explained by a single target value for their LHS key.
+            cannot be explained by a single target value for their attr_set key.
         ``n_clean_rows``
             Total rows that belong to a clean group (``d <= 1``).
         ``total_rows``
-            Total rows in ``source`` satisfying ``filter_predicate``
-            (``n_violation_rows + n_clean_rows``).
+            Total rows in ``source`` (``n_violation_rows + n_clean_rows``).
         ``violation_rate``
             ``violations / total_groups`` -- fraction of groups that violate.
         ``row_violation_rate``
@@ -342,25 +358,27 @@ class LoopConnection:
         #     cols=[["ss_store_sk"], ["ss_store_sk", "d_year"], ["ss_item_sk", "ss_promo_sk"]],
         # )
 
-        # With a filter -- restrict to a sub-population before testing:
-        # con.search_determinant_attributes(
-        #     source="store_sales",
-        #     target="ss_net_profit",
-        #     cols=["ss_store_sk", "ss_item_sk"],
-        #     depth=1,
-        #     filter_predicate="ss_quantity > 0",
-        # )
+        _check_join_count(source)
         src_cte, src = _resolve_source(source)
         prefix = _with(src_cte)
 
         cols_list = list(cols)
         is_explicit = bool(cols_list) and isinstance(cols_list[0], (list, tuple))
 
-        # Inner subquery template: group by LHS cols, compute per-group d and n_rows.
-        # Outer query: aggregate into group-level and row-level summary stats.
-        def _outer(label: str, inner_sql: str) -> str:
-            return f"""
-                SELECT '{label}' AS lhs,
+        if is_explicit:
+            cols_csvs = []
+            for cset in cols_list:
+                cset = list(cset)
+                if not cset:
+                    raise ValueError(
+                        "search_determinant_attributes: each explicit set must be non-empty."
+                    )
+                cols_csvs.append(", ".join(cset))
+            if not cols_csvs:
+                raise ValueError("search_determinant_attributes: cols list is empty.")
+            df = self.loop(
+                f"""
+                SELECT '{{cols_csv}}' AS attr_set,
                        SUM(CASE WHEN d > 1 THEN 1 ELSE 0 END)        AS violations,
                        SUM(CASE WHEN d <= 1 THEN 1 ELSE 0 END)       AS clean_groups,
                        COUNT(*)                                        AS total_groups,
@@ -369,33 +387,20 @@ class LoopConnection:
                        SUM(CASE WHEN d > 1 THEN n_rows ELSE 0 END)   AS n_violation_rows,
                        SUM(CASE WHEN d <= 1 THEN n_rows ELSE 0 END)  AS n_clean_rows,
                        SUM(n_rows)                                     AS total_rows
-                FROM ({inner_sql}) _grp
-            """
-
-        if is_explicit:
-            parts = []
-            for cset in cols_list:
-                cset = list(cset)
-                if not cset:
-                    raise ValueError(
-                        "search_determinant_attributes: each explicit set must be non-empty."
-                    )
-                cols_csv = ", ".join(cset)
-                label = ", ".join(cset).replace("'", "''")
-                inner = (
-                    f"SELECT {cols_csv}, COUNT(DISTINCT {target}) AS d, COUNT(*) AS n_rows"
-                    f" FROM {src} WHERE ({filter_predicate}) GROUP BY {cols_csv}"
-                )
-                parts.append(_outer(label, inner))
-            if not parts:
-                raise ValueError("search_determinant_attributes: cols list is empty.")
-            sql = prefix + "\nUNION ALL\n".join(parts)
-            df = self._conn.execute(sql).df()
+                FROM (
+                    SELECT {{cols_csv}}, COUNT(DISTINCT {target}) AS d, COUNT(*) AS n_rows
+                    FROM {src}
+                    GROUP BY {{cols_csv}}
+                ) _grp
+                """,
+                prefix=prefix,
+                cols_csv=cols_csvs,
+            ).df()
 
         elif depth == 1:
             df = self.loop(
                 f"""
-                SELECT '{{c}}' AS lhs,
+                SELECT '{{c}}' AS attr_set,
                        SUM(CASE WHEN d > 1 THEN 1 ELSE 0 END)        AS violations,
                        SUM(CASE WHEN d <= 1 THEN 1 ELSE 0 END)       AS clean_groups,
                        COUNT(*)                                        AS total_groups,
@@ -407,19 +412,19 @@ class LoopConnection:
                 FROM (
                     SELECT {{c}}, COUNT(DISTINCT {target}) AS d, COUNT(*) AS n_rows
                     FROM {src}
-                    WHERE ({filter_predicate})
                     GROUP BY {{c}}
                 ) _grp
                 """,
                 prefix=prefix,
                 c=cols_list,
+                where=sweep_filter,
+                distinct=True,
             ).df()
 
         elif depth == 2:
-            wf = pair_filter if pair_filter is not None else (lambda a, b: a < b)
             df = self.loop(
                 f"""
-                SELECT '{{a}}, {{b}}' AS lhs,
+                SELECT '{{a}}, {{b}}' AS attr_set,
                        SUM(CASE WHEN d > 1 THEN 1 ELSE 0 END)        AS violations,
                        SUM(CASE WHEN d <= 1 THEN 1 ELSE 0 END)       AS clean_groups,
                        COUNT(*)                                        AS total_groups,
@@ -431,13 +436,13 @@ class LoopConnection:
                 FROM (
                     SELECT {{a}}, {{b}}, COUNT(DISTINCT {target}) AS d, COUNT(*) AS n_rows
                     FROM {src}
-                    WHERE ({filter_predicate})
                     GROUP BY {{a}}, {{b}}
                 ) _grp
                 """,
                 prefix=prefix,
                 a=cols_list, b=cols_list,
-                where=lambda a, b: wf(a, b),
+                where=(lambda a, b: a != b and sweep_filter(a, b)) if sweep_filter else (lambda a, b: a != b),
+                distinct=True,
             ).df()
 
         else:
@@ -458,8 +463,7 @@ class LoopConnection:
         cols: "Sequence[str] | Sequence[Sequence[str]]",
         *,
         depth: int = 1,
-        filter_predicate: str = "TRUE",
-        pair_filter: "Callable[..., bool] | None" = None,
+        sweep_filter: "Callable[..., bool] | None" = None,
     ):
         """Count distinct value combinations for each candidate attribute set.
 
@@ -473,22 +477,28 @@ class LoopConnection:
         Two input modes for ``cols``:
 
         * **Flat list of strings**: auto mode.  ``depth=1`` sweeps each column
-          individually; ``depth=2`` sweeps every upper-triangular pair.
+          individually; ``depth=2`` sweeps every unique unordered pair
+          (self-pairs excluded).
         * **List of lists/tuples**: explicit mode.  Each entry is a column set
-          of any size.  ``depth`` and ``pair_filter`` are ignored.
+          of any size.  ``depth`` is ignored.
 
         Parameters
         ----------
         source : str
-            Table/view name or ``SELECT`` (CTE-wrapped automatically).
+            Table/view name or ``SELECT`` (CTE-wrapped automatically).  At
+            most 5 JOIN keywords are allowed; more will raise a ``ValueError``
+            to prevent a large intermediate result from exhausting memory.
         cols : sequence of str, or sequence of sequences of str
             Flat list (auto mode) or explicit list of column sets (explicit mode).
         depth : 1 or 2
             Auto-mode only.
-        filter_predicate : str, default ``"TRUE"``
-            Boolean SQL expression restricting which rows are counted.
-        pair_filter : callable(a, b) -> bool, optional
-            Auto-mode ``depth=2`` only.  Default is ``a < b``.
+        sweep_filter : callable, optional
+            Auto-mode only.  Skips candidates that do not satisfy the
+            predicate.  For ``depth=1``, called as ``sweep_filter(c=col)``
+            and any column for which it returns ``False`` is excluded.  For
+            ``depth=2``, called as ``sweep_filter(a=col_a, b=col_b)`` and
+            any pair for which it returns ``False`` is excluded.
+            Ignored in explicit mode.
 
         Returns
         -------
@@ -497,7 +507,7 @@ class LoopConnection:
 
         * ``attr_set``: comma-separated string of the attribute set being measured.
         * ``n_distinct``: number of distinct value combinations for that set.
-        * ``total_rows``: total rows in ``source`` satisfying ``filter_predicate``.
+        * ``total_rows``: total rows in ``source``.
         * ``uniqueness_ratio``: ``n_distinct / total_rows``.  1.0 = unique key.
 
         Sorted by ``n_distinct`` descending (most granular candidates first).
@@ -515,6 +525,7 @@ class LoopConnection:
         #     source="store_sales",
         #     cols=[["ss_store_sk"], ["ss_store_sk", "ss_item_sk"]],
         # )
+        _check_join_count(source)
         src_cte, src = _resolve_source(source)
         prefix = _with(src_cte)
 
@@ -522,27 +533,27 @@ class LoopConnection:
         is_explicit = bool(cols_list) and isinstance(cols_list[0], (list, tuple))
 
         if is_explicit:
-            parts = []
+            cols_csvs = []
             for cset in cols_list:
                 cset = list(cset)
                 if not cset:
                     raise ValueError("count_distinct_values: each explicit set must be non-empty.")
-                cols_csv = ", ".join(cset)
-                label = ", ".join(cset).replace("'", "''")
-                parts.append(f"""
-                    SELECT '{label}' AS attr_set,
-                           COUNT(*) AS n_distinct,
-                           MAX(n_total) AS total_rows
-                    FROM (
-                        SELECT DISTINCT {cols_csv}, COUNT(*) OVER () AS n_total
-                        FROM {src}
-                        WHERE ({filter_predicate})
-                    ) _d
-                """)
-            if not parts:
+                cols_csvs.append(", ".join(cset))
+            if not cols_csvs:
                 raise ValueError("count_distinct_values: cols list is empty.")
-            sql = prefix + "\nUNION ALL\n".join(parts)
-            df = self._conn.execute(sql).df()
+            df = self.loop(
+                f"""
+                SELECT '{{cols_csv}}' AS attr_set,
+                       COUNT(*) AS n_distinct,
+                       MAX(n_total) AS total_rows
+                FROM (
+                    SELECT DISTINCT {{cols_csv}}, COUNT(*) OVER () AS n_total
+                    FROM {src}
+                ) _d
+                """,
+                prefix=prefix,
+                cols_csv=cols_csvs,
+            ).df()
 
         elif depth == 1:
             df = self.loop(
@@ -553,15 +564,15 @@ class LoopConnection:
                 FROM (
                     SELECT DISTINCT {{c}}, COUNT(*) OVER () AS n_total
                     FROM {src}
-                    WHERE ({filter_predicate})
                 ) _d
                 """,
                 prefix=prefix,
                 c=cols_list,
+                where=sweep_filter,
+                distinct=True,
             ).df()
 
         elif depth == 2:
-            wf = pair_filter if pair_filter is not None else (lambda a, b: a < b)
             df = self.loop(
                 f"""
                 SELECT '{{a}}, {{b}}' AS attr_set,
@@ -570,12 +581,12 @@ class LoopConnection:
                 FROM (
                     SELECT DISTINCT {{a}}, {{b}}, COUNT(*) OVER () AS n_total
                     FROM {src}
-                    WHERE ({filter_predicate})
                 ) _d
                 """,
                 prefix=prefix,
                 a=cols_list, b=cols_list,
-                where=lambda a, b: wf(a, b),
+                where=(lambda a, b: a != b and sweep_filter(a, b)) if sweep_filter else (lambda a, b: a != b),
+                distinct=True,
             ).df()
 
         else:
@@ -585,32 +596,17 @@ class LoopConnection:
         return df.sort_values("n_distinct", ascending=False).reset_index(drop=True)
 
 
-def connect(
-    *args: Any,
-    memory_limit: str | None = None,
-    threads: int | None = None,
-    **kwargs: Any,
-) -> LoopConnection:
+def connect(*args: Any, **kwargs: Any) -> LoopConnection:
     """Open a duckdb database and return a ``LoopConnection`` wrapper.
 
     Forwards ``*args`` / ``**kwargs`` to ``duckdb.connect`` unchanged.
-    The two extra kwargs save the ``PRAGMA`` boilerplate that nearly
-    every analysis script repeats up front:
-
-    * ``memory_limit`` -- if given, emits ``PRAGMA memory_limit='<value>'``.
-      Pass any duckdb-accepted string (e.g. ``"4GB"``).
-    * ``threads`` -- if given, emits ``PRAGMA threads=<value>``.
+    Always applies ``PRAGMA memory_limit='4GB'`` and ``PRAGMA threads=4``.
 
     ```python
-    con = duckloop_fd.connect("warehouse.duckdb",
-                           read_only=True,
-                           memory_limit="4GB",
-                           threads=4)
+    con = duckloop_fd.connect("warehouse.duckdb", read_only=True)
     ```
     """
     con = LoopConnection(_duckdb.connect(*args, **kwargs))
-    if memory_limit is not None:
-        con._conn.execute(f"PRAGMA memory_limit='{memory_limit}'")
-    if threads is not None:
-        con._conn.execute(f"PRAGMA threads={int(threads)}")
+    con._conn.execute("PRAGMA memory_limit='4GB'")
+    con._conn.execute("PRAGMA threads=4")
     return con

@@ -201,12 +201,13 @@ class TestConnect:
         con.close()
 
     def test_memory_limit_pragma(self):
-        con = dl.connect(":memory:", memory_limit="256MB")
-        # If the PRAGMA was invalid, connect() would have raised.
+        con = dl.connect(":memory:")
+        # PRAGMA memory_limit='4GB' is always applied; connection succeeds.
         con.close()
 
     def test_threads_pragma(self):
-        con = dl.connect(":memory:", threads=2)
+        con = dl.connect(":memory:")
+        # PRAGMA threads=4 is always applied; connection succeeds.
         con.close()
 
     def test_standard_execute_forwarded(self, mem):
@@ -318,7 +319,7 @@ class TestLoop:
 # ---------------------------------------------------------------------------
 
 EXPECTED_SDA_COLS = {
-    "lhs", "violations", "clean_groups", "total_groups",
+    "attr_set", "violations", "clean_groups", "total_groups",
     "max_d", "avg_d", "n_violation_rows", "n_clean_rows",
     "total_rows", "violation_rate", "row_violation_rate",
 }
@@ -355,7 +356,7 @@ class TestSearchDeterminantAttributesCorrectness:
     def test_fd_holds_exact(self, mem):
         # grp -> target: each grp maps to exactly one target value
         df = mem.search_determinant_attributes("fd_table", "target", ["grp"])
-        row = df[df["lhs"] == "grp"].iloc[0]
+        row = df[df["attr_set"] == "grp"].iloc[0]
         assert row["violations"] == 0
         assert row["clean_groups"] == 3   # A, B, C
         assert row["total_groups"] == 3
@@ -367,7 +368,7 @@ class TestSearchDeterminantAttributesCorrectness:
     def test_fd_violated(self, mem):
         # val -> target: 'x' appears with target 10 (id=1) and 20 (id=3) -> violation
         df = mem.search_determinant_attributes("fd_table", "target", ["val"])
-        row = df[df["lhs"] == "val"].iloc[0]
+        row = df[df["attr_set"] == "val"].iloc[0]
         assert row["violations"] == 1    # group val='x'
         assert row["clean_groups"] == 3  # 'y' -> 10, 'z' -> 20, 'w' -> 30
         # wait: val values are x, y, z, w. x has targets 10 and 20 (2 distinct). violation=1
@@ -402,13 +403,13 @@ class TestSearchDeterminantAttributesCorrectness:
 
     def test_max_d_at_least_one_for_violations(self, mem):
         df = mem.search_determinant_attributes("fd_table", "target", ["val"])
-        row = df[df["lhs"] == "val"].iloc[0]
+        row = df[df["attr_set"] == "val"].iloc[0]
         assert row["max_d"] >= 2   # group 'x' has 2 distinct targets
 
     def test_null_groups_counted_as_clean(self, mem):
         # grp='N' has all-NULL target -> COUNT(DISTINCT target)=0 -> d=0 -> clean
         df = mem.search_determinant_attributes("null_table", "target", ["grp"])
-        row = df[df["lhs"] == "grp"].iloc[0]
+        row = df[df["attr_set"] == "grp"].iloc[0]
         assert row["violations"] == 0
         assert row["clean_groups"] == 3   # A, B, N
 
@@ -424,17 +425,7 @@ class TestSearchDeterminantAttributesCorrectness:
         df = mem.search_determinant_attributes(
             "fd_table", "target", ["grp", "val"], depth=2
         )
-        assert df.iloc[0]["lhs"] == "grp, val"
-
-    def test_filter_predicate_restricts_rows(self, mem):
-        # Only rows with id <= 2 (grp='A') -- within that, grp -> target holds
-        full = mem.search_determinant_attributes("fd_table", "target", ["grp"])
-        filt = mem.search_determinant_attributes(
-            "fd_table", "target", ["grp"],
-            filter_predicate="id <= 2",
-        )
-        row = filt[filt["lhs"] == "grp"].iloc[0]
-        assert row["total_rows"] == 2   # only 2 rows pass the filter
+        assert "grp, val" in set(df["attr_set"])
 
     def test_inline_select_source(self, mem):
         # Source as SELECT -- should be CTE-wrapped automatically.
@@ -452,6 +443,35 @@ class TestSearchDeterminantAttributesCorrectness:
         )
         assert df.iloc[0]["violations"] == 0
 
+    def test_sweep_filter_depth1(self, mem):
+        # exclude "val" from the sweep -- only "grp" and "id" should appear
+        df = mem.search_determinant_attributes(
+            "fd_table", "target", ["grp", "val", "id"],
+            sweep_filter=lambda c: c != "val",
+        )
+        assert set(df["attr_set"]) == {"grp", "id"}
+
+    def test_sweep_filter_depth2(self, mem):
+        # only sweep pairs that include "grp"
+        df = mem.search_determinant_attributes(
+            "fd_table", "target", ["grp", "val", "id"], depth=2,
+            sweep_filter=lambda a, b: "grp" in (a, b),
+        )
+        assert all("grp" in attr_set for attr_set in df["attr_set"])
+        assert len(df) == 2   # (grp, id) and (grp, val)
+
+    def test_too_many_joins_raises(self, mem):
+        src = ("SELECT a.*, b.x, c.x, d.x, e.x, f.x, g.x "
+               "FROM fd_table a "
+               "JOIN fd_table b ON a.id=b.id "
+               "JOIN fd_table c ON a.id=c.id "
+               "JOIN fd_table d ON a.id=d.id "
+               "JOIN fd_table e ON a.id=e.id "
+               "JOIN fd_table f ON a.id=f.id "
+               "JOIN fd_table g ON a.id=g.id")   # 6 JOINs — over limit of 5
+        with pytest.raises(ValueError, match="6 JOINs"):
+            mem.search_determinant_attributes(src, "target", ["grp"])
+
     def test_invalid_depth_raises(self, mem):
         with pytest.raises(ValueError, match="depth must be 1 or 2"):
             mem.search_determinant_attributes("fd_table", "target", ["grp"], depth=3)
@@ -459,15 +479,6 @@ class TestSearchDeterminantAttributesCorrectness:
     def test_empty_explicit_cols_raises(self, mem):
         with pytest.raises((ValueError, Exception)):
             mem.search_determinant_attributes("fd_table", "target", [])
-
-    def test_pair_filter_custom(self, mem):
-        # Custom pair_filter: only (val, grp) -- reversed order from default a<b
-        df = mem.search_determinant_attributes(
-            "fd_table", "target", ["grp", "val"], depth=2,
-            pair_filter=lambda a, b: a == "val" and b == "grp",
-        )
-        assert len(df) == 1
-        assert df.iloc[0]["lhs"] == "val, grp"
 
 
 # ---------------------------------------------------------------------------
@@ -540,14 +551,6 @@ class TestCountDistinctValuesCorrectness:
         assert df.iloc[0]["n_distinct"] == 5
         assert df.iloc[0]["uniqueness_ratio"] == pytest.approx(1.0)
 
-    def test_filter_predicate_restricts_rows(self, mem):
-        df = mem.count_distinct_values(
-            "fd_table", ["grp"], filter_predicate="id <= 2"
-        )
-        row = df.iloc[0]
-        assert row["total_rows"] == 2
-        assert row["n_distinct"] == 1   # only grp='A' in those 2 rows
-
     def test_inline_select_source(self, mem):
         df = mem.count_distinct_values(
             "SELECT * FROM fd_table WHERE id > 2",
@@ -558,6 +561,23 @@ class TestCountDistinctValuesCorrectness:
     def test_depth2_label_format(self, mem):
         df = mem.count_distinct_values("fd_table", ["grp", "val"], depth=2)
         assert df.iloc[0]["attr_set"] == "grp, val"
+
+    def test_sweep_filter_depth1(self, mem):
+        # exclude "val" -- only "grp" and "id" should appear
+        df = mem.count_distinct_values(
+            "fd_table", ["grp", "val", "id"],
+            sweep_filter=lambda c: c != "val",
+        )
+        assert set(df["attr_set"]) == {"grp", "id"}
+
+    def test_sweep_filter_depth2(self, mem):
+        # only sweep pairs that include "grp"
+        df = mem.count_distinct_values(
+            "fd_table", ["grp", "val", "id"], depth=2,
+            sweep_filter=lambda a, b: "grp" in (a, b),
+        )
+        assert all("grp" in attr for attr in df["attr_set"])
+        assert len(df) == 2   # (grp, id) and (grp, val)
 
     def test_invalid_depth_raises(self, mem):
         with pytest.raises(ValueError, match="depth must be 1 or 2"):
@@ -582,7 +602,7 @@ class TestTpcdsIntegration:
         df = tpcds.search_determinant_attributes(
             "store_sales", "ss_store_sk", ["ss_ticket_number"]
         )
-        row = df[df["lhs"] == "ss_ticket_number"].iloc[0]
+        row = df[df["attr_set"] == "ss_ticket_number"].iloc[0]
         assert row["violations"] == 0
         assert row["violation_rate"] == pytest.approx(0.0)
 
@@ -590,7 +610,7 @@ class TestTpcdsIntegration:
         df = tpcds.search_determinant_attributes(
             "store_sales", "ss_sold_date_sk", ["ss_ticket_number"]
         )
-        row = df[df["lhs"] == "ss_ticket_number"].iloc[0]
+        row = df[df["attr_set"] == "ss_ticket_number"].iloc[0]
         assert row["violations"] == 0
 
     def test_sda_item_does_not_determine_wholesale_cost(self, tpcds):
@@ -599,7 +619,7 @@ class TestTpcdsIntegration:
         df = tpcds.search_determinant_attributes(
             "store_sales", "ss_wholesale_cost", ["ss_item_sk"]
         )
-        row = df[df["lhs"] == "ss_item_sk"].iloc[0]
+        row = df[df["attr_set"] == "ss_item_sk"].iloc[0]
         assert row["violations"] > 0
 
     def test_sda_ticket_item_pair_determines_net_profit(self, tpcds):
@@ -616,7 +636,6 @@ class TestTpcdsIntegration:
             ["ss_ticket_number", "ss_item_sk"],
             depth=2,
         )
-        # upper-triangle of 2 cols: one pair
         assert len(df) == 1
         assert df.iloc[0]["violations"] == 0
 
@@ -628,17 +647,6 @@ class TestTpcdsIntegration:
             cols=["ss_ticket_number"],
         )
         assert df.iloc[0]["violations"] == 0
-
-    def test_sda_filter_predicate(self, tpcds):
-        df = tpcds.search_determinant_attributes(
-            "store_sales", "ss_store_sk",
-            ["ss_ticket_number"],
-            filter_predicate="ss_quantity > 0",
-        )
-        row = df[df["lhs"] == "ss_ticket_number"].iloc[0]
-        assert row["violations"] == 0
-        # Filtered rows should be fewer than total
-        assert row["total_rows"] < 2_880_404
 
     def test_sda_output_row_per_candidate(self, tpcds):
         cols = ["ss_store_sk", "ss_item_sk", "ss_promo_sk"]
@@ -729,15 +737,6 @@ class TestTpcdsIntegration:
         n_pair = df_pair.iloc[0]["n_distinct"]
         assert n_pair >= n_single
 
-    def test_cdv_filter_reduces_rows(self, tpcds):
-        full = tpcds.count_distinct_values("store_sales", ["ss_store_sk"])
-        filt = tpcds.count_distinct_values(
-            "store_sales", ["ss_store_sk"],
-            filter_predicate="ss_store_sk = 1",
-        )
-        assert filt.iloc[0]["total_rows"] < full.iloc[0]["total_rows"]
-        assert filt.iloc[0]["n_distinct"] == 1
-
     def test_cdv_uniqueness_ratio_formula(self, tpcds):
         df = tpcds.count_distinct_values(
             "store_sales", ["ss_ticket_number", "ss_item_sk"]
@@ -776,19 +775,19 @@ class TestAccuracySDA:
         # grp -> target: zero-violation case
         raw = _raw_sda(mem, "fd_table", "target", "grp")
         df  = mem.search_determinant_attributes("fd_table", "target", ["grp"])
-        _assert_sda_row(df[df["lhs"] == "grp"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "grp"].iloc[0], raw)
 
     def test_depth1_fd_violated(self, mem):
         # val -> target: one violating group
         raw = _raw_sda(mem, "fd_table", "target", "val")
         df  = mem.search_determinant_attributes("fd_table", "target", ["val"])
-        _assert_sda_row(df[df["lhs"] == "val"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "val"].iloc[0], raw)
 
     def test_depth1_id_is_pk(self, mem):
         # id -> target: every group has exactly one row -> d=1 always
         raw = _raw_sda(mem, "fd_table", "target", "id")
         df  = mem.search_determinant_attributes("fd_table", "target", ["id"])
-        _assert_sda_row(df[df["lhs"] == "id"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "id"].iloc[0], raw)
 
     def test_depth1_multiple_cols_all_match(self, mem):
         # Compare every row when sweeping grp, val, id together
@@ -796,13 +795,13 @@ class TestAccuracySDA:
         df = mem.search_determinant_attributes("fd_table", "target", cols, depth=1)
         for col in cols:
             raw = _raw_sda(mem, "fd_table", "target", col)
-            _assert_sda_row(df[df["lhs"] == col].iloc[0], raw)
+            _assert_sda_row(df[df["attr_set"] == col].iloc[0], raw)
 
     def test_depth1_null_table(self, mem):
         # grp -> target on null_table: grp='N' has all-NULL target (d=0, clean)
         raw = _raw_sda(mem, "null_table", "target", "grp")
         df  = mem.search_determinant_attributes("null_table", "target", ["grp"])
-        _assert_sda_row(df[df["lhs"] == "grp"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "grp"].iloc[0], raw)
 
     # --- depth=2, in-memory ---
 
@@ -810,16 +809,17 @@ class TestAccuracySDA:
         # (grp, val) -> target: each (grp,val) pair maps to exactly one target
         raw = _raw_sda(mem, "fd_table", "target", ["grp", "val"])
         df  = mem.search_determinant_attributes("fd_table", "target", ["grp", "val"], depth=2)
-        _assert_sda_row(df[df["lhs"] == "grp, val"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "grp, val"].iloc[0], raw)
 
     def test_depth2_all_pairs(self, mem):
-        # Sweep three cols at depth=2 and verify every pair
+        # Sweep three cols at depth=2 and verify every pair.
+        # Label order follows list order: ["grp", "val", "id"].
         cols = ["grp", "val", "id"]
         df   = mem.search_determinant_attributes("fd_table", "target", cols, depth=2)
-        for col_a, col_b in [("grp", "id"), ("grp", "val"), ("id", "val")]:
+        for col_a, col_b in [("grp", "val"), ("grp", "id"), ("val", "id")]:
             raw  = _raw_sda(mem, "fd_table", "target", [col_a, col_b])
             label = f"{col_a}, {col_b}"
-            _assert_sda_row(df[df["lhs"] == label].iloc[0], raw)
+            _assert_sda_row(df[df["attr_set"] == label].iloc[0], raw)
 
     # --- explicit mode, in-memory ---
 
@@ -839,23 +839,7 @@ class TestAccuracySDA:
         for s in sets:
             label = ", ".join(s)
             raw   = _raw_sda(mem, "fd_table", "target", s)
-            _assert_sda_row(df[df["lhs"] == label].iloc[0], raw)
-
-    # --- filter_predicate ---
-
-    def test_filter_predicate(self, mem):
-        filt = "id > 2"
-        raw  = _raw_sda(mem, "fd_table", "target", "grp", filter_pred=filt)
-        df   = mem.search_determinant_attributes("fd_table", "target", ["grp"],
-                                                  filter_predicate=filt)
-        _assert_sda_row(df[df["lhs"] == "grp"].iloc[0], raw)
-
-    def test_filter_predicate_depth2(self, mem):
-        filt = "id <= 4"
-        raw  = _raw_sda(mem, "fd_table", "target", ["grp", "val"], filter_pred=filt)
-        df   = mem.search_determinant_attributes("fd_table", "target", ["grp", "val"],
-                                                  depth=2, filter_predicate=filt)
-        _assert_sda_row(df[df["lhs"] == "grp, val"].iloc[0], raw)
+            _assert_sda_row(df[df["attr_set"] == label].iloc[0], raw)
 
     # --- inline SELECT source ---
 
@@ -863,7 +847,7 @@ class TestAccuracySDA:
         src = "SELECT * FROM fd_table WHERE id > 2"
         raw = _raw_sda(mem, src, "target", "grp")
         df  = mem.search_determinant_attributes(src, "target", ["grp"])
-        _assert_sda_row(df[df["lhs"] == "grp"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "grp"].iloc[0], raw)
 
     def test_inline_select_source_explicit(self, mem):
         src = "SELECT * FROM fd_table WHERE id != 3"
@@ -878,25 +862,24 @@ class TestAccuracySDA:
         df  = tpcds.search_determinant_attributes(
             "store_sales", "ss_store_sk", ["ss_ticket_number"]
         )
-        _assert_sda_row(df[df["lhs"] == "ss_ticket_number"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "ss_ticket_number"].iloc[0], raw)
 
     def test_tpcds_item_vs_cost_violation(self, tpcds):
         raw = _raw_sda(tpcds, "store_sales", "ss_wholesale_cost", "ss_item_sk")
         df  = tpcds.search_determinant_attributes(
             "store_sales", "ss_wholesale_cost", ["ss_item_sk"]
         )
-        _assert_sda_row(df[df["lhs"] == "ss_item_sk"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "ss_item_sk"].iloc[0], raw)
 
     def test_tpcds_depth2_pair(self, tpcds):
-        # default pair_filter is a < b; "ss_item_sk" < "ss_ticket_number" (i < t),
-        # so the generated label is "ss_item_sk, ss_ticket_number".
+        # cols=["ss_ticket_number", "ss_item_sk"]: list order determines label.
         raw = _raw_sda(tpcds, "store_sales", "ss_net_profit",
-                       ["ss_item_sk", "ss_ticket_number"])
+                       ["ss_ticket_number", "ss_item_sk"])
         df  = tpcds.search_determinant_attributes(
             "store_sales", "ss_net_profit",
             ["ss_ticket_number", "ss_item_sk"], depth=2,
         )
-        _assert_sda_row(df[df["lhs"] == "ss_item_sk, ss_ticket_number"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "ss_ticket_number, ss_item_sk"].iloc[0], raw)
 
     def test_tpcds_explicit_set(self, tpcds):
         raw = _raw_sda(tpcds, "store_sales", "ss_sold_date_sk",
@@ -907,22 +890,12 @@ class TestAccuracySDA:
         )
         _assert_sda_row(df.iloc[0], raw)
 
-    def test_tpcds_with_filter(self, tpcds):
-        filt = "ss_store_sk = 4"
-        raw  = _raw_sda(tpcds, "store_sales", "ss_sold_date_sk",
-                        "ss_ticket_number", filter_pred=filt)
-        df   = tpcds.search_determinant_attributes(
-            "store_sales", "ss_sold_date_sk", ["ss_ticket_number"],
-            filter_predicate=filt,
-        )
-        _assert_sda_row(df[df["lhs"] == "ss_ticket_number"].iloc[0], raw)
-
     def test_tpcds_inline_select(self, tpcds):
         src = "SELECT * FROM store_sales WHERE ss_store_sk = 2"
         raw = _raw_sda(tpcds, src, "ss_sold_date_sk", "ss_ticket_number")
         df  = tpcds.search_determinant_attributes(src, "ss_sold_date_sk",
                                                    ["ss_ticket_number"])
-        _assert_sda_row(df[df["lhs"] == "ss_ticket_number"].iloc[0], raw)
+        _assert_sda_row(df[df["attr_set"] == "ss_ticket_number"].iloc[0], raw)
 
     def test_tpcds_cross_table_join(self, tpcds):
         src = """
@@ -967,9 +940,10 @@ class TestAccuracyCDV:
         _assert_cdv_row(df[df["attr_set"] == "grp, val"].iloc[0], raw)
 
     def test_depth2_all_pairs(self, mem):
+        # Label order follows list order: ["grp", "val", "id"].
         cols = ["grp", "val", "id"]
         df   = mem.count_distinct_values("fd_table", cols, depth=2)
-        for col_a, col_b in [("grp", "id"), ("grp", "val"), ("id", "val")]:
+        for col_a, col_b in [("grp", "val"), ("grp", "id"), ("val", "id")]:
             raw   = _raw_cdv(mem, "fd_table", [col_a, col_b])
             label = f"{col_a}, {col_b}"
             _assert_cdv_row(df[df["attr_set"] == label].iloc[0], raw)
@@ -993,21 +967,6 @@ class TestAccuracyCDV:
             label = ", ".join(s)
             raw   = _raw_cdv(mem, "fd_table", s)
             _assert_cdv_row(df[df["attr_set"] == label].iloc[0], raw)
-
-    # --- filter_predicate ---
-
-    def test_filter_predicate(self, mem):
-        filt = "id > 2"
-        raw  = _raw_cdv(mem, "fd_table", "grp", filter_pred=filt)
-        df   = mem.count_distinct_values("fd_table", ["grp"], filter_predicate=filt)
-        _assert_cdv_row(df[df["attr_set"] == "grp"].iloc[0], raw)
-
-    def test_filter_predicate_depth2(self, mem):
-        filt = "id != 1"
-        raw  = _raw_cdv(mem, "fd_table", ["grp", "val"], filter_pred=filt)
-        df   = mem.count_distinct_values("fd_table", ["grp", "val"],
-                                          depth=2, filter_predicate=filt)
-        _assert_cdv_row(df[df["attr_set"] == "grp, val"].iloc[0], raw)
 
     # --- inline SELECT source ---
 
@@ -1043,23 +1002,15 @@ class TestAccuracyCDV:
         _assert_cdv_row(df.iloc[0], raw)
 
     def test_tpcds_depth2_pairs(self, tpcds):
-        # default pair_filter is a < b; alphabetical order:
-        # ss_item_sk < ss_promo_sk < ss_store_sk (i < p < s)
+        # Label order follows list order: ["ss_store_sk", "ss_item_sk", "ss_promo_sk"].
         cols = ["ss_store_sk", "ss_item_sk", "ss_promo_sk"]
         df   = tpcds.count_distinct_values("store_sales", cols, depth=2)
-        for col_a, col_b in [("ss_item_sk",  "ss_promo_sk"),
-                              ("ss_item_sk",  "ss_store_sk"),
-                              ("ss_promo_sk", "ss_store_sk")]:
+        for col_a, col_b in [("ss_store_sk", "ss_item_sk"),
+                              ("ss_store_sk", "ss_promo_sk"),
+                              ("ss_item_sk",  "ss_promo_sk")]:
             raw   = _raw_cdv(tpcds, "store_sales", [col_a, col_b])
             label = f"{col_a}, {col_b}"
             _assert_cdv_row(df[df["attr_set"] == label].iloc[0], raw)
-
-    def test_tpcds_with_filter(self, tpcds):
-        filt = "ss_store_sk = 4"   # store_sk values in sf1: 1,2,4,7,8,10
-        raw  = _raw_cdv(tpcds, "store_sales", "ss_ticket_number", filter_pred=filt)
-        df   = tpcds.count_distinct_values("store_sales", ["ss_ticket_number"],
-                                            filter_predicate=filt)
-        _assert_cdv_row(df[df["attr_set"] == "ss_ticket_number"].iloc[0], raw)
 
     def test_tpcds_inline_select(self, tpcds):
         src = "SELECT * FROM store_sales WHERE ss_store_sk IN (1, 2)"

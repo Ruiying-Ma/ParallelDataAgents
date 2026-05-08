@@ -22,12 +22,11 @@ working unchanged. The additions are:
 | `con.search_determinant_attributes(source, target, cols)` | Sweep candidate attribute sets and measure how many groups violate functional dependency `cols → target`. Returns group-level and row-level violation stats. |
 | `con.count_distinct_values(source, cols)` | Count distinct value combinations for each candidate attribute set, with a `uniqueness_ratio` that measures how close the set is to a unique key. |
 
-`connect()` accepts `memory_limit=` and `threads=` kwargs that emit the
-matching `PRAGMA` automatically:
+`connect()` always applies `PRAGMA memory_limit='4GB'` and `PRAGMA threads=4`
+on every new connection:
 
 ```python
-con = duckdb.connect("warehouse.duckdb", read_only=True,
-                     memory_limit="4GB", threads=4)
+con = duckdb.connect("warehouse.duckdb", read_only=True)
 ```
 
 All templated builders accept a `source` argument that is **either
@@ -118,13 +117,14 @@ Two filters are available to trim the product:
   is the same — `(a=x, b=y)` and `(a=y, b=x)` produce one part, not
   two. Useful for symmetric pair sweeps.
 
-Upper-triangular pair sweep:
+Unordered pair sweep (no self-pairs, `(x,y)` and `(y,x)` collapse to one):
 
 ```python
 df = con.loop(
     "SELECT '{a}' AS a, '{b}' AS b, ... FROM base",
     a=cols, b=cols,
-    where=lambda a, b: a < b,
+    where=lambda a, b: a != b,
+    distinct=True,
 ).df()
 ```
 
@@ -188,8 +188,7 @@ con.search_determinant_attributes(
     cols,
     *,
     depth=1,
-    filter_predicate="TRUE",
-    pair_filter=None,
+    sweep_filter=None,
 ) -> DataFrame
 ```
 
@@ -202,29 +201,28 @@ row-level violation statistics.
 `cols` accepts two shapes:
 
 * **Flat list** (`["x", "y", "z"]`): auto mode. `depth=1` tests each column
-  individually; `depth=2` tests every upper-triangular pair `(a, b)` with
-  `a < b`. `O(|cols|)` or `O(|cols|²/2)` SQL branches.
+  individually; `depth=2` tests every unique unordered pair (self-pairs
+  excluded). `O(|cols|)` or `O(|cols|²/2)` SQL branches.
 * **Explicit list of sets** (`[["x"], ["x","y"], ["x","y","z"]]`): each entry
-  is tested as-is, regardless of size. `depth` and `pair_filter` are ignored.
-  `O(|sets|)` SQL branches.
+  is tested as-is, regardless of size. `depth` is ignored. `O(|sets|)` SQL
+  branches.
 
 Pass a pre-joined `SELECT` as `source` to sweep attributes that span multiple
 tables without materialising a temp view.
 
 | Parameter | Meaning |
 | --- | --- |
-| `source` | Table name or inline `SELECT`. |
+| `source` | Table name or inline `SELECT`. At most 5 JOIN keywords are allowed; more raises a `ValueError`. |
 | `target` | Column whose functional determination is being tested. |
 | `cols` | Flat list (auto mode) or explicit list of column sets. |
 | `depth` | Auto mode only. `1` sweeps single columns; `2` sweeps pairs. |
-| `filter_predicate` | Boolean SQL expression restricting which rows are considered. Default `"TRUE"`. |
-| `pair_filter` | `callable(a, b) -> bool`. Auto `depth=2` only. Default `a < b`. |
+| `sweep_filter` | Auto mode only. `callable(**loop_vars) -> bool`. Columns (depth=1) or pairs (depth=2) for which the predicate returns `False` are skipped. Ignored in explicit mode. |
 
 **Output**
 
 | Column | Meaning |
 | --- | --- |
-| `lhs` | String representation of the candidate attribute set. |
+| `attr_set` | String representation of the candidate attribute set. |
 | `violations` | Groups with more than one distinct target value. 0 = FD holds exactly. |
 | `clean_groups` | Groups with at most one distinct target value (including all-NULL groups). |
 | `total_groups` | `violations + clean_groups`. |
@@ -257,6 +255,15 @@ con.search_determinant_attributes(
     depth=2,
 )
 
+# sweep_filter: skip pairs where one column is a low-cardinality flag
+con.search_determinant_attributes(
+    source="store_sales",
+    target="ss_net_profit",
+    cols=["ss_store_sk", "ss_item_sk", "ss_promo_sk", "ss_ticket_number"],
+    depth=2,
+    sweep_filter=lambda a, b: "sk" in a and "sk" in b,
+)
+
 # Explicit mode: test specific sets of any size, including cross-table joins
 con.search_determinant_attributes(
     source="""
@@ -269,15 +276,6 @@ con.search_determinant_attributes(
         ["ss_store_sk", "d_year"],
         ["ss_item_sk", "ss_promo_sk"],
     ],
-)
-
-# Filter to a sub-population before testing
-con.search_determinant_attributes(
-    source="store_sales",
-    target="ss_net_profit",
-    cols=["ss_store_sk", "ss_item_sk"],
-    depth=1,
-    filter_predicate="ss_quantity > 0",
 )
 ```
 
@@ -298,8 +296,7 @@ con.count_distinct_values(
     cols,
     *,
     depth=1,
-    filter_predicate="TRUE",
-    pair_filter=None,
+    sweep_filter=None,
 ) -> DataFrame
 ```
 
@@ -314,11 +311,10 @@ column sets of any size.
 
 | Parameter | Meaning |
 | --- | --- |
-| `source` | Table name or inline `SELECT`. |
+| `source` | Table name or inline `SELECT`. At most 5 JOIN keywords are allowed; more raises a `ValueError`. |
 | `cols` | Flat list (auto mode) or explicit list of column sets. |
 | `depth` | Auto mode only. `1` sweeps single columns; `2` sweeps pairs. |
-| `filter_predicate` | Boolean SQL expression restricting which rows are counted. Default `"TRUE"`. |
-| `pair_filter` | `callable(a, b) -> bool`. Auto `depth=2` only. Default `a < b`. |
+| `sweep_filter` | Auto mode only. `callable(**loop_vars) -> bool`. Columns (depth=1) or pairs (depth=2) for which the predicate returns `False` are skipped. Ignored in explicit mode. |
 
 **Output**
 
