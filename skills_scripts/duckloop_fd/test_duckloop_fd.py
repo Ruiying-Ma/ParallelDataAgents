@@ -271,22 +271,6 @@ class TestLoop:
         ).df()
         assert df.iloc[0]["n"] == 3   # rows with id in {3,4,5}
 
-    def test_prefix_emitted_once(self, mem):
-        sql, _ = mem.loop_sql(
-            "SELECT '{c}' AS c FROM base",
-            prefix="WITH base AS (SELECT * FROM fd_table)\n",
-            c=["grp", "val"],
-        )
-        assert sql.count("WITH base AS") == 1
-
-    def test_loop_sql_returns_params(self, mem):
-        sql, params = mem.loop_sql(
-            "SELECT '{c}' AS c FROM fd_table WHERE id > $lo",
-            c=["grp"], lo=5,
-        )
-        assert params == {"lo": 5}
-        assert "$lo" in sql
-
     def test_missing_placeholder_raises(self, mem):
         with pytest.raises(ValueError, match="Template uses placeholders"):
             mem.loop("SELECT '{c}' AS c FROM fd_table")  # no c= kwarg
@@ -298,15 +282,6 @@ class TestLoop:
                 a=["x", "y"],
                 where=lambda a: False,
             )
-
-    def test_separator_override(self, mem):
-        sql, _ = mem.loop_sql(
-            "SELECT '{c}' AS c FROM fd_table LIMIT 1",
-            c=["grp", "val"],
-            separator="\nUNION\n",
-        )
-        assert "\nUNION\n" in sql
-        assert "UNION ALL" not in sql
 
     def test_no_loop_vars(self, mem):
         # Template with no {placeholders} -- valid, runs once.
@@ -459,18 +434,6 @@ class TestSearchDeterminantAttributesCorrectness:
         )
         assert all("grp" in attr_set for attr_set in df["attr_set"])
         assert len(df) == 2   # (grp, id) and (grp, val)
-
-    def test_too_many_joins_raises(self, mem):
-        src = ("SELECT a.*, b.x, c.x, d.x, e.x, f.x, g.x "
-               "FROM fd_table a "
-               "JOIN fd_table b ON a.id=b.id "
-               "JOIN fd_table c ON a.id=c.id "
-               "JOIN fd_table d ON a.id=d.id "
-               "JOIN fd_table e ON a.id=e.id "
-               "JOIN fd_table f ON a.id=f.id "
-               "JOIN fd_table g ON a.id=g.id")   # 6 JOINs — over limit of 5
-        with pytest.raises(ValueError, match="6 JOINs"):
-            mem.search_determinant_attributes(src, "target", ["grp"])
 
     def test_invalid_depth_raises(self, mem):
         with pytest.raises(ValueError, match="depth must be 1 or 2"):

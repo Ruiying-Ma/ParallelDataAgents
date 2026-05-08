@@ -4,9 +4,11 @@ on top of the standard connection.
 Standard duckdb usage works unchanged via star-import. The wrapper
 adds the following methods on the connection:
 
-* ``con.loop(...)`` / ``con.loop_sql(...)`` -- render a SQL template
-  once per element of a list (or cartesian product of lists) and
-  ``UNION ALL`` the rendered parts.
+* ``con.loop(...)`` -- render a SQL template once per element of a list
+  (or cartesian product of lists), execute each query individually, and
+  yield results incrementally.  Call ``.df()`` on the returned
+  :class:`_LoopResult` to collect all rows, or iterate it directly to
+  process one DataFrame at a time.
 
 * ``con.search_determinant_attributes(...)`` -- sweep candidate attribute
   sets and count, for each, how many groups violate functional dependency
@@ -34,28 +36,15 @@ from collections.abc import Iterable
 from itertools import product
 from typing import Any, Callable, Sequence
 
+import pandas as _pd
 import duckdb as _duckdb
 from duckdb import *  # noqa: F401,F403  re-export the entire duckdb API
 
 
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_]\w*)\}")
 _IDENT_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?$")
-_JOIN_RE = re.compile(r"\bJOIN\b", re.IGNORECASE)
-_MAX_JOINS = 5
-
-
-def _check_join_count(source: str) -> None:
-    """Raise if a SQL source contains more than _MAX_JOINS JOIN keywords."""
-    s = source.strip().rstrip(";")
-    if _IDENT_RE.match(s):
-        return  # plain table name — no joins possible
-    n = len(_JOIN_RE.findall(s))
-    if n > _MAX_JOINS:
-        raise ValueError(
-            f"source contains {n} JOINs; at most {_MAX_JOINS} are allowed "
-            f"to avoid materialising a large intermediate result in memory. "
-            f"Split the source into smaller queries with fewer joins."
-        )
+# Matches a prefix that is exactly one CTE: WITH name AS ( ... )
+_PREFIX_CTE_RE = re.compile(r"^\s*WITH\s+(\w+)\s+AS\s*\(\s*([\s\S]*)\s*\)\s*$")
 
 
 def _as_list(v: Any) -> list:
@@ -98,6 +87,27 @@ def _with(*ctes: str) -> str:
     return "WITH " + ",\n".join(items) + "\n"
 
 
+class _LoopResult:
+    """Lazy iterator over per-iteration DataFrames returned by ``loop()``.
+
+    Iterate directly to receive one DataFrame per loop combination, or call
+    ``.df()`` to drain the iterator and concatenate all results at once.
+    Either way, the underlying generator runs queries one at a time and holds
+    at most one result DataFrame in memory before passing it to the caller.
+    """
+    __slots__ = ("_gen",)
+
+    def __init__(self, gen) -> None:
+        self._gen = gen
+
+    def __iter__(self):
+        return self._gen
+
+    def df(self) -> "_pd.DataFrame":
+        """Drain the iterator and return all results as a single DataFrame."""
+        return _pd.concat(list(self._gen), ignore_index=True)
+
+
 class LoopConnection:
     """Wrapper around ``duckdb.DuckDBPyConnection`` with templated-sweep
     helpers. Forwards every other attribute to the underlying duckdb
@@ -130,22 +140,42 @@ class LoopConnection:
     # ------------------------------------------------------------------ #
     # Core looping API.
     # ------------------------------------------------------------------ #
-    def loop_sql(
+    def loop(
         self,
         template: str,
         *,
         prefix: str = "",
-        suffix: str = "",
-        separator: str = "\nUNION ALL\n",
         where: Callable[..., bool] | None = None,
         distinct: bool = False,
         **kwargs: Any,
-    ) -> tuple[str, dict]:
-        """Render the looped SQL without executing it.
+    ) -> "_LoopResult":
+        """Execute a templated query once per loop-variable combination.
 
-        Returns ``(sql, sql_params)``. ``sql_params`` contains only the
-        scalar kwargs that were *not* loop variables -- i.e. the ones
-        the caller intended as DuckDB ``$name`` parameters.
+        Placeholders use Python format-string syntax: ``{name}``. Each
+        placeholder name must have a matching keyword argument whose value is
+        a list (or other iterable) of substitutions. The template is rendered
+        once per element of the cartesian product of those lists.  Queries are
+        executed one at a time and results are yielded incrementally -- at most
+        one result DataFrame is held in memory at any point.
+
+        If ``prefix`` is a single ``WITH name AS (...)`` CTE, it is
+        materialised once as a temporary table when iteration begins and
+        dropped automatically when the iterator is exhausted or closed.  Any
+        other prefix is prepended verbatim to every individual query.
+
+        DuckDB's own ``$name`` parameters are still supported -- kwargs whose
+        name does *not* appear as a ``{...}`` placeholder are forwarded to
+        each ``execute`` call as normal SQL parameters.
+
+        ``where`` is an optional ``callable(**loop_vars) -> bool`` that
+        filters combinations. ``distinct=True`` dedupes combinations whose
+        multisets of values are equal -- i.e. ``(a=x, b=y)`` and ``(a=y,
+        b=x)`` collapse to one. Handy for symmetric pair sweeps; combine with
+        ``where=lambda a, b: a != b`` to also drop the diagonal.
+
+        Returns a :class:`_LoopResult`.  Iterate it directly to process one
+        DataFrame per combination, or call ``.df()`` to collect all results
+        into a single concatenated DataFrame.
         """
         loop_var_names = sorted(set(_PLACEHOLDER_RE.findall(template)))
 
@@ -165,13 +195,10 @@ class LoopConnection:
             )
 
         keys = list(loop_vars.keys())
-        if keys:
-            combos = product(*[loop_vars[k] for k in keys])
-        else:
-            combos = [()]
+        combos = product(*[loop_vars[k] for k in keys]) if keys else [()]
 
         seen: set[tuple] = set()
-        parts: list[str] = []
+        filtered: list[dict] = []
         for combo in combos:
             values = dict(zip(keys, combo))
             if where is not None and not where(**values):
@@ -181,62 +208,35 @@ class LoopConnection:
                 if fp in seen:
                     continue
                 seen.add(fp)
-            parts.append(template.format(**values))
+            filtered.append(values)
 
-        if not parts:
+        if not filtered:
             raise ValueError("Loop produced 0 queries (filter excluded all combinations).")
 
-        sql = prefix + separator.join(parts) + suffix
-        return sql, sql_params
+        mat_name = mat_body = None
+        actual_prefix = prefix
+        if prefix:
+            m = _PREFIX_CTE_RE.match(prefix.strip())
+            if m:
+                mat_name, mat_body = m.group(1), m.group(2).strip()
+                actual_prefix = ""  # template references mat_name directly
 
-    def loop(
-        self,
-        template: str,
-        *,
-        prefix: str = "",
-        suffix: str = "",
-        separator: str = "\nUNION ALL\n",
-        where: Callable[..., bool] | None = None,
-        distinct: bool = False,
-        **kwargs: Any,
-    ) -> _duckdb.DuckDBPyConnection:
-        """Execute a templated query that loops over column lists.
+        def _gen():
+            if mat_name:
+                self._conn.execute(
+                    f"CREATE OR REPLACE TEMP TABLE {mat_name} AS (\n{mat_body}\n)"
+                )
+            try:
+                for values in filtered:
+                    yield self._conn.execute(
+                        actual_prefix + template.format(**values),
+                        sql_params,
+                    ).df()
+            finally:
+                if mat_name:
+                    self._conn.execute(f"DROP TABLE IF EXISTS {mat_name}")
 
-        Placeholders use Python format-string syntax: ``{name}``. Each
-        placeholder name must have a matching keyword argument whose
-        value is a list (or other iterable) of substitutions. The
-        template is rendered once per element of the cartesian product
-        of those lists and the rendered SQL fragments are joined with
-        ``UNION ALL``.
-
-        DuckDB's own ``$name`` parameters are still supported -- kwargs
-        whose name does *not* appear as a ``{...}`` placeholder are
-        forwarded to ``execute`` as normal SQL parameters.
-
-        ``prefix`` is emitted once before the union (use it for a CTE
-        the per-iteration SELECTs reference). ``suffix`` is emitted
-        once after (use it for ``ORDER BY`` etc.).
-
-        ``where`` is an optional ``callable(**loop_vars) -> bool`` that
-        filters combinations. ``distinct=True`` dedupes combinations
-        whose multisets of values are equal -- i.e. ``(a=x, b=y)`` and
-        ``(a=y, b=x)`` collapse to one. Handy for symmetric pair
-        sweeps; combine with a ``where=lambda a, b: a != b`` filter to
-        also drop the diagonal.
-
-        Returns the underlying ``DuckDBPyConnection`` so the standard
-        ``.df() / .fetchall() / .arrow()`` chain still works.
-        """
-        sql, sql_params = self.loop_sql(
-            template,
-            prefix=prefix,
-            suffix=suffix,
-            separator=separator,
-            where=where,
-            distinct=distinct,
-            **kwargs,
-        )
-        return self._conn.execute(sql, sql_params)
+        return _LoopResult(_gen())
 
     # ------------------------------------------------------------------ #
     # Templated builders.
@@ -277,9 +277,6 @@ class LoopConnection:
         source : str
             Table/view name or ``SELECT`` (CTE-wrapped automatically).  Pass a
             pre-joined ``SELECT`` to sweep columns that span multiple tables.
-            At most 5 JOIN keywords are allowed; more will raise a
-            ``ValueError`` to prevent a large intermediate result from
-            exhausting memory.
         target : str
             The column whose functional determination is being tested.
         cols : sequence of str, or sequence of sequences of str
@@ -331,34 +328,6 @@ class LoopConnection:
         so exact-FD candidates (``violations = 0``) surface first.
 
         """
-        # Auto depth=1 -- which single column already determines profit?
-        # df = con.search_determinant_attributes(
-        #     source="store_sales",
-        #     target="ss_net_profit",
-        #     cols=["ss_store_sk", "ss_item_sk", "ss_promo_sk"],
-        #     depth=1,
-        # )
-        # df[df["violations"] == 0]   # exact FDs
-
-        # Auto depth=2 -- which column pair fully determines profit?
-        # con.search_determinant_attributes(
-        #     source="store_sales",
-        #     target="ss_net_profit",
-        #     cols=["ss_store_sk", "ss_item_sk", "ss_promo_sk"],
-        #     depth=2,
-        # )
-
-        # Explicit mode -- test specific candidate sets of any size:
-        # con.search_determinant_attributes(
-        #     source="""
-        #         SELECT ss.*, d.d_year
-        #         FROM store_sales ss JOIN date_dim d ON ss.ss_sold_date_sk = d.d_date_sk
-        #     """,
-        #     target="ss_net_profit",
-        #     cols=[["ss_store_sk"], ["ss_store_sk", "d_year"], ["ss_item_sk", "ss_promo_sk"]],
-        # )
-
-        _check_join_count(source)
         src_cte, src = _resolve_source(source)
         prefix = _with(src_cte)
 
@@ -485,9 +454,7 @@ class LoopConnection:
         Parameters
         ----------
         source : str
-            Table/view name or ``SELECT`` (CTE-wrapped automatically).  At
-            most 5 JOIN keywords are allowed; more will raise a ``ValueError``
-            to prevent a large intermediate result from exhausting memory.
+            Table/view name or ``SELECT`` (CTE-wrapped automatically).
         cols : sequence of str, or sequence of sequences of str
             Flat list (auto mode) or explicit list of column sets (explicit mode).
         depth : 1 or 2
@@ -513,19 +480,6 @@ class LoopConnection:
         Sorted by ``n_distinct`` descending (most granular candidates first).
 
         """
-        # Single-column granularity sweep:
-        # con.count_distinct_values(
-        #     source="store_sales",
-        #     cols=["ss_store_sk", "ss_item_sk", "ss_promo_sk"],
-        #     depth=1,
-        # )
-
-        # Explicit sets of varying size:
-        # con.count_distinct_values(
-        #     source="store_sales",
-        #     cols=[["ss_store_sk"], ["ss_store_sk", "ss_item_sk"]],
-        # )
-        _check_join_count(source)
         src_cte, src = _resolve_source(source)
         prefix = _with(src_cte)
 

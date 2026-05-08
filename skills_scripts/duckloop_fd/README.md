@@ -17,8 +17,7 @@ working unchanged. The additions are:
 
 | Method | What it does |
 | --- | --- |
-| `con.loop(template, ...)` | Render `template` once per element of a list / cartesian product, `UNION ALL` the rendered SQL, execute. |
-| `con.loop_sql(...)` | Same as `loop()` but returns the rendered SQL string instead of executing. |
+| `con.loop(template, ...)` | Render `template` once per element of a list / cartesian product; execute each query individually and yield results lazily. |
 | `con.search_determinant_attributes(source, target, cols)` | Sweep candidate attribute sets and measure how many groups violate functional dependency `cols → target`. Returns group-level and row-level violation stats. |
 | `con.count_distinct_values(source, cols)` | Count distinct value combinations for each candidate attribute set, with a `uniqueness_ratio` that measures how close the set is to a unique key. |
 
@@ -43,12 +42,10 @@ con.loop(
     template,
     *,
     prefix="",
-    suffix="",
-    separator="\nUNION ALL\n",
     where=None,
     distinct=False,
     **kwargs,
-) -> DuckDBPyConnection
+) -> _LoopResult
 ```
 
 `template` is a SQL string with two kinds of placeholders:
@@ -61,10 +58,26 @@ con.loop(
 The library decides which kwargs are loop variables and which are SQL
 parameters by scanning the template for `{...}` placeholders.
 
+`loop()` returns a `_LoopResult`, a lazy object that yields one `DataFrame`
+per combination. Results are produced one query at a time — no giant
+`UNION ALL` is built, so memory usage is bounded to a single query's working
+set at a time.
+
+```python
+result = con.loop(...)
+
+# Option 1: collect all into one DataFrame
+df = result.df()
+
+# Option 2: iterate lazily, one DataFrame per combination
+for chunk in result:
+    process(chunk)
+```
+
 ### Minimal example
 
 ```python
-df = con.loop(
+for chunk in con.loop(
     """
     SELECT '{c}' AS col,
            count(DISTINCT {c})   AS n_distinct,
@@ -73,16 +86,19 @@ df = con.loop(
     WHERE  ss_quantity > 0
     """,
     c=["ss_store_sk", "ss_item_sk", "ss_promo_sk"],
-).df()
+):
+    print(chunk)
 ```
 
-`{c}` is the loop variable (kwarg `c` is a list). The library renders
-three copies of the SELECT, joins them with `UNION ALL`, and executes.
+`{c}` is the loop variable (kwarg `c` is a list). The library executes
+one query per value of `c` and yields results incrementally.
 
-### `prefix` / `suffix`
+### `prefix` — shared CTE materialization
 
 When every iteration of the loop should reference the **same CTE**,
-emit the CTE once via `prefix=` instead of letting it be repeated:
+pass it via `prefix=`. If the prefix is a single `WITH name AS (...)`,
+`loop()` materializes it as a session-scoped temp table before the first
+iteration and drops it when the loop completes (or is garbage collected):
 
 ```python
 df = con.loop(
@@ -93,10 +109,12 @@ df = con.loop(
             FROM store_sales ss JOIN date_dim d ON ss.ss_sold_date_sk = d.d_date_sk
         )
     """,
-    suffix=" ORDER BY 2 DESC",
     c=CANDIDATE_COLS,
 ).df()
 ```
+
+The join is computed once and reused across all iterations — no redundant
+re-execution per combination.
 
 ### Multi-variable sweeps
 
@@ -128,29 +146,11 @@ df = con.loop(
 ).df()
 ```
 
-### Inspecting the rendered SQL
-
-`loop_sql` does the rendering without executing, returning
-`(sql, sql_params)`:
-
-```python
-sql, params = con.loop_sql(
-    "SELECT '{c}' AS col, count(DISTINCT {c}) AS n FROM base WHERE d_year = $year",
-    c=["a", "b"], year=2001,
-)
-print(sql)
-```
-
-### `separator`
-
-Defaults to `"\nUNION ALL\n"`. Override for `UNION` (deduped),
-`INTERSECT`, `EXCEPT`, or any other binary set operator.
-
 ---
 
 ## Templated builders
 
-The builders below are built on top of `loop()` and `loop_sql()`.
+The builders below are built on top of `loop()`.
 They package the SQL idioms that recur in functional dependency
 analysis: violation sweeps and attribute-set granularity counts.
 
@@ -160,8 +160,7 @@ Every builder takes a `source` argument that is **either**:
 
 * a plain identifier — `"my_table"` or `"schema.my_table"` (used directly),
 * an arbitrary `SELECT` statement — automatically wrapped as a CTE
-  `WITH _src AS (...)` so the builder can reference it many times in
-  one statement.
+  `WITH _src AS (...)` so the builder can reference it many times.
 
 This lets you scope a sweep to a sub-population without a separate
 temp-view step:
@@ -212,7 +211,7 @@ tables without materialising a temp view.
 
 | Parameter | Meaning |
 | --- | --- |
-| `source` | Table name or inline `SELECT`. At most 5 JOIN keywords are allowed; more raises a `ValueError`. |
+| `source` | Table name or inline `SELECT`. |
 | `target` | Column whose functional determination is being tested. |
 | `cols` | Flat list (auto mode) or explicit list of column sets. |
 | `depth` | Auto mode only. `1` sweeps single columns; `2` sweeps pairs. |
@@ -311,7 +310,7 @@ column sets of any size.
 
 | Parameter | Meaning |
 | --- | --- |
-| `source` | Table name or inline `SELECT`. At most 5 JOIN keywords are allowed; more raises a `ValueError`. |
+| `source` | Table name or inline `SELECT`. |
 | `cols` | Flat list (auto mode) or explicit list of column sets. |
 | `depth` | Auto mode only. `1` sweeps single columns; `2` sweeps pairs. |
 | `sweep_filter` | Auto mode only. `callable(**loop_vars) -> bool`. Columns (depth=1) or pairs (depth=2) for which the predicate returns `False` are skipped. Ignored in explicit mode. |
