@@ -14,6 +14,9 @@ from __future__ import annotations
 import re
 from itertools import product
 from typing import Any, Callable, Iterable
+import duckdb as _duckdb
+from duckdb import *  # noqa: F401,F403  re-export the entire duckdb API
+import pandas as _pd
 
 _MAX_MEMORY_LIMIT = "4GB"
 _MAX_THREADS = 4
@@ -35,9 +38,6 @@ def _parse_mem_bytes(s: str) -> int:
             return int(float(t[: -len(unit)].strip()) * factor)
     raise ValueError(f"Unrecognized memory limit format: {s!r}")
 
-import duckdb as _duckdb
-from duckdb import *  # noqa: F401,F403  re-export the entire duckdb API
-import pandas as _pd
 
 
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_]\w*)\}")
@@ -150,6 +150,63 @@ def _render_parts(
         raise ValueError("Loop produced 0 queries (filter excluded all combinations).")
 
     return parts, sql_params
+
+
+def _build_fd_fragment(
+    cols: tuple[str, ...],
+    target: str,
+    src_ref: str,
+    bin_cols: dict[str, int],
+    inner_metrics: str,
+    extra_metrics: str,
+) -> str:
+    """Build one SQL SELECT fragment checking FD for a single column set."""
+    col_label = ", ".join(cols)
+    binned = {c: bin_cols[c] for c in cols if c in bin_cols}
+    inner_sql = f",\n        {inner_metrics}" if inner_metrics else ""
+    extra_sql = f",\n    {extra_metrics}" if extra_metrics else ""
+
+    if binned:
+        bin_exprs: list[str] = []
+        group_keys: list[str] = []
+        for c in cols:
+            if c in binned:
+                alias = f"_bin_{c}"
+                bin_exprs.append(
+                    f"NTILE({binned[c]}) OVER (ORDER BY {c}) AS {alias}"
+                )
+                group_keys.append(alias)
+            else:
+                bin_exprs.append(c)
+                group_keys.append(c)
+        bin_exprs.append(target)
+        gk = ", ".join(group_keys)
+        bin_sel = ", ".join(bin_exprs)
+        return (
+            f"SELECT\n"
+            f"    '{col_label}' AS determinant_cols,\n"
+            f"    BOOL_OR(ndv > 1) AS violates_fd{extra_sql}\n"
+            f"FROM (\n"
+            f"    SELECT {gk}, COUNT(DISTINCT {target}) AS ndv{inner_sql}\n"
+            f"    FROM (\n"
+            f"        SELECT {bin_sel}\n"
+            f"        FROM {src_ref}\n"
+            f"    ) _b\n"
+            f"    GROUP BY {gk}\n"
+            f") _g"
+        )
+    else:
+        cols_str = ", ".join(cols)
+        return (
+            f"SELECT\n"
+            f"    '{col_label}' AS determinant_cols,\n"
+            f"    BOOL_OR(ndv > 1) AS violates_fd{extra_sql}\n"
+            f"FROM (\n"
+            f"    SELECT {cols_str}, COUNT(DISTINCT {target}) AS ndv{inner_sql}\n"
+            f"    FROM {src_ref}\n"
+            f"    GROUP BY {cols_str}\n"
+            f") _g"
+        )
 
 
 class LoopConnection:
@@ -294,6 +351,87 @@ class LoopConnection:
             tmp.close()
 
         return result
+
+    def search_attributes(
+        self,
+        source: str,
+        target: str,
+        *,
+        cols: "list[str] | list[list[str]]",
+        depth: int = 1,
+        bin_cols: "dict[str, int] | None" = None,
+        inner_metrics: str = "",
+        extra_metrics: str = "",
+        suffix: str = "",
+        batch_size: "int | None" = 4,
+    ) -> "_pd.DataFrame":
+        """Sweep over column sets and check the functional dependency C → target.
+
+        Mode is detected from the type of ``cols``:
+          - Flat list of strings → auto mode:
+              depth=1  every single column is tested as a unary determinant.
+              depth=2  every unordered pair (upper triangle, no self-pairs).
+          - List of lists/tuples → explicit mode: exactly those sets are tested.
+
+        Each output row represents one column set C and contains:
+          ``determinant_cols`` — comma-joined names of C.
+          ``violates_fd``      — True if any C-group has COUNT(DISTINCT target) > 1.
+          + any columns produced by ``extra_metrics``.
+
+        ``bin_cols`` maps column names to NTILE bucket counts; matching
+        columns are binned before grouping.
+
+        ``inner_metrics`` — extra SQL expressions added to the inner GROUP BY
+        SELECT alongside ``ndv`` (e.g. ``"COUNT(*) AS group_size"``).
+
+        ``extra_metrics`` — extra SQL expressions added to the outer per-C
+        SELECT; may reference ``ndv`` and any ``inner_metrics`` columns
+        (e.g. ``"MAX(ndv) AS max_ndv, AVG(group_size) AS avg_group_size"``).
+        """
+        if bin_cols is None:
+            bin_cols = {}
+        if not cols:
+            raise ValueError("cols must not be empty")
+
+        if isinstance(cols[0], str):
+            if depth == 1:
+                col_sets: list[tuple[str, ...]] = [(c,) for c in cols]
+            elif depth == 2:
+                col_sets = [
+                    (cols[i], cols[j])
+                    for i in range(len(cols))
+                    for j in range(i + 1, len(cols))
+                ]
+            else:
+                raise ValueError(f"depth must be 1 or 2, got {depth!r}")
+        else:
+            col_sets = [tuple(s) for s in cols]
+
+        if not col_sets:
+            raise ValueError(
+                "No column sets to sweep (cols has fewer than 2 entries for depth=2)."
+            )
+
+        s = source.strip().rstrip(";")
+        if _IDENT_RE.match(s):
+            src_ref = s
+            prefix = ""
+        else:
+            src_ref = "_src"
+            prefix = f"WITH _src AS (\n{s}\n)"
+
+        fragments = [
+            _build_fd_fragment(c, target, src_ref, bin_cols, inner_metrics, extra_metrics)
+            for c in col_sets
+        ]
+
+        return self.loop(
+            "{_q}",
+            _q=fragments,
+            prefix=prefix,
+            suffix=suffix,
+            batch_size=batch_size,
+        )
 
 
 # ------------------------------------------------------------------ #

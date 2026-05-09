@@ -304,5 +304,507 @@ class TestLoopBatchSize(unittest.TestCase):
             self.assertEqual(result, reference, f"Mismatch at batch_size={bs}")
 
 
+from pathlib import Path
+
+_TPCDS_DB = str(Path.home() / "ParallelAgents/tasks_scripts/tpcds/sf1.0/tpcds_base.duckdb")
+_TPCDS_AVAILABLE = os.path.exists(_TPCDS_DB)
+
+
+def make_fd_con():
+    """In-memory connection with a small `orders` table.
+
+    Schema: order_id, customer_id, region, product_id, amount
+
+    Known FDs for target=customer_id:
+      order_id   → customer_id : False  (each order belongs to one customer)
+      region     → customer_id : True   (East has customers 101 and 103)
+      product_id → customer_id : True   (product A bought by 101 and 102)
+
+    Known FDs for target=amount:
+      order_id                → amount : False
+      customer_id             → amount : True  (customer 101 has 10 and 20)
+      (customer_id,product_id)→ amount : False (unique per transaction)
+    """
+    con = dl.connect()
+    con.execute("""
+        CREATE TABLE orders AS SELECT * FROM (VALUES
+            (1, 101, 'East', 'A', 10.0),
+            (2, 101, 'East', 'B', 20.0),
+            (3, 102, 'West', 'A', 15.0),
+            (4, 102, 'West', 'C', 25.0),
+            (5, 103, 'East', 'B', 30.0),
+            (6, 103, 'East', 'D', 35.0)
+        ) t(order_id, customer_id, region, product_id, amount)
+    """)
+    return con
+
+
+# ── search_attributes — unit tests ────────────────────────────────────────────
+
+class TestSearchAttributesUnit(unittest.TestCase):
+
+    def setUp(self):
+        self.con = make_fd_con()
+
+    def tearDown(self):
+        self.con.close()
+
+    # --- output schema ---
+
+    def test_output_has_required_columns(self):
+        df = self.con.search_attributes("orders", "customer_id", cols=["region"])
+        self.assertIn("determinant_cols", df.columns)
+        self.assertIn("violates_fd", df.columns)
+
+    def test_output_is_dataframe(self):
+        df = self.con.search_attributes("orders", "customer_id", cols=["order_id"])
+        self.assertIsInstance(df, pd.DataFrame)
+
+    # --- depth=1 auto mode ---
+
+    def test_depth1_row_count(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"], depth=1,
+        )
+        self.assertEqual(len(df), 3)
+
+    def test_depth1_fd_holds(self):
+        df = self.con.search_attributes("orders", "customer_id",
+                                        cols=["order_id"], depth=1)
+        row = df[df["determinant_cols"] == "order_id"].iloc[0]
+        self.assertFalse(row["violates_fd"])
+
+    def test_depth1_fd_violated(self):
+        df = self.con.search_attributes("orders", "customer_id",
+                                        cols=["region"], depth=1)
+        row = df[df["determinant_cols"] == "region"].iloc[0]
+        self.assertTrue(row["violates_fd"])
+
+    def test_depth1_mixed_violations(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region"], depth=1,
+        )
+        by = df.set_index("determinant_cols")["violates_fd"]
+        self.assertFalse(by["order_id"])
+        self.assertTrue(by["region"])
+
+    # --- depth=2 auto mode ---
+
+    def test_depth2_row_count(self):
+        # C(3,2) = 3
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"], depth=2,
+        )
+        self.assertEqual(len(df), 3)
+
+    def test_depth2_no_self_pairs(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"], depth=2,
+        )
+        for det in df["determinant_cols"]:
+            parts = [p.strip() for p in det.split(",")]
+            self.assertEqual(len(parts), len(set(parts)),
+                             f"self-pair in: {det!r}")
+
+    def test_depth2_no_duplicate_unordered_pairs(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"], depth=2,
+        )
+        seen: set = set()
+        for det in df["determinant_cols"]:
+            key = frozenset(p.strip() for p in det.split(","))
+            self.assertNotIn(key, seen, f"duplicate unordered pair: {det!r}")
+            seen.add(key)
+
+    def test_depth2_compound_fd_no_violation(self):
+        # (customer_id, product_id) → amount: each combination is unique
+        df = self.con.search_attributes(
+            "orders", "amount",
+            cols=["customer_id", "product_id"], depth=2,
+        )
+        self.assertEqual(len(df), 1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_depth2_compound_fd_violation(self):
+        # (customer_id, region) → amount: e.g. (101, East) has amounts 10 and 20
+        df = self.con.search_attributes(
+            "orders", "amount",
+            cols=["customer_id", "region"], depth=2,
+        )
+        self.assertEqual(len(df), 1)
+        self.assertTrue(df.iloc[0]["violates_fd"])
+
+    # --- explicit mode ---
+
+    def test_explicit_mode_single_unary_set(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=[["region"]],
+        )
+        self.assertEqual(len(df), 1)
+        self.assertEqual(df.iloc[0]["determinant_cols"], "region")
+        self.assertTrue(df.iloc[0]["violates_fd"])
+
+    def test_explicit_mode_single_binary_set(self):
+        df = self.con.search_attributes(
+            "orders", "amount",
+            cols=[["customer_id", "product_id"]],
+        )
+        self.assertEqual(len(df), 1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_explicit_mode_multiple_sets(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=[["order_id"], ["region"]],
+        )
+        self.assertEqual(len(df), 2)
+        by = df.set_index("determinant_cols")["violates_fd"]
+        self.assertFalse(by["order_id"])
+        self.assertTrue(by["region"])
+
+    def test_explicit_mode_varying_widths(self):
+        # Mix unary and binary sets in one call
+        df = self.con.search_attributes(
+            "orders", "amount",
+            cols=[["order_id"], ["customer_id", "product_id"]],
+        )
+        self.assertEqual(len(df), 2)
+        by = df.set_index("determinant_cols")["violates_fd"]
+        self.assertFalse(by["order_id"])
+        self.assertFalse(by["customer_id, product_id"])
+
+    # --- bin_cols ---
+
+    def test_bin_cols_no_error(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["amount"], depth=1,
+            bin_cols={"amount": 3},
+        )
+        self.assertEqual(len(df), 1)
+        self.assertIn("violates_fd", df.columns)
+
+    def test_bin_cols_correct_result(self):
+        # NTILE(3) on amounts [10,15,20,25,30,35]:
+        #   tile 1: {10,15} → customers {101,102} → NDV=2 → violation
+        #   tile 2: {20,25} → customers {101,102} → NDV=2 → violation
+        #   tile 3: {30,35} → customers {103,103} → NDV=1
+        # BOOL_OR(ndv > 1) = True
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["amount"], depth=1,
+            bin_cols={"amount": 3},
+        )
+        self.assertTrue(df.iloc[0]["violates_fd"])
+
+    def test_bin_cols_irrelevant_col_ignored(self):
+        # bin_cols specifies a column not in cols → no binning applied
+        df_no_bin = self.con.search_attributes(
+            "orders", "customer_id", cols=["region"],
+        )
+        df_ignored = self.con.search_attributes(
+            "orders", "customer_id", cols=["region"],
+            bin_cols={"amount": 5},
+        )
+        self.assertEqual(df_no_bin.iloc[0]["violates_fd"],
+                         df_ignored.iloc[0]["violates_fd"])
+
+    # --- extra_metrics ---
+
+    def test_extra_metrics_column_present(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["region"],
+            extra_metrics="MAX(ndv) AS max_ndv",
+        )
+        self.assertIn("max_ndv", df.columns)
+
+    def test_extra_metrics_value(self):
+        # region → customer_id:
+        #   East: NDV=2, West: NDV=1  → MAX(ndv)=2, COUNT(*)=2
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["region"],
+            extra_metrics="MAX(ndv) AS max_ndv, COUNT(*) AS num_groups",
+        )
+        row = df.iloc[0]
+        self.assertEqual(row["max_ndv"], 2)
+        self.assertEqual(row["num_groups"], 2)
+
+    # --- inner_metrics ---
+
+    def test_inner_and_extra_metrics(self):
+        # inner: COUNT(*) AS row_count
+        # outer: SUM(row_count) AS total_rows
+        #   East=4 rows, West=2 rows → total=6
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["region"],
+            inner_metrics="COUNT(*) AS row_count",
+            extra_metrics="SUM(row_count) AS total_rows",
+        )
+        self.assertIn("total_rows", df.columns)
+        self.assertEqual(df.iloc[0]["total_rows"], 6)
+
+    def test_inner_metric_referenced_by_extra(self):
+        # max of per-group row count: East=4, West=2 → MAX=4
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["region"],
+            inner_metrics="COUNT(*) AS row_count",
+            extra_metrics="MAX(row_count) AS max_group_size",
+        )
+        self.assertEqual(df.iloc[0]["max_group_size"], 4)
+
+    # --- CTE source ---
+
+    def test_cte_source_filters_correctly(self):
+        # Only East rows: product B used by both 101 and 103 → violation
+        src = "SELECT * FROM orders WHERE region = 'East'"
+        df = self.con.search_attributes(src, "customer_id",
+                                        cols=["product_id"], depth=1)
+        self.assertEqual(len(df), 1)
+        self.assertTrue(df.iloc[0]["violates_fd"])
+
+    def test_cte_source_hold_fd(self):
+        # Within West only, product_id → customer_id: no violation
+        # (West rows: A→102, C→102 → each product maps to one customer)
+        src = "SELECT * FROM orders WHERE region = 'West'"
+        df = self.con.search_attributes(src, "customer_id",
+                                        cols=["product_id"], depth=1)
+        self.assertEqual(len(df), 1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    # --- suffix ---
+
+    def test_suffix_orders_result(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"],
+            suffix="ORDER BY determinant_cols ASC",
+        )
+        self.assertEqual(
+            list(df["determinant_cols"]),
+            sorted(df["determinant_cols"].tolist()),
+        )
+
+    # --- batch_size ---
+
+    def test_batch_size_1_same_result(self):
+        kw = dict(cols=["order_id", "region", "product_id"])
+        df_def = self.con.search_attributes("orders", "customer_id", **kw)
+        df_seq = self.con.search_attributes("orders", "customer_id",
+                                            batch_size=1, **kw)
+        self.assertSetEqual(
+            set(zip(df_def["determinant_cols"], df_def["violates_fd"])),
+            set(zip(df_seq["determinant_cols"], df_seq["violates_fd"])),
+        )
+
+    def test_batch_size_none_same_result(self):
+        kw = dict(cols=["order_id", "region", "product_id"])
+        df_def = self.con.search_attributes("orders", "customer_id", **kw)
+        df_all = self.con.search_attributes("orders", "customer_id",
+                                            batch_size=None, **kw)
+        self.assertSetEqual(
+            set(zip(df_def["determinant_cols"], df_def["violates_fd"])),
+            set(zip(df_all["determinant_cols"], df_all["violates_fd"])),
+        )
+
+    # --- error cases ---
+
+    def test_empty_cols_raises(self):
+        with self.assertRaises(ValueError):
+            self.con.search_attributes("orders", "customer_id", cols=[])
+
+    def test_invalid_depth_raises(self):
+        with self.assertRaises(ValueError):
+            self.con.search_attributes("orders", "customer_id",
+                                       cols=["region"], depth=3)
+
+    def test_depth2_single_col_raises(self):
+        # Only one column → no pairs → empty col_sets → ValueError
+        with self.assertRaises(ValueError):
+            self.con.search_attributes("orders", "customer_id",
+                                       cols=["region"], depth=2)
+
+
+# ── search_attributes — TPC-DS integration tests ─────────────────────────────
+
+@unittest.skipUnless(_TPCDS_AVAILABLE, "TPC-DS database not found")
+class TestSearchAttributesTpcds(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.con = dl.connect(_TPCDS_DB, read_only=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.con.close()
+
+    # --- known FDs that hold (violates_fd = False) ---
+
+    def test_pk_date_sk_determines_date(self):
+        df = self.con.search_attributes("date_dim", "d_date",
+                                        cols=["d_date_sk"], depth=1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_month_seq_determines_year(self):
+        df = self.con.search_attributes("date_dim", "d_year",
+                                        cols=["d_month_seq"], depth=1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_zip_determines_state(self):
+        df = self.con.search_attributes("store", "s_state",
+                                        cols=["s_zip"], depth=1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_item_pk_determines_brand(self):
+        df = self.con.search_attributes("item", "i_brand_id",
+                                        cols=["i_item_sk"], depth=1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    # --- known FDs that are violated (violates_fd = True) ---
+
+    def test_year_does_not_determine_month_seq(self):
+        df = self.con.search_attributes("date_dim", "d_month_seq",
+                                        cols=["d_year"], depth=1)
+        self.assertTrue(df.iloc[0]["violates_fd"])
+
+    def test_state_does_not_determine_zip(self):
+        df = self.con.search_attributes("store", "s_zip",
+                                        cols=["s_state"], depth=1)
+        self.assertTrue(df.iloc[0]["violates_fd"])
+
+    # --- compound FDs (explicit mode) ---
+
+    def test_year_moy_dom_determines_date(self):
+        df = self.con.search_attributes(
+            "date_dim", "d_date",
+            cols=[["d_year", "d_moy", "d_dom"]],
+        )
+        self.assertEqual(len(df), 1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_year_moy_does_not_determine_dom(self):
+        df = self.con.search_attributes(
+            "date_dim", "d_dom",
+            cols=[["d_year", "d_moy"]],
+        )
+        self.assertEqual(len(df), 1)
+        self.assertTrue(df.iloc[0]["violates_fd"])
+
+    # --- depth=1 sweep: mixed violations in one call ---
+
+    def test_depth1_sweep_date_dim_mixed(self):
+        df = self.con.search_attributes(
+            "date_dim", "d_month_seq",
+            cols=["d_date_sk", "d_year"], depth=1,
+        )
+        self.assertEqual(len(df), 2)
+        by = df.set_index("determinant_cols")["violates_fd"]
+        self.assertFalse(by["d_date_sk"])
+        self.assertTrue(by["d_year"])
+
+    def test_depth1_sweep_store(self):
+        df = self.con.search_attributes(
+            "store", "s_state",
+            cols=["s_zip", "s_state"], depth=1,
+        )
+        by = df.set_index("determinant_cols")["violates_fd"]
+        self.assertFalse(by["s_zip"])
+        self.assertFalse(by["s_state"])  # trivially: group by X, count distinct X = 1
+
+    # --- row count correctness ---
+
+    def test_row_count_depth1(self):
+        cols = ["d_date_sk", "d_year", "d_moy", "d_dom"]
+        df = self.con.search_attributes("date_dim", "d_date",
+                                        cols=cols, depth=1)
+        self.assertEqual(len(df), len(cols))
+
+    def test_row_count_depth2(self):
+        cols = ["d_date_sk", "d_year", "d_moy", "d_dom"]
+        n = len(cols)
+        df = self.con.search_attributes("date_dim", "d_date",
+                                        cols=cols, depth=2)
+        self.assertEqual(len(df), n * (n - 1) // 2)
+
+    # --- inner_metrics + extra_metrics ---
+
+    def test_inner_extra_metrics_tpcds(self):
+        # d_year → d_moy: 12 months per year, total rows = 73049
+        df = self.con.search_attributes(
+            "date_dim", "d_moy",
+            cols=["d_year"],
+            inner_metrics="COUNT(*) AS day_count",
+            extra_metrics="MAX(ndv) AS max_ndv, SUM(day_count) AS total_days",
+        )
+        self.assertEqual(len(df), 1)
+        row = df.iloc[0]
+        self.assertEqual(row["max_ndv"], 12)
+        self.assertEqual(row["total_days"], 73049)
+
+    # --- bin_cols ---
+
+    def test_bin_cols_store_sales(self):
+        df = self.con.search_attributes(
+            "store_sales", "ss_store_sk",
+            cols=["ss_sales_price"],
+            bin_cols={"ss_sales_price": 10},
+        )
+        self.assertEqual(len(df), 1)
+        self.assertTrue(df.iloc[0]["violates_fd"])
+
+    # --- CTE source ---
+
+    def test_cte_source_year_filter(self):
+        # Within year 2000, each d_moy has exactly one d_month_seq
+        src = "SELECT * FROM date_dim WHERE d_year = 2000"
+        df = self.con.search_attributes(src, "d_month_seq",
+                                        cols=["d_moy"], depth=1)
+        self.assertEqual(len(df), 1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_cte_source_violation_survives_filter(self):
+        # Even within one year, d_moy → d_date violates (month has many dates)
+        src = "SELECT * FROM date_dim WHERE d_year = 2000"
+        df = self.con.search_attributes(src, "d_date",
+                                        cols=["d_moy"], depth=1)
+        self.assertEqual(len(df), 1)
+        self.assertTrue(df.iloc[0]["violates_fd"])
+
+    # --- suffix ---
+
+    def test_suffix_orders_output(self):
+        cols = ["d_date_sk", "d_year", "d_moy"]
+        df = self.con.search_attributes(
+            "date_dim", "d_date",
+            cols=cols,
+            suffix="ORDER BY determinant_cols",
+        )
+        self.assertEqual(len(df), 3)
+        self.assertEqual(
+            list(df["determinant_cols"]),
+            sorted(df["determinant_cols"].tolist()),
+        )
+
+    # --- batch_size ---
+
+    def test_batch_size_1_matches_default_tpcds(self):
+        kw = dict(cols=["d_date_sk", "d_year", "d_moy"], target="d_date")
+        df_def = self.con.search_attributes("date_dim", **kw)
+        df_seq = self.con.search_attributes("date_dim", batch_size=1, **kw)
+        self.assertSetEqual(
+            set(zip(df_def["determinant_cols"], df_def["violates_fd"])),
+            set(zip(df_seq["determinant_cols"], df_seq["violates_fd"])),
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
