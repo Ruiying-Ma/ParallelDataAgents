@@ -15,6 +15,26 @@ import re
 from itertools import product
 from typing import Any, Callable, Iterable
 
+_MAX_MEMORY_LIMIT = "4GB"
+_MAX_THREADS = 4
+
+_MEM_UNITS: dict[str, int] = {
+    "tb": 1024**4,
+    "gb": 1024**3,
+    "mb": 1024**2,
+    "kb": 1024,
+    "b":  1,
+}
+
+
+def _parse_mem_bytes(s: str) -> int:
+    """Parse a memory string like '4GB' or '512MB' into bytes."""
+    t = s.strip().lower()
+    for unit, factor in _MEM_UNITS.items():
+        if t.endswith(unit):
+            return int(float(t[: -len(unit)].strip()) * factor)
+    raise ValueError(f"Unrecognized memory limit format: {s!r}")
+
 import duckdb as _duckdb
 from duckdb import *  # noqa: F401,F403  re-export the entire duckdb API
 import pandas as _pd
@@ -286,10 +306,23 @@ def connect(
     threads: int | None = None,
     **kwargs: Any,
 ) -> LoopConnection:
-    """Open a DuckDB database and return a ``LoopConnection``."""
-    conn = _duckdb.connect(*args, **kwargs)
+    """Open a DuckDB database and return a ``LoopConnection``.
+
+    ``memory_limit`` and ``threads`` default to ``4GB`` and ``4`` respectively
+    and may not exceed those values.
+    """
     if memory_limit is not None:
-        conn.execute(f"PRAGMA memory_limit='{memory_limit}'")
+        if _parse_mem_bytes(memory_limit) > _parse_mem_bytes(_MAX_MEMORY_LIMIT):
+            memory_limit = _MAX_MEMORY_LIMIT
+    else:
+        memory_limit = _MAX_MEMORY_LIMIT
+    
     if threads is not None:
-        conn.execute(f"PRAGMA threads={int(threads)}")
+        if threads > _MAX_THREADS:
+            threads = _MAX_THREADS
+    else:
+        threads = _MAX_THREADS
+    conn = _duckdb.connect(*args, **kwargs)
+    conn.execute(f"PRAGMA memory_limit='{memory_limit}'")
+    conn.execute(f"PRAGMA threads={int(threads)}")
     return LoopConnection(conn)
