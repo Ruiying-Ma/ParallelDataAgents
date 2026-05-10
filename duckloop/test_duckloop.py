@@ -7,7 +7,11 @@ sys.path.insert(0, os.path.dirname(__file__))
 import unittest
 import pandas as pd
 import duckloop as dl
-from duckloop import _render_parts, LoopConnection
+from duckloop import (
+    _render_parts, LoopConnection,
+    _detect_vfd_false, _parse_order_limit,
+    _LIMIT_STRIP_RE,
+)
 
 
 def make_con():
@@ -310,6 +314,33 @@ _TPCDS_DB = str(Path.home() / "ParallelAgents/tasks_scripts/tpcds/sf1.0/tpcds_ba
 _TPCDS_AVAILABLE = os.path.exists(_TPCDS_DB)
 
 
+def make_large_fd_con():
+    """100-row orders table for 2-pass tests.
+
+    Same FD structure as make_fd_con() but large enough that a 10 % sample
+    reliably detects violations (expected ~10 rows per sample).
+
+    order_id   → customer_id : holds   (order_id is unique)
+    region     → customer_id : violates (East/West each cover 10 customers)
+    product_id → customer_id : violates (each product bought by many customers)
+    """
+    con = dl.connect()
+    con.execute("""
+        CREATE TABLE orders AS
+        SELECT
+            i + 1                               AS order_id,
+            101 + (i % 20)                      AS customer_id,
+            CASE WHEN i % 2 = 0 THEN 'East'
+                 ELSE 'West' END                AS region,
+            CASE (i % 5)
+                WHEN 0 THEN 'A' WHEN 1 THEN 'B'
+                WHEN 2 THEN 'C' WHEN 3 THEN 'D'
+                ELSE 'E' END                    AS product_id
+        FROM range(100) t(i)
+    """)
+    return con
+
+
 def make_fd_con():
     """In-memory connection with a small `orders` table.
 
@@ -594,27 +625,58 @@ class TestSearchAttributesUnit(unittest.TestCase):
             sorted(df["determinant_cols"].tolist()),
         )
 
-    # --- batch_size ---
+    # --- sample parameter ---
 
-    def test_batch_size_1_same_result(self):
-        kw = dict(cols=["order_id", "region", "product_id"])
-        df_def = self.con.search_attributes("orders", "customer_id", **kw)
-        df_seq = self.con.search_attributes("orders", "customer_id",
-                                            batch_size=1, **kw)
+    def test_sample_full_schema(self):
+        df = self.con.search_attributes("orders", "customer_id",
+                                        cols=["order_id"], sample=1.0)
+        self.assertIn("determinant_cols", df.columns)
+        self.assertIn("violates_fd", df.columns)
+
+    def test_sample_full_fd_holds(self):
+        # sample=1.0 keeps all rows; order_id → customer_id still holds
+        df = self.con.search_attributes("orders", "customer_id",
+                                        cols=["order_id"], sample=1.0)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_sample_one_row_per_col_set(self):
+        # output always has exactly one row per column set regardless of sample size
+        df = self.con.search_attributes("orders", "customer_id",
+                                        cols=["order_id", "region"], sample=0.5)
+        self.assertEqual(len(df), 2)
+
+    def test_sample_1_equals_no_sample(self):
+        # sample=1 must produce the same result as sample=None (no sampling applied)
+        df_none = self.con.search_attributes("orders", "customer_id",
+                                             cols=["order_id", "region"])
+        df_one = self.con.search_attributes("orders", "customer_id",
+                                            cols=["order_id", "region"], sample=1)
         self.assertSetEqual(
-            set(zip(df_def["determinant_cols"], df_def["violates_fd"])),
-            set(zip(df_seq["determinant_cols"], df_seq["violates_fd"])),
+            set(zip(df_none["determinant_cols"], df_none["violates_fd"])),
+            set(zip(df_one["determinant_cols"], df_one["violates_fd"])),
         )
 
-    def test_batch_size_none_same_result(self):
-        kw = dict(cols=["order_id", "region", "product_id"])
-        df_def = self.con.search_attributes("orders", "customer_id", **kw)
-        df_all = self.con.search_attributes("orders", "customer_id",
-                                            batch_size=None, **kw)
-        self.assertSetEqual(
-            set(zip(df_def["determinant_cols"], df_def["violates_fd"])),
-            set(zip(df_all["determinant_cols"], df_all["violates_fd"])),
-        )
+    def test_sample_cte_source(self):
+        # sample works with a subquery source, not just a table name
+        src = "SELECT * FROM orders WHERE region = 'East'"
+        df = self.con.search_attributes(src, "customer_id",
+                                        cols=["order_id"], sample=0.9)
+        self.assertIn("violates_fd", df.columns)
+
+    def test_sample_zero_raises(self):
+        with self.assertRaises(ValueError):
+            self.con.search_attributes("orders", "customer_id",
+                                       cols=["order_id"], sample=0)
+
+    def test_sample_above_one_raises(self):
+        with self.assertRaises(ValueError):
+            self.con.search_attributes("orders", "customer_id",
+                                       cols=["order_id"], sample=1.1)
+
+    def test_sample_negative_raises(self):
+        with self.assertRaises(ValueError):
+            self.con.search_attributes("orders", "customer_id",
+                                       cols=["order_id"], sample=-0.5)
 
     # --- error cases ---
 
@@ -632,6 +694,364 @@ class TestSearchAttributesUnit(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.con.search_attributes("orders", "customer_id",
                                        cols=["region"], depth=2)
+
+
+# ── suffix-parsing helpers ────────────────────────────────────────────────────
+
+class TestSuffixParsers(unittest.TestCase):
+
+    # _detect_vfd_false
+    def test_vfd_eq_false(self):
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd = FALSE"))
+
+    def test_vfd_eq_false_lower(self):
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd = false"))
+
+    def test_vfd_eq_zero(self):
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd = 0"))
+
+    def test_vfd_is_false(self):
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd IS FALSE"))
+
+    def test_vfd_is_not_true(self):
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd IS NOT TRUE"))
+
+    def test_vfd_ne_true(self):
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd != TRUE"))
+
+    def test_vfd_ne_angle_true(self):
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd <> TRUE"))
+
+    def test_vfd_in_false(self):
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd IN (FALSE)"))
+
+    def test_vfd_not_col(self):
+        self.assertTrue(_detect_vfd_false("WHERE NOT violates_fd"))
+
+    def test_vfd_not_paren(self):
+        self.assertTrue(_detect_vfd_false("WHERE NOT (violates_fd)"))
+
+    def test_vfd_inside_and(self):
+        self.assertTrue(_detect_vfd_false(
+            "WHERE violations < 3 AND violates_fd = FALSE ORDER BY violations"
+        ))
+
+    def test_vfd_false_negative_order_only(self):
+        # ORDER BY violates_fd should NOT trigger — but our regex is column-name
+        # based, not context-aware; this is a known acceptable false-positive
+        # when the column appears in ORDER BY with an = FALSE comparison.
+        # Test that plain ORDER BY without predicate does NOT trigger:
+        self.assertFalse(_detect_vfd_false("ORDER BY violations ASC LIMIT 5"))
+
+    def test_vfd_false_negative_no_pred(self):
+        self.assertFalse(_detect_vfd_false("ORDER BY total_groups DESC LIMIT 10"))
+
+    # _parse_order_limit
+    def test_order_limit_basic(self):
+        self.assertEqual(_parse_order_limit("ORDER BY x LIMIT 10"), (10, 0))
+
+    def test_order_limit_with_offset(self):
+        self.assertEqual(
+            _parse_order_limit("ORDER BY x ASC LIMIT 5 OFFSET 20"), (5, 20)
+        )
+
+    def test_order_limit_no_order_by(self):
+        self.assertIsNone(_parse_order_limit("LIMIT 10"))
+
+    def test_order_limit_no_limit(self):
+        self.assertIsNone(_parse_order_limit("ORDER BY x"))
+
+    def test_order_limit_combined_suffix(self):
+        suffix = "WHERE violates_fd = FALSE ORDER BY violations ASC LIMIT 3"
+        self.assertEqual(_parse_order_limit(suffix), (3, 0))
+
+    # --- line-break safety ---
+
+    def test_vfd_newline_around_operator(self):
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd\n= FALSE"))
+        self.assertTrue(_detect_vfd_false("WHERE violates_fd =\nFALSE"))
+
+    def test_multiline_suffix_vfd_and_order_limit(self):
+        suffix = "WHERE violates_fd = FALSE\nORDER BY violations ASC\nLIMIT 10"
+        self.assertTrue(_detect_vfd_false(suffix))
+        self.assertEqual(_parse_order_limit(suffix), (10, 0))
+
+    def test_order_by_multiline_cols(self):
+        suffix = "ORDER BY violations ASC,\n    n_attrs DESC\nLIMIT 5 OFFSET 2"
+        k, o = _parse_order_limit(suffix)
+        self.assertEqual((k, o), (5, 2))
+
+    def test_order_newline_between_keywords(self):
+        # ORDER\nBY is unusual but \s+ handles it
+        self.assertEqual(_parse_order_limit("ORDER\nBY violations LIMIT 3"), (3, 0))
+
+    def test_limit_offset_on_separate_lines(self):
+        self.assertEqual(
+            _parse_order_limit("ORDER BY x\nLIMIT 10\nOFFSET 3"), (10, 3)
+        )
+
+    # _LIMIT_STRIP_RE
+    def test_limit_strip_basic(self):
+        result = _LIMIT_STRIP_RE.sub("", "ORDER BY x LIMIT 10").strip()
+        self.assertEqual(result, "ORDER BY x")
+
+    def test_limit_strip_with_offset(self):
+        result = _LIMIT_STRIP_RE.sub("", "ORDER BY x LIMIT 5 OFFSET 20").strip()
+        self.assertEqual(result, "ORDER BY x")
+
+    def test_limit_strip_multiline(self):
+        suffix = "WHERE violates_fd = FALSE\nORDER BY violations\nLIMIT 10"
+        result = _LIMIT_STRIP_RE.sub("", suffix).strip()
+        self.assertNotIn("LIMIT", result.upper())
+        self.assertIn("WHERE", result.upper())
+        self.assertIn("ORDER BY", result.upper())
+
+    def test_limit_strip_newline_in_limit(self):
+        # LIMIT and its argument on separate lines
+        result = _LIMIT_STRIP_RE.sub("", "ORDER BY x\nLIMIT\n10").strip()
+        # \s+ in the pattern covers the newline between LIMIT and 10
+        self.assertNotIn("10", result)
+
+    def test_limit_strip_no_limit(self):
+        # Nothing to strip when LIMIT is absent
+        suffix = "WHERE violates_fd = FALSE ORDER BY violations"
+        result = _LIMIT_STRIP_RE.sub("", suffix).strip()
+        self.assertEqual(result, suffix)
+
+
+# ── 2-pass optimisation — unit tests ─────────────────────────────────────────
+
+class TestTwoPassOptimisation(unittest.TestCase):
+    """Verify the 2-pass strategy produces correct results.
+
+    Uses make_large_fd_con() (100 rows) so a 10 % sample is reliable enough
+    to detect violations implicitly via the WHERE clause in pass-1.
+    """
+
+    def setUp(self):
+        self.con = make_large_fd_con()
+
+    def tearDown(self):
+        self.con.close()
+
+    # The 100-row orders table has:
+    #   order_id   → customer_id : holds    (order_id is unique)
+    #   region     → customer_id : violates (East/West each have 10 customers)
+    #   product_id → customer_id : violates (each product has 20 customers)
+
+    def test_vfd_filter_removes_violators(self):
+        # With violates_fd = FALSE suffix, only order_id should survive
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"],
+            suffix="WHERE violates_fd = FALSE",
+        )
+        self.assertEqual(len(df), 1)
+        self.assertEqual(df.iloc[0]["determinant_cols"], "order_id")
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_vfd_filter_is_false_variant(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region"],
+            suffix="WHERE violates_fd IS FALSE",
+        )
+        self.assertEqual(len(df), 1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_vfd_filter_not_col_variant(self):
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region"],
+            suffix="WHERE NOT violates_fd",
+        )
+        self.assertEqual(len(df), 1)
+
+    def test_order_limit_reduces_candidates(self):
+        # With extra_metrics counting groups, ORDER BY + LIMIT 1 should return 1 row
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"],
+            extra_metrics="COUNT(*) AS n_groups",
+            suffix="ORDER BY n_groups DESC LIMIT 1",
+        )
+        self.assertEqual(len(df), 1)
+
+    def test_both_filters_combined(self):
+        # suffix filters non-violators AND limits to top-1 by group count
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"],
+            extra_metrics="COUNT(*) AS n_groups",
+            suffix="WHERE violates_fd = FALSE ORDER BY n_groups DESC LIMIT 1",
+        )
+        self.assertEqual(len(df), 1)
+        self.assertFalse(df.iloc[0]["violates_fd"])
+
+    def test_no_two_pass_below_threshold(self):
+        # sample=0.5 < 0.8 → single pass; suffix is still applied
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region"],
+            suffix="WHERE violates_fd = FALSE",
+            sample=0.5,
+        )
+        # Result may vary due to sampling, but schema must be correct
+        self.assertIn("violates_fd", df.columns)
+
+    def test_two_pass_with_high_sample(self):
+        # sample=0.9 ≥ 0.8 → 2-pass triggered
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"],
+            suffix="WHERE violates_fd = FALSE",
+            sample=0.9,
+        )
+        # All returned rows must be non-violating
+        self.assertTrue((df["violates_fd"] == False).all())
+
+    def test_window_formula_zero_offset(self):
+        # LIMIT 2 OFFSET 0: lower=0, upper=ceil(6/2)=3 → keep top-3 of 3 candidates
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["order_id", "region", "product_id"],
+            extra_metrics="COUNT(*) AS n_groups",
+            suffix="ORDER BY n_groups ASC LIMIT 2",
+        )
+        self.assertEqual(len(df), 2)
+
+    def test_empty_remaining_returns_empty_df(self):
+        # All candidates violate FD; suffix filters them out → empty result
+        df = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=["region", "product_id"],   # both violate
+            suffix="WHERE violates_fd = FALSE",
+        )
+        self.assertEqual(len(df), 0)
+        self.assertIn("determinant_cols", df.columns)
+
+
+# ── 2-pass correctness: compare with/without 2-pass ─────────────────────────
+
+class TestTwoPassCorrectness(unittest.TestCase):
+    """Verify that search_attributes with sample=1 (triggers 2-pass when the
+    suffix matches) returns the same result as a single-pass full-table scan
+    with equivalent Python-side filtering/sorting.
+
+    The 100-row orders table has deterministic FD results, making pass-1
+    (10 % Bernoulli sample ≈ 10 rows) reliable enough to not mis-prune.
+
+    FDs for target=customer_id:
+      order_id   → customer_id : holds    (order_id is unique)
+      product_id → customer_id : violates (4 distinct customers per product)
+      region     → customer_id : violates (10 distinct customers per region)
+    """
+
+    COLS = ["order_id", "region", "product_id"]
+
+    def setUp(self):
+        self.con = make_large_fd_con()
+
+    def tearDown(self):
+        self.con.close()
+
+    def _full_scan(self, extra_metrics="", suffix=""):
+        """Single-pass full-table scan — no triggering suffix, no 2-pass."""
+        return self.con.search_attributes(
+            "orders", "customer_id",
+            cols=self.COLS,
+            extra_metrics=extra_metrics,
+            suffix=suffix,
+        )
+
+    # ── violates_fd = FALSE suffix ────────────────────────────────────────────
+
+    def test_vfd_false_equals_python_filter(self):
+        ref = self._full_scan()
+        expected = set(ref[ref["violates_fd"] == False]["determinant_cols"])
+
+        result = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=self.COLS,
+            suffix="WHERE violates_fd = FALSE",
+            sample=1,
+        )
+        self.assertEqual(set(result["determinant_cols"]), expected)
+        self.assertTrue((result["violates_fd"] == False).all())
+
+    def test_not_violates_fd_equals_python_filter(self):
+        ref = self._full_scan()
+        expected = set(ref[ref["violates_fd"] == False]["determinant_cols"])
+
+        result = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=self.COLS,
+            suffix="WHERE NOT violates_fd",
+            sample=1,
+        )
+        self.assertEqual(set(result["determinant_cols"]), expected)
+
+    # ── ORDER BY + LIMIT suffix ───────────────────────────────────────────────
+
+    def test_order_limit_top1_equals_python_head(self):
+        # Reference: full scan with same ORDER BY but no LIMIT (no 2-pass trigger)
+        ref = self._full_scan(
+            extra_metrics="MAX(ndv) AS max_ndv",
+            suffix="ORDER BY max_ndv ASC, determinant_cols ASC",
+        )
+        expected = set(ref.head(1)["determinant_cols"])
+
+        result = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=self.COLS,
+            extra_metrics="MAX(ndv) AS max_ndv",
+            suffix="ORDER BY max_ndv ASC, determinant_cols ASC LIMIT 1",
+            sample=1,
+        )
+        self.assertEqual(len(result), 1)
+        self.assertEqual(set(result["determinant_cols"]), expected)
+
+    def test_order_limit_top2_equals_python_head(self):
+        ref = self._full_scan(
+            extra_metrics="MAX(ndv) AS max_ndv",
+            suffix="ORDER BY max_ndv ASC, determinant_cols ASC",
+        )
+        expected = set(ref.head(2)["determinant_cols"])
+
+        result = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=self.COLS,
+            extra_metrics="MAX(ndv) AS max_ndv",
+            suffix="ORDER BY max_ndv ASC, determinant_cols ASC LIMIT 2",
+            sample=1,
+        )
+        self.assertEqual(len(result), 2)
+        self.assertEqual(set(result["determinant_cols"]), expected)
+
+    # ── combined: violates_fd = FALSE + ORDER BY + LIMIT ─────────────────────
+
+    def test_vfd_false_and_order_limit_equals_reference(self):
+        # Reference: full scan (no suffix triggers), filter+sort in Python
+        ref = self._full_scan(extra_metrics="MAX(ndv) AS max_ndv")
+        expected = set(
+            ref[ref["violates_fd"] == False]
+            .sort_values(["max_ndv", "determinant_cols"])
+            .head(1)["determinant_cols"]
+        )
+
+        result = self.con.search_attributes(
+            "orders", "customer_id",
+            cols=self.COLS,
+            extra_metrics="MAX(ndv) AS max_ndv",
+            suffix=(
+                "WHERE violates_fd = FALSE"
+                " ORDER BY max_ndv ASC, determinant_cols ASC"
+                " LIMIT 1"
+            ),
+            sample=1,
+        )
+        self.assertEqual(set(result["determinant_cols"]), expected)
+        self.assertTrue((result["violates_fd"] == False).all())
 
 
 # ── search_attributes — TPC-DS integration tests ─────────────────────────────
@@ -794,16 +1214,6 @@ class TestSearchAttributesTpcds(unittest.TestCase):
             sorted(df["determinant_cols"].tolist()),
         )
 
-    # --- batch_size ---
-
-    def test_batch_size_1_matches_default_tpcds(self):
-        kw = dict(cols=["d_date_sk", "d_year", "d_moy"], target="d_date")
-        df_def = self.con.search_attributes("date_dim", **kw)
-        df_seq = self.con.search_attributes("date_dim", batch_size=1, **kw)
-        self.assertSetEqual(
-            set(zip(df_def["determinant_cols"], df_def["violates_fd"])),
-            set(zip(df_seq["determinant_cols"], df_seq["violates_fd"])),
-        )
 
 
 if __name__ == "__main__":
