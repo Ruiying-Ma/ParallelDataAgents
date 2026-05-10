@@ -7,10 +7,13 @@ adds the following methods on the connection:
 * ``con.loop(...)`` / ``con.loop_sql(...)`` -- render a SQL template
   once per element of a list (or cartesian product of lists) and
   ``UNION ALL`` the rendered parts.
+* ``con.search_attributes(...)`` -- sweep over column sets and check
+  functional dependencies against a target column.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from itertools import product
 from typing import Any, Callable, Iterable
@@ -18,8 +21,8 @@ import duckdb as _duckdb
 from duckdb import *  # noqa: F401,F403  re-export the entire duckdb API
 import pandas as _pd
 
-_MAX_MEMORY_LIMIT = "4GB"
-_MAX_THREADS = 4
+_MAX_MEMORY_LIMIT = "8GB"
+_MAX_THREADS = 12
 
 _MEM_UNITS: dict[str, int] = {
     "tb": 1024**4,
@@ -76,12 +79,10 @@ def _resolve_source(source: str, alias: str = "_src") -> tuple[str, str]:
     no CTE is needed; ``cte_def`` is the empty string.
 
     Otherwise the SQL is wrapped as a CTE definition ``_src AS
-    (<source>)`` and ``from_clause`` becomes ``_src``. The caller
-    assembles this with any other CTE definitions via :func:`_with`
-    so all CTEs end up in a single ``WITH`` clause.
+    (<source>)`` and ``from_clause`` becomes ``_src``.
 
-    This lets the templated builders accept either a table name or an
-    arbitrary ``SELECT`` without a separate ``cte=`` parameter.
+    This lets callers accept either a table name or an arbitrary
+    ``SELECT`` without a separate ``cte=`` parameter.
     """
     s = source.strip().rstrip(";")
     if _IDENT_RE.match(s):
@@ -92,9 +93,6 @@ def _resolve_source(source: str, alias: str = "_src") -> tuple[str, str]:
 def _with(*ctes: str) -> str:
     """Build a single ``WITH`` clause from any non-empty CTE definitions,
     or an empty string if none are provided.
-
-    Used to merge a source-CTE (from :func:`_resolve_source`) with
-    builder-internal CTEs into one valid SQL statement.
     """
     items = [c for c in ctes if c]
     if not items:
@@ -209,6 +207,61 @@ def _build_fd_fragment(
         )
 
 
+# ---- 2-pass suffix analysis helpers ----------------------------------------
+
+# Detects predicates on violates_fd that are semantically equivalent to
+# violates_fd = FALSE (i.e. the caller wants only non-violating candidates).
+_VFD_FALSE_RE = re.compile(
+    r"violates_fd\s*=\s*(?:false|0)"               # = FALSE | = 0
+    r"|violates_fd\s+IS\s+(?:NOT\s+TRUE|FALSE)"    # IS FALSE | IS NOT TRUE
+    r"|violates_fd\s*(?:!=|<>)\s*TRUE"             # != TRUE | <> TRUE
+    r"|violates_fd\s+IN\s*\(\s*FALSE\s*\)"         # IN (FALSE)
+    r"|NOT\s+\(?violates_fd\)?",                   # NOT violates_fd | NOT (violates_fd)
+    re.IGNORECASE,
+)
+
+_LIMIT_RE = re.compile(
+    r"\bLIMIT\s+(\d+)(?:\s+OFFSET\s+(\d+))?",
+    re.IGNORECASE,
+)
+# Strips the LIMIT [OFFSET] clause (including leading whitespace/newlines).
+_LIMIT_STRIP_RE = re.compile(
+    r"\s*\bLIMIT\s+\d+(?:\s+OFFSET\s+\d+)?",
+    re.IGNORECASE,
+)
+_HAS_ORDER_BY_RE = re.compile(r"\bORDER\s+BY\b", re.IGNORECASE)
+
+def _detect_vfd_false(suffix: str) -> bool:
+    """Return True if suffix contains a violates_fd = False equivalent predicate."""
+    return bool(_VFD_FALSE_RE.search(suffix))
+
+
+def _parse_order_limit(suffix: str) -> "tuple[int, int] | None":
+    """Return (limit_k, offset_o) if suffix has both ORDER BY and LIMIT, else None."""
+    m = _LIMIT_RE.search(suffix)
+    if m is None or not _HAS_ORDER_BY_RE.search(suffix):
+        return None
+    return int(m.group(1)), int(m.group(2) or 0)
+
+def _make_src_cte(s: str, sample: "float | None") -> "tuple[str, str]":
+    """Return (prefix, src_ref) for source SQL string *s* and sample fraction.
+
+    Bernoulli (row-level) sampling is used so that small tables are sampled
+    correctly — DuckDB's default system sampling returns 0 rows for tables
+    that fit in a single block.
+    """
+    if sample is not None:
+        pct = f"{sample * 100:g} PERCENT (bernoulli)"
+        if _IDENT_RE.match(s):
+            body = f"SELECT * FROM {s} USING SAMPLE {pct}"
+        else:
+            body = f"SELECT * FROM (\n{s}\n) USING SAMPLE {pct}"
+        return f"WITH _src AS (\n{body}\n)", "_src"
+    if _IDENT_RE.match(s):
+        return "", s
+    return f"WITH _src AS (\n{s}\n)", "_src"
+
+
 class LoopConnection:
     """Wrapper around ``duckdb.DuckDBPyConnection`` with templated-sweep
     helpers. Forwards every other attribute to the underlying duckdb
@@ -300,11 +353,12 @@ class LoopConnection:
         sweeps; combine with a ``where=lambda a, b: a != b`` filter to
         also drop the diagonal.
 
-        ``batch_size=None`` (default) — all parts in one UNION ALL query.
+        ``batch_size=4`` (default) — execute 4 parts per UNION ALL, concat results.
         ``batch_size=N`` — execute N parts per UNION ALL, concat results.
         ``batch_size=1`` — fully sequential, one query at a time.
-        When batching, ``suffix`` is applied post-concat via an in-memory
-        DuckDB query rather than inline.
+        ``batch_size=None`` — all parts in one UNION ALL query.
+        When batch_size is not None, ``suffix`` is applied post-concat via an
+        in-memory DuckDB query rather than inline.
 
         Returns a ``pandas.DataFrame``.
         """
@@ -352,6 +406,29 @@ class LoopConnection:
 
         return result
 
+    def _run_fd_sweep(
+        self,
+        col_sets: "list[tuple[str, ...]]",
+        target: str,
+        src_ref: str,
+        prefix: str,
+        bin_cols: "dict[str, int]",
+        inner_metrics: str,
+        extra_metrics: str,
+        suffix: str,
+    ) -> "_pd.DataFrame":
+        fragments = [
+            _build_fd_fragment(c, target, src_ref, bin_cols, inner_metrics, extra_metrics)
+            for c in col_sets
+        ]
+        return self.loop(
+            "{_q}",
+            _q=fragments,
+            prefix=prefix,
+            suffix=suffix,
+            batch_size=4,
+        )
+
     def search_attributes(
         self,
         source: str,
@@ -363,7 +440,7 @@ class LoopConnection:
         inner_metrics: str = "",
         extra_metrics: str = "",
         suffix: str = "",
-        batch_size: "int | None" = 4,
+        sample: "float | None" = None,
     ) -> "_pd.DataFrame":
         """Sweep over column sets and check the functional dependency C → target.
 
@@ -387,11 +464,34 @@ class LoopConnection:
         ``extra_metrics`` — extra SQL expressions added to the outer per-C
         SELECT; may reference ``ndv`` and any ``inner_metrics`` columns
         (e.g. ``"MAX(ndv) AS max_ndv, AVG(group_size) AS avg_group_size"``).
+
+        ``sample`` — fraction of source rows to use (0 < sample ≤ 1).
+        ``sample=1`` is treated identically to ``sample=None`` (no sampling).
+        Otherwise the source is sampled via Bernoulli row-level sampling and
+        the snapshot is materialized before any FD queries run.
+
+        **2-pass optimisation** (applies when sample is None or ≥ 0.8):
+
+        When ``suffix`` contains a ``violates_fd = False`` equivalent predicate
+        or both ``ORDER BY`` and ``LIMIT``, a cheap pass-1 runs first on a 10 %
+        Bernoulli sample with the full suffix minus the LIMIT clause:
+
+          - The pass-1 result set (already filtered and sorted by the suffix)
+            is used to determine which candidates proceed to pass-2.
+          - If ``ORDER BY`` + ``LIMIT k [OFFSET o]`` are present, only
+            candidates in the window [max(0,(3o−k)//2), min(N, ⌈(3k−o)/2⌉))
+            of the pass-1 ranking proceed to pass-2.
+
+        Pass-2 runs on the full / user-sampled source with the complete suffix.
         """
         if bin_cols is None:
             bin_cols = {}
         if not cols:
             raise ValueError("cols must not be empty")
+        if sample is not None and not (0 < sample <= 1):
+            raise ValueError(f"sample must be in (0, 1], got {sample!r}")
+        if sample == 1:
+            sample = None
 
         if isinstance(cols[0], str):
             if depth == 1:
@@ -413,24 +513,54 @@ class LoopConnection:
             )
 
         s = source.strip().rstrip(";")
-        if _IDENT_RE.match(s):
-            src_ref = s
-            prefix = ""
-        else:
-            src_ref = "_src"
-            prefix = f"WITH _src AS (\n{s}\n)"
 
-        fragments = [
-            _build_fd_fragment(c, target, src_ref, bin_cols, inner_metrics, extra_metrics)
-            for c in col_sets
-        ]
+        # ---- 2-pass optimisation ----------------------------------------
+        use_two_pass = sample is None or sample >= 0.8
+        has_vfd      = _detect_vfd_false(suffix)
+        order_limit  = _parse_order_limit(suffix)
 
-        return self.loop(
-            "{_q}",
-            _q=fragments,
-            prefix=prefix,
-            suffix=suffix,
-            batch_size=batch_size,
+        if use_two_pass and (has_vfd or order_limit is not None):
+            # Pass 1: 10 % sample, full suffix minus the LIMIT clause.
+            # Keeping WHERE / ORDER BY / HAVING intact ensures the pass-1
+            # result is filtered and sorted the same way pass-2 will be,
+            # so the Case-2 window can be read directly from the row order.
+            suffix_no_limit = _LIMIT_STRIP_RE.sub("", suffix).strip()
+            p1_prefix, p1_src = _make_src_cte(s, 0.1)
+            pass1 = self._run_fd_sweep(
+                col_sets, target, p1_src, p1_prefix,
+                bin_cols, inner_metrics, extra_metrics, suffix_no_limit,
+            )
+
+            # pass1 already reflects all WHERE / ORDER BY from suffix_no_limit.
+            # Use its result set directly — no need to re-check violates_fd.
+            p1_labels = set(pass1["determinant_cols"])
+
+            # Case 2: window around the ORDER BY ranking.
+            # pass1 is already sorted by the suffix ORDER BY — no re-sort needed.
+            if order_limit is not None:
+                lim_k, off_o = order_limit
+                n = len(pass1)
+                lower = max(0, (3 * off_o - lim_k) // 2)
+                upper = min(n, math.ceil((3 * lim_k - off_o) / 2))
+                if lower < upper:
+                    p1_labels = set(pass1.iloc[lower:upper]["determinant_cols"])
+
+            remaining = [cs for cs in col_sets if ", ".join(cs) in p1_labels]
+            if not remaining:
+                return pass1.iloc[0:0].copy()
+
+            # Pass 2: full / user-sampled source, full suffix, pruned candidates
+            p2_prefix, p2_src = _make_src_cte(s, sample)
+            return self._run_fd_sweep(
+                remaining, target, p2_src, p2_prefix,
+                bin_cols, inner_metrics, extra_metrics, suffix,
+            )
+
+        # ---- single-pass (default) --------------------------------------
+        prefix, src_ref = _make_src_cte(s, sample)
+        return self._run_fd_sweep(
+            col_sets, target, src_ref, prefix,
+            bin_cols, inner_metrics, extra_metrics, suffix,
         )
 
 
@@ -446,7 +576,7 @@ def connect(
 ) -> LoopConnection:
     """Open a DuckDB database and return a ``LoopConnection``.
 
-    ``memory_limit`` and ``threads`` default to ``4GB`` and ``4`` respectively
+    ``memory_limit`` and ``threads`` default to ``8GB`` and ``12`` respectively
     and may not exceed those values.
     """
     if memory_limit is not None:
