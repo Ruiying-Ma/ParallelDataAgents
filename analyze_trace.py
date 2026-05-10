@@ -20,6 +20,18 @@ from pathlib import Path
 BAR_WIDTH   = 56
 LABEL_WIDTH = 26
 
+# ── colours ───────────────────────────────────────────────────────────────────
+_CLR = {
+    "think": "\033[33m",   # yellow
+    "gen":   "\033[32m",   # green
+    "exec":  "\033[36m",   # cyan
+    "idle":  "\033[2m",    # dim
+    "reset": "\033[0m",
+}
+
+def clr(s: str, key: str) -> str:
+    return f"{_CLR[key]}{s}{_CLR['reset']}" if s else ""
+
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -31,6 +43,7 @@ def merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, f
     merged = []
     for s, e in sorted(intervals):
         if merged and s <= merged[-1][1]:
+            assert s >= merged[-1][0], "Intervals should be valid (start ≤ end)"
             merged[-1] = (merged[-1][0], max(merged[-1][1], e))
         else:
             merged.append([s, e])
@@ -39,9 +52,10 @@ def merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, f
 
 def bar(t0, t1, t_start, t_end, ttft_ms=None, fill="█") -> str:
     """BAR_WIDTH string: ░ for ttft, fill char for active, · for idle."""
+    fill_key = "exec" if fill == "▓" else "gen"
     total = t_end - t_start
     if total == 0:
-        return fill * BAR_WIDTH
+        return clr(fill * BAR_WIDTH, fill_key)
     lo = int((t0 - t_start) / total * BAR_WIDTH)
     hi = int((t1 - t_start) / total * BAR_WIDTH)
     hi = max(hi, lo + 1)
@@ -50,10 +64,10 @@ def bar(t0, t1, t_start, t_end, ttft_ms=None, fill="█") -> str:
     if ttft_ms is not None and isinstance(ttft_ms, (int, float)):
         span_s = t1 - t0
         ttft_w = max(1, round(ttft_ms / 1000 / span_s * width)) if span_s > 0 else width
-        content = "░" * min(ttft_w, width) + fill * max(0, width - ttft_w)
+        content = clr("░" * min(ttft_w, width), "think") + clr(fill * max(0, width - ttft_w), fill_key)
     else:
-        content = fill * width
-    return "·" * lo + content + "·" * (BAR_WIDTH - hi)
+        content = clr(fill * width, fill_key)
+    return clr("·" * lo, "idle") + content + clr("·" * (BAR_WIDTH - hi), "idle")
 
 
 def span_label(s: dict, depth: int) -> str:
@@ -186,6 +200,8 @@ def analyze(path: Path):
     print(f"{'':>{LABEL_WIDTH}}  0ms{'':>{ruler_gap}}{total_ms:.0f}ms")
     print(f"{'':>{LABEL_WIDTH}}  {'├' + '─' * (BAR_WIDTH - 2) + '┤'}")
 
+    print(f"  {clr('░','think')} = thinking  {clr('█','gen')} = generating  {clr('▓','exec')} = executing (tool)  {clr('·','idle')} = idle")
+    print("─" * W)
     for s, depth in build_tree(spans):
         t0    = parse_iso(s["startTime"])
         t1    = parse_iso(s["endTime"])
@@ -197,7 +213,6 @@ def analyze(path: Path):
         print(f"{lbl:>{LABEL_WIDTH}}  {b}{span_extra(s)}")
 
     print("─" * W)
-    print(f"  ░ = thinking  █ = generating  ▓ = executing (tool)  · = idle")
     print()
 
     # ── summary ──

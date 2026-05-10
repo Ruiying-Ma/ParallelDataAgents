@@ -1,35 +1,20 @@
 #!/usr/bin/env python3
 """
-Print a preview of each step in a run_claude.py trace JSONL file.
-Usage: python visualize_trace.py <trace.jsonl>
-       python visualize_trace.py traces/test_run_001.jsonl
+Visualize a run_claude.py trace JSONL file as an interactive HTML page.
+Steps (USER, LLM, TOOL) are shown as a flat list sorted by start timestamp.
+Usage: python visualize_trace.py <trace.jsonl> [-o output.html]
 """
 import argparse
+import difflib
 import json
 import sys
-from datetime import datetime
+import html as _html
+from datetime import datetime, timedelta
 from pathlib import Path
 
-# ANSI — disabled automatically when not a TTY
-USE_COLOR = sys.stdout.isatty()
 
-def _c(code):
-    return code if USE_COLOR else ""
-
-RESET   = _c("\033[0m")
-BOLD    = _c("\033[1m")
-DIM     = _c("\033[2m")
-CYAN    = _c("\033[36m")
-GREEN   = _c("\033[32m")
-YELLOW  = _c("\033[33m")
-RED     = _c("\033[31m")
-BLUE    = _c("\033[34m")
-MAGENTA = _c("\033[35m")
-WHITE   = _c("\033[97m")
-
-
-def styled(text, *codes):
-    return "".join(codes) + str(text) + RESET
+def h(s) -> str:
+    return _html.escape(str(s))
 
 
 def time_str(iso: str) -> str:
@@ -39,179 +24,452 @@ def time_str(iso: str) -> str:
         return (iso or "??")[:12]
 
 
-def trunc(s, n=100) -> str:
-    s = str(s).replace("\n", "↵ ").replace("\r", "")
-    return s[:n] + "…" if len(s) > n else s
+def end_time_str(span: dict) -> str:
+    try:
+        start = datetime.fromisoformat(span.get("startTime", ""))
+        return (start + timedelta(milliseconds=span.get("durationMs", 0))).strftime("%H:%M:%S.%f")[:12]
+    except Exception:
+        return "??:??:??.???"
 
 
-def token_summary(span: dict) -> str:
-    parts = []
-    if span.get("input_tokens"):   parts.append(f"in={span['input_tokens']}")
-    if span.get("output_tokens"):  parts.append(f"out={span['output_tokens']}")
-    cr = span.get("cache_read_tokens", 0)
-    cc = span.get("cache_creation_tokens", 0)
-    if cr: parts.append(f"cache_read={cr}")
-    if cc: parts.append(f"cache_new={cc}")
-    if span.get("ttft_ms"):        parts.append(f"ttft={span['ttft_ms']}ms")
-    return "  ".join(parts)
+def format_duration(ms: float) -> str:
+    if ms < 1000:
+        return f"{ms:.0f}ms"
+    elif ms < 60000:
+        return f"{ms / 1000:.1f}s"
+    else:
+        return f"{ms / 60000:.1f}min"
 
 
-def extract_text_from_content(content) -> str:
-    """Pull text out of an API content block (string or list of blocks)."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return " ".join(b.get("text", "") for b in content if b.get("type") == "text")
-    return ""
+def tool_call_to_text(name: str, input_dict: dict) -> str:
+    """Convert a tool call name + input dict to human-readable text (no truncation)."""
+    if name == "Bash":
+        cmd = input_dict.get("command", "")
+        desc = input_dict.get("description", "")
+        out = f"Bash: {cmd}"
+        if desc:
+            out += f"\n  # {desc}"
+        return out
+    if name == "Read":
+        return f"Read: {input_dict.get('file_path', '')}"
+    if name == "Write":
+        path = input_dict.get("file_path", "")
+        content = input_dict.get("content", "")
+        return f"Write: {path}\n{content}"
+    if name == "Edit":
+        path = input_dict.get("file_path", "")
+        old = input_dict.get("old_string", "")
+        new = input_dict.get("new_string", "")
+        return f"Edit: {path}\n--- old\n{old}\n+++ new\n{new}"
+    if name == "Agent":
+        desc = input_dict.get("description", "")
+        prompt = input_dict.get("prompt", "")
+        subagent = input_dict.get("subagent_type", "")
+        header = f"Agent({desc})" + (f" [{subagent}]" if subagent else "")
+        return f"{header}:\n{prompt}"
+    if name == "WebSearch":
+        return f"WebSearch: {input_dict.get('query', '')}"
+    if name == "WebFetch":
+        return f"WebFetch: {input_dict.get('url', '')}"
+    if name == "Grep":
+        pattern = input_dict.get("pattern", "")
+        path = input_dict.get("path", "")
+        return f"Grep: {pattern!r} in {path}"
+    # Generic fallback — show all key=value pairs in full
+    parts = [f"{name}:"]
+    for k, v in input_dict.items():
+        parts.append(f"  {k} = {v}")
+    return "\n".join(parts)
 
 
-def print_span(span: dict, depth: int = 0, response_bodies: dict = None, request_bodies: dict = None):
-    pad   = "    " * depth
-    t     = time_str(span.get("startTime", ""))
-    dur   = f"{span.get('durationMs', 0):.0f}ms"
-    name  = span.get("name", "")
-
-    if name == "claude_code.interaction":
-        seq    = span.get("interaction.sequence", "")
-        prompt = span.get("user_prompt", "<REDACTED>")
-        print()
-        print(styled(f"{t}  INTERACTION #{seq}", BOLD, CYAN) +
-              styled(f"  {dur}", DIM))
-        if prompt and prompt != "<REDACTED>":
-            print(f"         {styled(chr(34) + trunc(prompt, 140) + chr(34), YELLOW)}")
-        elif prompt == "<REDACTED>":
-            print(f"         {styled('(prompt redacted — set OTEL_LOG_USER_PROMPTS=1)', DIM)}")
-
-    elif name == "claude_code.llm_request":
-        model   = span.get("model", "?")
-        stop    = span.get("stop_reason", "")
-        context = span.get("llm_request.context", "")
-        tokens  = token_summary(span)
-        print(f"{styled(t, DIM)}  {pad}{styled('LLM', BOLD, BLUE)}  "
-              f"{styled(model, WHITE)}  {styled(dur, DIM)}"
-              f"  stop={stop}  ctx={context}")
-        if tokens:
-            print(f"             {pad}  {styled(tokens, DIM)}")
-
-        # Show last user message from request body
-        req_id = span.get("request_id")
-        if request_bodies and req_id and req_id in request_bodies:
-            try:
-                body = json.loads(request_bodies[req_id].get("body", "{}"))
-                messages = body.get("messages", [])
-                last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
-                if last_user:
-                    text = extract_text_from_content(last_user.get("content", ""))
-                    if text.strip():
-                        print(f"             {pad}  {styled('user: ' + trunc(text, 120), DIM)}")
-            except Exception:
-                pass
-
-        # Show assistant response text
-        if response_bodies and req_id and req_id in response_bodies:
-            try:
-                body = json.loads(response_bodies[req_id].get("body", "{}"))
-                text = extract_text_from_content(body.get("content", []))
-                if text.strip():
-                    print(f"             {pad}  {styled('asst: ' + trunc(text, 120), WHITE)}")
-            except Exception:
-                pass
-
-    elif name == "claude_code.tool":
-        tool = span.get("tool_name", "?")
-        cmd  = (span.get("full_command") or span.get("file_path") or
-                span.get("skill_name") or span.get("subagent_type") or "")
-        print(f"{styled(t, DIM)}  {pad}{styled('TOOL', BOLD, MAGENTA)}  "
-              f"{styled(tool, WHITE)}  {styled(dur, DIM)}")
-        if cmd:
-            print(f"             {pad}  {styled('$ ' + trunc(cmd, 120), DIM)}")
-        for event in span.get("events", []):
-            if event.get("name") == "tool.output":
-                inp = event.get("tool_input", "")
-                out = event.get("tool_output", "")
-                if inp:
-                    print(f"             {pad}  {styled('input:  ' + trunc(inp, 100), DIM)}")
-                if out:
-                    print(f"             {pad}  {styled('output: ' + trunc(out, 100), DIM)}")
-
-    elif name == "claude_code.tool.blocked_on_user":
-        decision = span.get("decision", "?")
-        source   = span.get("source", "?")
-        color    = GREEN if decision == "accept" else RED
-        print(f"{styled(t, DIM)}  {pad}{styled('PERM', BOLD)}  "
-              f"{styled(decision, color)}  ({source})  wait={dur}")
-
-    elif name == "claude_code.tool.execution":
-        success = span.get("success", False)
-        icon    = styled("✓", GREEN) if success else styled("✗", RED)
-        err     = f"  {styled(span['error'], RED)}" if not success and span.get("error") else ""
-        print(f"{styled(t, DIM)}  {pad}{icon}  exec {styled(dur, DIM)}{err}")
-
-    elif name == "claude_code.llm_request" or name.startswith("claude_code."):
-        # Catch-all for any other span types
-        print(f"{styled(t, DIM)}  {pad}{styled(name, DIM)}  {styled(dur, DIM)}")
-
-
-def print_log(log: dict):
-    event = log.get("event.name", log.get("body", ""))
-    t = time_str(log.get("time", ""))
-
-    if event == "api_request_body":
-        body_str = log.get("body", "")
-        try:
-            body = json.loads(body_str) if isinstance(body_str, str) else body_str
-            messages = body.get("messages", [])
-            last_user = next(
-                (m for m in reversed(messages) if m.get("role") == "user"), None
-            )
-            content_preview = ""
-            if last_user:
-                content = last_user.get("content", "")
-                if isinstance(content, list):
-                    text_parts = [b.get("text", "") for b in content if b.get("type") == "text"]
-                    content_preview = " ".join(text_parts)
-                else:
-                    content_preview = str(content)
-            print(f"{styled(t, DIM)}  {styled('API REQUEST', DIM)}  "
-                  f"{len(messages)} messages  "
-                  f"last_user: {styled(trunc(content_preview, 80), DIM)}")
-        except Exception:
-            print(f"{styled(t, DIM)}  {styled('API REQUEST', DIM)}  (parse error)")
-
-    elif event == "api_response_body":
-        body_str = log.get("body", "")
-        try:
-            body = json.loads(body_str) if isinstance(body_str, str) else body_str
-            content = body.get("content", [])
-            text_parts = [b.get("text", "") for b in content if b.get("type") == "text"]
-            stop = body.get("stop_reason", "")
-            print(f"{styled(t, DIM)}  {styled('API RESPONSE', DIM)}  "
-                  f"stop={stop}  "
-                  f"{styled(trunc(' '.join(text_parts), 100), DIM)}")
-        except Exception:
-            print(f"{styled(t, DIM)}  {styled('API RESPONSE', DIM)}  (parse error)")
-
-
-def print_tree(span_id: str, spans: dict, depth: int = 0,
-               response_bodies: dict = None, request_bodies: dict = None):
-    span = spans.get(span_id)
-    if not span:
-        return
-    print_span(span, depth, response_bodies=response_bodies, request_bodies=request_bodies)
-    children = sorted(
-        [s for s in spans.values() if s.get("parentSpanId") == span_id],
-        key=lambda s: s.get("startTime", "")
+def detail_section(label: str, content: str) -> str:
+    return (
+        f'<div class="ds">'
+        f'<div class="dl">{h(label)}</div>'
+        f'<pre class="dc">{h(content)}</pre>'
+        f'</div>'
     )
-    for child in children:
-        print_tree(child["spanId"], spans, depth + 1,
-                   response_bodies=response_bodies, request_bodies=request_bodies)
+
+
+def detail_section_raw(label: str, inner_html: str) -> str:
+    return (
+        f'<div class="ds">'
+        f'<div class="dl">{h(label)}</div>'
+        f'<div class="dc">{inner_html}</div>'
+        f'</div>'
+    )
+
+
+def _diff_line_html(line: str) -> str:
+    if line.startswith("+"):
+        return f'<div class="dl-add">{h(line)}</div>'
+    if line.startswith("-"):
+        return f'<div class="dl-del">{h(line)}</div>'
+    if line.startswith("@@"):
+        return f'<div class="dl-hdr">{h(line)}</div>'
+    return f'<div class="dl-ctx">{h(line)}</div>'
+
+
+def render_diff_from_hunks(diff_json: str) -> str:
+    """Render Edit tool's diff JSON (array of unified-diff hunks) as colored HTML."""
+    try:
+        hunks = json.loads(diff_json)
+    except Exception:
+        return f'<pre style="margin:0">{h(diff_json)}</pre>'
+    parts = ['<div class="diff-block">']
+    for hunk in hunks:
+        os_, oc = hunk.get("oldStart", 0), hunk.get("oldLines", 0)
+        ns_, nc = hunk.get("newStart", 0), hunk.get("newLines", 0)
+        parts.append(f'<div class="dl-hdr">@@ -{os_},{oc} +{ns_},{nc} @@</div>')
+        for line in hunk.get("lines", []):
+            parts.append(_diff_line_html(line))
+    parts.append("</div>")
+    return "\n".join(parts)
+
+
+def render_edit_input_html(path: str, old: str, new: str) -> str:
+    """Render Edit old→new strings as a colored unified diff using difflib."""
+    old_lines = old.splitlines(keepends=True)
+    new_lines = new.splitlines(keepends=True)
+    diff = list(difflib.unified_diff(old_lines, new_lines, lineterm=""))
+    parts = [f'<div class="diff-path">{h(path)}</div>', '<div class="diff-block">']
+    for line in diff[2:]:          # skip the --- +++ file header
+        parts.append(_diff_line_html(line))
+    parts.append("</div>")
+    return "\n".join(parts)
+
+
+def _try_pretty_json(text: str) -> str:
+    """Return pretty-printed JSON if text is valid JSON, else return text unchanged."""
+    stripped = text.strip()
+    if stripped and stripped[0] in ("{", "["):
+        try:
+            return json.dumps(json.loads(stripped), indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+    return text
+
+
+def render_user_step(span: dict) -> tuple[str, str]:
+    """Return (preview, details_html)."""
+    prompt = span.get("user_prompt", "")
+    if prompt == "<REDACTED>":
+        return "(redacted — set OTEL_LOG_USER_PROMPTS=1)", detail_section("User Message", "(redacted)")
+    if prompt:
+        return prompt.replace("\n", " ")[:120], detail_section("User Message", prompt)
+    return "(empty)", ""
+
+
+def render_llm_step(span: dict, response_bodies: dict) -> tuple[str, str, str]:
+    """Return (preview, tok_str, details_html)."""
+    req_id = span.get("request_id")
+    assistant_text = ""
+    tc_names: list[str] = []
+    tc_html_items: list[str] = []   # one HTML snippet per tool call
+
+    if response_bodies and req_id and req_id in response_bodies:
+        try:
+            body = json.loads(response_bodies[req_id].get("body", "{}"))
+            text_parts = []
+            for blk in body.get("content", []):
+                if blk.get("type") == "text":
+                    text_parts.append(blk.get("text", ""))
+                elif blk.get("type") == "tool_use":
+                    name = blk.get("name", "?")
+                    inp  = blk.get("input", {})
+                    tc_names.append(name)
+                    if name == "Edit":
+                        tc_html_items.append(render_edit_input_html(
+                            inp.get("file_path", ""), inp.get("old_string", ""), inp.get("new_string", "")
+                        ))
+                    else:
+                        tc_html_items.append(f'<pre class="tc-pre">{h(tool_call_to_text(name, inp))}</pre>')
+            assistant_text = "\n".join(text_parts)
+        except Exception:
+            pass
+
+    if assistant_text:
+        preview = assistant_text.replace("\n", " ")[:120]
+    elif tc_names:
+        preview = f"[{len(tc_names)} tool call(s): {', '.join(tc_names)}]"
+    else:
+        stop = span.get("stop_reason", "")
+        preview = f"stop={stop}" if stop else "(no content)"
+
+    details_parts = []
+    if assistant_text:
+        details_parts.append(detail_section("Assistant Message", assistant_text))
+    if tc_html_items:
+        combined = "\n".join(
+            f'<div class="tc-item"><div class="tc-name">{h(n)}</div>{body}</div>'
+            for n, body in zip(tc_names, tc_html_items)
+        )
+        details_parts.append(detail_section_raw(f"Tool Calls ({len(tc_names)})", combined))
+
+    tok = []
+    if span.get("input_tokens"):             tok.append(f"in={span['input_tokens']}")
+    if span.get("output_tokens"):            tok.append(f"out={span['output_tokens']}")
+    if span.get("cache_read_tokens", 0):     tok.append(f"cache_read={span['cache_read_tokens']}")
+    if span.get("cache_creation_tokens", 0): tok.append(f"cache_new={span['cache_creation_tokens']}")
+
+    return preview, "  ".join(tok), "\n".join(details_parts)
+
+
+_SKIP_SPAN_KEYS = frozenset({
+    "recordType", "name", "traceId", "spanId", "parentSpanId",
+    "startTime", "endTime", "durationMs", "user.id", "span.type",
+    "duration_ms", "events", "tool_name",
+})
+
+
+def render_tool_step(span: dict) -> tuple[str, str]:
+    """Return (preview, details_html).
+
+    Tool command comes from span-level fields; tool output comes from the
+    tool.output event whose result field varies by tool type:
+      Bash  → event["output"]
+      Read  → event["content"]
+      Write → event["content"]  (content written; shown as part of command)
+      Edit  → event["diff"]
+      other → first non-empty of output/content/diff/result
+    """
+    tool = span.get("tool_name", "?")
+    event = next((e for e in span.get("events", []) if e.get("name") == "tool.output"), {})
+
+    # ── Tool Command (what was requested) ───────────────────────────────────
+    if tool == "Bash":
+        cmd = span.get("full_command", "")
+        desc = ""  # description not stored at span level
+        tool_cmd = f"Bash: {cmd}" + (f"\n  # {desc}" if desc else "")
+    elif tool == "Read":
+        tool_cmd = f"Read: {span.get('file_path', '')}"
+    elif tool == "Write":
+        fp = span.get("file_path", "")
+        content = event.get("content", "")
+        tool_cmd = f"Write: {fp}\n{content}"
+    elif tool == "Edit":
+        tool_cmd = f"Edit: {span.get('file_path', '')}"
+    else:
+        extras = {k: v for k, v in span.items() if k not in _SKIP_SPAN_KEYS}
+        if extras:
+            parts = [f"{tool}:"]
+            parts += [f"  {k} = {v}" for k, v in extras.items()]
+            tool_cmd = "\n".join(parts)
+        else:
+            tool_cmd = tool
+
+    # ── Tool Output (execution result) ──────────────────────────────────────
+    preview = tool_cmd.replace("\n", " ")[:120]
+    details_parts = []
+
+    if tool_cmd:
+        details_parts.append(detail_section("Tool Command", tool_cmd))
+
+    if tool == "Edit":
+        diff_raw = event.get("diff", "")
+        if diff_raw:
+            details_parts.append(detail_section_raw("Edit Diff", render_diff_from_hunks(diff_raw)))
+    elif tool == "Write":
+        pass  # content already shown in Tool Command
+    else:
+        raw = ""
+        if tool == "Bash":
+            raw = event.get("output", "")
+        elif tool == "Read":
+            raw = event.get("content", "")
+        else:
+            raw = next((str(event[f]) for f in ("output", "content", "result") if event.get(f)), "")
+        if raw:
+            details_parts.append(detail_section("Tool Output", _try_pretty_json(raw)))
+
+    return preview, "\n".join(details_parts)
+
+
+_STEP_NAMES = {
+    "claude_code.interaction": "USER",
+    "claude_code.llm_request": "LLM",
+    "claude_code.tool":        "TOOL",
+}
+_BADGE_CLASS = {"USER": "bu", "LLM": "bl", "TOOL": "bt"}
+
+
+_CARD_CLASS = {"USER": "c-user", "LLM": "c-llm", "TOOL": "c-tool"}
+
+
+def render_step(span: dict, step_type: str, response_bodies: dict) -> str:
+    start = time_str(span.get("startTime", ""))
+    end   = end_time_str(span)
+    dur   = format_duration(span.get("durationMs", 0))
+    bc    = _BADGE_CLASS.get(step_type, "bo")
+    cc    = _CARD_CLASS.get(step_type, "")
+
+    tok_span = ""
+    if step_type == "USER":
+        preview, details_html = render_user_step(span)
+    elif step_type == "LLM":
+        preview, tok_str, details_html = render_llm_step(span, response_bodies)
+        if tok_str:
+            tok_span = f'<span class="tok">{h(tok_str)}</span>'
+    elif step_type == "TOOL":
+        preview, details_html = render_tool_step(span)
+    else:
+        return ""
+
+    hdr_content = (
+        f'<span class="badge {bc}">{h(step_type)}</span>'
+        f'<span class="ts">{h(start)} → {h(end)}</span>'
+        f'<span class="dur">{h(dur)}</span>'
+        f'<span class="sm">{h(preview)}</span>'
+        f'{tok_span}'
+    )
+
+    if details_html.strip():
+        return (
+            f'<div class="card {cc}">'
+            f'<details>'
+            f'<summary class="card-hdr"><span class="ti">▶</span>{hdr_content}</summary>'
+            f'<div class="card-body">{details_html}</div>'
+            f'</details>'
+            f'</div>'
+        )
+    else:
+        return (
+            f'<div class="card {cc}">'
+            f'<div class="card-hdr card-flat"><span class="ti"></span>{hdr_content}</div>'
+            f'</div>'
+        )
+
+
+def render_steps(spans: dict, response_bodies: dict) -> str:
+    steps = [
+        (span, _STEP_NAMES[span["name"]])
+        for span in spans.values()
+        if span.get("name") in _STEP_NAMES
+    ]
+    steps.sort(key=lambda x: x[0].get("startTime", ""))
+    return "\n".join(render_step(span, stype, response_bodies) for span, stype in steps)
+
+
+CSS = """
+* { box-sizing: border-box; }
+body { font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
+       background: #141414; color: #d4d4d4; margin: 0; padding: 16px; font-size: 13px; }
+
+/* page header */
+.hdr { background: #1e1e1e; border: 1px solid #2d2d2d; border-radius: 6px;
+        padding: 12px 16px; margin-bottom: 12px; }
+.hdr h1 { margin: 0 0 8px; color: #4fc3f7; font-size: 15px; }
+.hdr-meta { display: flex; gap: 20px; flex-wrap: wrap; color: #666; font-size: 12px; }
+.hdr-meta .v { color: #bbb; }
+.hdr-prompt { margin-top: 6px; color: #888; font-size: 12px; }
+
+.ctrl { margin-bottom: 10px; display: flex; gap: 6px; }
+.btn { background: #252525; border: 1px solid #383838; color: #aaa; padding: 3px 10px;
+       border-radius: 4px; cursor: pointer; font-size: 11px; font-family: inherit; }
+.btn:hover { background: #2d2d2d; }
+
+/* cards */
+.card { background: #1c1c1c; border: 1px solid #2d2d2d; border-radius: 6px;
+         margin: 5px 0; overflow: hidden; }
+.c-user { border-left: 3px solid #80cfa0; }
+.c-llm  { border-left: 3px solid #7986cb; }
+.c-tool { border-left: 3px solid #ce93d8; }
+
+.card-hdr { display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+             list-style: none; user-select: none; }
+.card-hdr::-webkit-details-marker, .card-hdr::marker { display: none; }
+details > .card-hdr { cursor: pointer; }
+details > .card-hdr:hover { background: #222; }
+
+.ti { color: #444; font-size: 9px; width: 10px; flex-shrink: 0;
+       transition: transform 0.12s; display: inline-block; }
+details[open] > .card-hdr > .ti { transform: rotate(90deg); }
+
+.card-body { padding: 8px 14px 12px 34px; border-top: 1px solid #252525; }
+
+/* header fields */
+.badge { font-size: 10px; font-weight: bold; padding: 2px 7px; border-radius: 3px;
+          min-width: 52px; text-align: center; flex-shrink: 0; }
+.bu { background: #0d2010; color: #80cfa0; }
+.bl { background: #141830; color: #7986cb; }
+.bt { background: #1e1028; color: #ce93d8; }
+.bo { background: #1e1e1e; color: #666; }
+
+.ts  { color: #555; font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+.dur { color: #484848; font-size: 11px; white-space: nowrap; min-width: 52px; flex-shrink: 0; }
+.sm  { color: #999; font-size: 12px; white-space: nowrap; overflow: hidden;
+        text-overflow: ellipsis; min-width: 0; flex: 1; }
+.tok { color: #4a5a4a; font-size: 11px; margin-left: auto; white-space: nowrap; flex-shrink: 0; }
+
+/* detail sections inside card body */
+.ds { margin: 6px 0; }
+.dl { font-size: 10px; color: #555; text-transform: uppercase; letter-spacing: .05em;
+       margin-bottom: 3px; }
+.dc { background: #161616; border: 1px solid #252525; border-radius: 4px; padding: 7px 10px;
+       margin: 0; white-space: pre-wrap; word-break: break-all; color: #aaa; font-size: 11px;
+       max-height: 400px; overflow-y: auto; }
+
+/* diff rendering */
+.diff-path { color: #888; font-size: 11px; margin-bottom: 4px; }
+.diff-block { font-size: 11px; font-family: inherit; }
+.dl-hdr { color: #5c7a9e; padding: 2px 0; white-space: pre-wrap; }
+.dl-add { background: rgba(50,130,50,.22); color: #81c784; padding: 0 2px;
+           white-space: pre-wrap; word-break: break-all; }
+.dl-del { background: rgba(130,50,50,.22); color: #e57373; padding: 0 2px;
+           white-space: pre-wrap; word-break: break-all; }
+.dl-ctx { color: #666; padding: 0 2px; white-space: pre-wrap; word-break: break-all; }
+
+/* tool calls inside LLM step */
+.tc-item { margin: 6px 0 10px; }
+.tc-name { font-size: 10px; color: #7986cb; margin-bottom: 4px; }
+.tc-pre  { margin: 0; white-space: pre-wrap; word-break: break-all;
+            color: #aaa; font-size: 11px; font-family: inherit; }
+
+.sumbar { background: #181e18; border: 1px solid #222d22; border-radius: 4px;
+           padding: 7px 14px; margin-top: 14px; color: #666; font-size: 12px; }
+"""
+
+HTML_TMPL = """\
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Trace: {run_name}</title>
+<style>{css}</style>
+</head>
+<body>
+
+<div class="hdr">
+  <h1>Trace: {run_name}</h1>
+  <div class="hdr-meta">
+    <span>Model: <span class="v">{model}</span></span>
+    <span>Duration: <span class="v">{duration_s}s</span></span>
+    <span>Exit: <span class="v">{exit_code}</span></span>
+    <span>Started: <span class="v">{start_time}</span></span>
+    <span>Session: <span class="v">{session_id}</span></span>
+    <span>Folder: <span class="v">{folder}</span></span>
+  </div>
+  <div class="hdr-prompt">Prompt: {prompt_preview}</div>
+</div>
+
+<div class="ctrl">
+  <button class="btn" onclick="document.querySelectorAll('details').forEach(d=>d.open=true)">Expand all</button>
+  <button class="btn" onclick="document.querySelectorAll('details').forEach(d=>d.open=false)">Collapse all</button>
+</div>
+
+{body}
+
+<div class="sumbar">{summary}</div>
+</body>
+</html>
+"""
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Visualize a run_claude trace JSONL file.")
+    parser = argparse.ArgumentParser(description="Visualize a run_claude trace as HTML.")
     parser.add_argument("trace_file", type=Path, help="Path to trace JSONL file")
-    parser.add_argument("--with-api-bodies", action="store_true",
-                        help="Also show api_request_body / api_response_body log events")
+    parser.add_argument("-o", "--output", type=Path, default=None,
+                        help="Output HTML file (default: traces/<name>.html)")
     args = parser.parse_args()
 
     if not args.trace_file.is_file():
@@ -220,64 +478,48 @@ def main():
 
     lines = [json.loads(l) for l in args.trace_file.read_text().splitlines() if l.strip()]
     if not lines:
-        print("Empty trace file.")
+        print("Empty trace file.", file=sys.stderr)
         sys.exit(0)
 
-    meta   = lines[0] if lines[0].get("recordType") == "metadata" else {}
-    spans  = {r["spanId"]: r for r in lines if r.get("recordType") == "span" and "spanId" in r}
-    logs   = [r for r in lines if r.get("recordType") == "log"]
+    meta  = lines[0] if lines[0].get("recordType") == "metadata" else {}
+    spans = {r["spanId"]: r for r in lines if r.get("recordType") == "span" and "spanId" in r}
+    logs  = [r for r in lines if r.get("recordType") == "log"]
 
-    # Index log events by request_id for fast lookup when printing LLM spans
     response_bodies = {
         r["request_id"]: r for r in logs
         if r.get("event.name") == "api_response_body" and r.get("request_id")
     }
-    request_bodies = {
-        r["request_id"]: r for r in logs
-        if r.get("event.name") == "api_request_body" and r.get("request_id")
-    }
 
-    # ── Header ──────────────────────────────────────────────────────────────
-    W = 64
-    print(styled("━" * W, CYAN))
-    print(f"  {styled('RUN', BOLD)}  {styled(meta.get('run_name', '?'), BOLD, WHITE)}"
-          f"  │  model={meta.get('model', '?')}"
-          f"  │  {meta.get('duration_s', '?')}s"
-          f"  │  exit={meta.get('exit_code', '?')}")
-    print(f"  {styled('Session', DIM)}  {meta.get('session_id', '?')}")
-    print(f"  {styled('Started', DIM)}  {meta.get('start_time', '?')}")
-    print(f"  {styled('Folder', DIM)}   {meta.get('folder', '?')}")
-    print(f"  {styled('Prompt', DIM)}   {trunc(meta.get('prompt', '?'), 100)}")
-    print(styled("━" * W, CYAN))
+    body_html = render_steps(spans, response_bodies)
 
-    # ── Span tree ───────────────────────────────────────────────────────────
-    roots = sorted(
-        [s for s in spans.values()
-         if not s.get("parentSpanId") or s["parentSpanId"] not in spans],
-        key=lambda s: s.get("startTime", "")
+    llm_spans  = [s for s in spans.values() if s.get("name") == "claude_code.llm_request"]
+    tool_spans = [s for s in spans.values() if s.get("name") == "claude_code.tool"]
+    total_in   = sum(s.get("input_tokens", 0)      for s in llm_spans)
+    total_out  = sum(s.get("output_tokens", 0)     for s in llm_spans)
+    total_cache= sum(s.get("cache_read_tokens", 0) for s in llm_spans)
+    summary = (f"{len(llm_spans)} LLM steps  {len(tool_spans)} tool steps  │  "
+               f"tokens in={total_in} out={total_out} cache_read={total_cache}")
+
+    run_name = meta.get("run_name", args.trace_file.stem)
+    page = HTML_TMPL.format(
+        css=CSS,
+        run_name=h(run_name),
+        model=h(meta.get("model", "?")),
+        duration_s=h(meta.get("duration_s", "?")),
+        exit_code=h(meta.get("exit_code", "?")),
+        start_time=h(meta.get("start_time", "?")),
+        session_id=h(meta.get("session_id", "?")),
+        folder=h(meta.get("folder", "?")),
+        prompt_preview=h(str(meta.get("prompt", ""))[:200]),
+        body=body_html,
+        summary=h(summary),
     )
-    for root in roots:
-        print_tree(root["spanId"], spans,
-                   response_bodies=response_bodies, request_bodies=request_bodies)
 
-    # ── API bodies (optional) ────────────────────────────────────────────────
-    if args.with_api_bodies:
-        api_logs = [l for l in logs if l.get("event.name") in ("api_request_body", "api_response_body")]
-        if api_logs:
-            print(f"\n{styled('── API bodies ' + '─' * (W - 14), DIM)}")
-            for log in sorted(api_logs, key=lambda l: l.get("time", "")):
-                print_log(log)
-
-    # ── Summary ──────────────────────────────────────────────────────────────
-    llm_spans   = [s for s in spans.values() if s.get("name") == "claude_code.llm_request"]
-    tool_spans  = [s for s in spans.values() if s.get("name") == "claude_code.tool"]
-    total_in    = sum(s.get("input_tokens", 0) for s in llm_spans)
-    total_out   = sum(s.get("output_tokens", 0) for s in llm_spans)
-    total_cache = sum(s.get("cache_read_tokens", 0) for s in llm_spans)
-    print(f"\n{styled('━' * W, DIM)}")
-    print(f"  {len(spans)} spans  {len(logs)} log events"
-          f"  │  {len(llm_spans)} LLM calls  {len(tool_spans)} tool calls"
-          f"  │  tokens in={total_in} out={total_out} cache={total_cache}")
+    VIS_DIR = Path("/home/ruiying/ParallelAgents/traces")
+    VIS_DIR.mkdir(exist_ok=True)
+    out_path = args.output or (VIS_DIR / args.trace_file.with_suffix(".html").name)
+    out_path.write_text(page)
+    print(f"Written → {out_path}")
 
 
 if __name__ == "__main__":
