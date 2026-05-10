@@ -20,9 +20,10 @@ from typing import Any, Callable, Iterable
 import duckdb as _duckdb
 from duckdb import *  # noqa: F401,F403  re-export the entire duckdb API
 import pandas as _pd
+import logging
 
 _MAX_MEMORY_LIMIT = "8GB"
-_MAX_THREADS = 12
+_MAX_THREADS = 8
 
 _MEM_UNITS: dict[str, int] = {
     "tb": 1024**4,
@@ -479,7 +480,7 @@ class LoopConnection:
           - The pass-1 result set (already filtered and sorted by the suffix)
             is used to determine which candidates proceed to pass-2.
           - If ``ORDER BY`` + ``LIMIT k [OFFSET o]`` are present, only
-            candidates in the window [max(0,(3o−k)//2), min(N, ⌈(3k−o)/2⌉))
+            candidates in the window [max(0, 4o−3k), min(N, 4k−3o))
             of the pass-1 ranking proceed to pass-2.
 
         Pass-2 runs on the full / user-sampled source with the complete suffix.
@@ -519,6 +520,8 @@ class LoopConnection:
         has_vfd      = _detect_vfd_false(suffix)
         order_limit  = _parse_order_limit(suffix)
 
+        logging.info(f"use_two_pass={use_two_pass}, has_vfd={has_vfd}, order_limit={order_limit}")
+
         if use_two_pass and (has_vfd or order_limit is not None):
             # Pass 1: 10 % sample, full suffix minus the LIMIT clause.
             # Keeping WHERE / ORDER BY / HAVING intact ensures the pass-1
@@ -526,10 +529,12 @@ class LoopConnection:
             # so the Case-2 window can be read directly from the row order.
             suffix_no_limit = _LIMIT_STRIP_RE.sub("", suffix).strip()
             p1_prefix, p1_src = _make_src_cte(s, 0.1)
+            logging.info(f"Pass1...")
             pass1 = self._run_fd_sweep(
                 col_sets, target, p1_src, p1_prefix,
                 bin_cols, inner_metrics, extra_metrics, suffix_no_limit,
             )
+            logging.info("Done.")
 
             # pass1 already reflects all WHERE / ORDER BY from suffix_no_limit.
             # Use its result set directly — no need to re-check violates_fd.
@@ -540,17 +545,19 @@ class LoopConnection:
             if order_limit is not None:
                 lim_k, off_o = order_limit
                 n = len(pass1)
-                lower = max(0, (3 * off_o - lim_k) // 2)
-                upper = min(n, math.ceil((3 * lim_k - off_o) / 2))
+                lower = max(0, 4 * off_o - 3 * lim_k)
+                upper = min(n, 4 * lim_k - 3 * off_o)
                 if lower < upper:
                     p1_labels = set(pass1.iloc[lower:upper]["determinant_cols"])
 
             remaining = [cs for cs in col_sets if ", ".join(cs) in p1_labels]
+            logging.info(f"Selectivity: {len(remaining)}/{len(col_sets)} candidates proceed to pass 2.")
             if not remaining:
                 return pass1.iloc[0:0].copy()
 
             # Pass 2: full / user-sampled source, full suffix, pruned candidates
             p2_prefix, p2_src = _make_src_cte(s, sample)
+            logging.info("Pass2...")
             return self._run_fd_sweep(
                 remaining, target, p2_src, p2_prefix,
                 bin_cols, inner_metrics, extra_metrics, suffix,
