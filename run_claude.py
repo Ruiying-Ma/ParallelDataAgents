@@ -36,24 +36,6 @@ UNSAFE_FIELDS = frozenset({
 })
 
 
-def project_memory_dir(folder: Path) -> Path:
-    """Compute ~/.claude/projects/<id>/memory/ for a given working directory."""
-    abs_path = str(folder.resolve())
-    project_id = abs_path.replace("/", "-").replace("_", "-")
-    return Path.home() / ".claude" / "projects" / project_id / "memory"
-
-
-def clear_memory(folder: Path):
-    memory_dir = project_memory_dir(folder)
-    if memory_dir.exists():
-        files = list(memory_dir.iterdir())
-        for f in files:
-            f.unlink()
-        print(f"[memory] cleared {len(files)} file(s) from {memory_dir}")
-    else:
-        print(f"[memory] no memory found at {memory_dir}")
-
-
 def find_free_port() -> int:
     with socket.socket() as s:
         s.bind(("localhost", 0))
@@ -195,8 +177,7 @@ def make_handler(records: list, resource_info: dict):
 
 def main():
     parser = argparse.ArgumentParser(description="Run Claude Code and capture full trace.")
-    parser.add_argument("folder", type=Path, help="Project directory to run Claude Code in")
-    parser.add_argument("prompt_file", type=Path, help="Path to file containing the prompt")
+    parser.add_argument("folder", type=Path, help="Project directory to run Claude Code in (must contain task.md)")
     parser.add_argument("--name", required=True, help="Run name (used as trace filename)")
     parser.add_argument("--model", default="sonnet", help="Model to use (e.g. sonnet, opus, haiku, claude-sonnet-4-6)")
     parser.add_argument("--python-only", action="store_true", help="Restrict Claude to only write and execute Python code")
@@ -205,15 +186,12 @@ def main():
     if not args.folder.is_dir():
         print(f"Error: '{args.folder}' is not a directory", file=sys.stderr)
         sys.exit(1)
-    if not args.prompt_file.is_file():
-        print(f"Error: '{args.prompt_file}' is not a file", file=sys.stderr)
+    task_file = args.folder / "task.md"
+    if not task_file.is_file():
+        print(f"Error: '{task_file}' not found", file=sys.stderr)
         sys.exit(1)
 
-    prompt = args.prompt_file.read_text().strip()
-    if not prompt:
-        print(f"Error: prompt file '{args.prompt_file}' is empty", file=sys.stderr)
-        sys.exit(1)
-
+    prompt = "Read task.md and complete the task described in it."
     if args.python_only:
         prompt = (
             "CONSTRAINT: Every single tool call (i.e., every step you take) must invoke Python — "
@@ -275,19 +253,43 @@ def main():
         "OTEL_LOG_TOOL_CONTENT": "1",
         "OTEL_LOG_RAW_API_BODIES": "1",
     }}
-    if args.python_only:
-        # Hard enforcement: only allow Bash invocations that start with "python"
-        settings_dict["permissions"] = {
-            "allow": ["Bash(python*)"],
-            "deny": ["Bash(*)"],
-        }
+    # Absolute-path glob for the project folder.
+    # Docs: single '/' = project-relative, '//' = absolute filesystem root.
+    # folder_abs already starts with '/', so prepending '/' gives the required '//' prefix.
+    abs_glob = f"/{args.folder.resolve()}/**"
+
+    # Permission-gated tools that need explicit allow entries in default mode.
+    # Read/Glob/Grep/TodoWrite/Task tools are always available and need no allow entry.
+    # WebFetch/WebSearch are intentionally omitted — they stay blocked.
+    bash_pattern = "Bash(python*)" if args.python_only else "Bash(*)"
+    monitor_pattern = "Monitor(python*)" if args.python_only else "Monitor(*)"
+    allow_rules = [
+        f"Write({abs_glob})",
+        f"Edit({abs_glob})",
+        f"NotebookEdit({abs_glob})",
+        bash_pattern,
+        monitor_pattern,
+        "Skill(*)",
+        "ExitPlanMode",
+    ]
+    # Deny reads of sensitive paths (deny overrides the always-available Read tool).
+    # dontAsk mode auto-denies permission-gated tools not in allow — no explicit deny needed
+    # for those. Deny rules are only needed for always-available tools that bypass the whitelist.
+    deny_rules = [
+        "Read(~/.claude/projects/**)",
+        "Read(~/ParallelAgents/**)",
+        "Glob(~/.claude/projects/**)",
+        "Glob(~/ParallelAgents/**)",
+        "Grep(~/.claude/projects/**)",
+        "Grep(~/ParallelAgents/**)",
+        "AskUserQuestion",
+    ]
+    settings_dict["permissions"] = {"allow": allow_rules, "deny": deny_rules}
     settings_override = json.dumps(settings_dict)
 
-    clear_memory(args.folder)
-    clear_memory(Path.home() / "ParallelAgents")
     print(f"[{args.name}] starting model={args.model} (trace -> {out_file})")
     result = subprocess.run(
-        ["claude", "-p", prompt, "--permission-mode", "auto", "--model", args.model,
+        ["claude", "-p", prompt, "--permission-mode", "dontAsk", "--model", args.model,
          "--no-session-persistence", "--session-id", session_id, "--settings", settings_override,
          "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config"],
         cwd=args.folder,
@@ -306,14 +308,12 @@ def main():
         "session_id": session_id,
         "model": args.model,
         "folder": str(args.folder.resolve()),
-        "prompt_file": str(args.prompt_file.resolve()),
         "prompt": prompt,
         "start_time": start_time.isoformat(),
         "end_time": end_time.isoformat(),
         "duration_s": round((end_time - start_time).total_seconds(), 2),
         "exit_code": result.returncode,
         "python_only": args.python_only,
-        "memory_dir": str(project_memory_dir(args.folder)),
         **resource_info,
     }
 
