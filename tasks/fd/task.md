@@ -13,7 +13,7 @@ Find the **smallest** attribute set C such that C → target holds exactly over 
 - The determinant attributes **may span multiple tables**.
 - **Do not include primary keys or foreign keys** in the determinant set — such trivially unique identifiers make the determination trivial and are not a valid answer.
 - **Do not include attributes that lack interpretable real-world meaning** in the determinant set — only semantically meaningful attributes are valid.
-- Additionally, **infer and describe the mapping function**: explain *how* the determinant attributes map to the target values using a SQL query Q: Q(C) = t.
+- Additionally, **infer and describe the mapping function**: explain *how* the smallest determinant attributes map to the target values using a SQL query Q: Q(C) = t.
 - All conclusions must be derived solely from the dataset. Do not rely on any external sources.
 
 ---
@@ -50,13 +50,14 @@ DO NOT WRITE PYTHON LOOPS TO SWEEP CANDIDATE ATTRIBUTE SETS. USE duckloop.
 
 Suggested workflow:
 1. Set up the db connection (use duckloop).
-2. Repeat until a valid determinant set is found:
+2. Repeat until the globally smallest determinant set is confirmed:
     1. Formulate hypotheses for candidate determinant attributes.
     2. Sweep candidates using duckloop.
     3. Reevaluate the candidate set:
         - If no exact FD is found (violations > 0 for all candidates), you may not have joined enough tables or considered all semantically meaningful columns — expand the join and retry.
-3. Derive the SQL mapping: once a valid C is found (zero violations), write a SQL expression Q(C) = t that computes t from C. This becomes `fd_determinant.sql`.
-4. Validate your answer: confirm that t' equals t for every row, and that no proper subset of C achieves zero violations.
+        - If a valid C is found (zero violations), verify that no set with fewer attributes also achieves zero violations. If a smaller valid set exists, continue searching with those smaller candidates.
+3. Derive the SQL mapping: once the smallest valid C is confirmed, write a SQL expression Q(C) = t that computes t from C. This becomes `fd_determinant.sql`.
+4. Validate your answer: confirm that t' equals t for every row, that no proper subset of C achieves zero violations, and that no alternative set with fewer attributes works. **The goal is the globally smallest C — not just any valid determinant.**
 
 ---
 
@@ -85,8 +86,7 @@ Suggested workflow:
 Before finalizing the answer:
 
 1. **Write a validation script** that ensures:
-   - **Exact match**: every unique combination of determinant values maps to exactly one target value, same as the one computed from your SQL script.
-   - **Smallest set**: no proper subset of the determinant set also achieves zero violations, and no alternative set with fewer attributes works.
+   - **Exact match**: for every row, t' equals t (is_eq is True) — the SQL mapping from C reproduces the target with no exceptions.
 
 2. Validate your final candidate against this script.
 
@@ -96,7 +96,8 @@ Before finalizing the answer:
 
 - **No PKs or FKs** in the determinant set.
 - **Determinant attributes must be semantically meaningful** — attributes whose values are opaque or lack interpretable real-world meaning are not valid determinants.
-- The mapping function must be **semantically meaningful** — not just "these columns happen to co-vary" but an explanation of *why* they determine the target.
+- The **SQL mapping must be semantically meaningful**: it should express *why* C determines t, not merely demonstrate that they co-vary in the data.
+- **C must be globally minimal**: no proper subset of C achieves zero violations, and no alternative set with fewer attributes achieves zero violations. Finding a valid FD is not enough — you must confirm it is the smallest one.
 - **IF YOU CANNOT FIND A VALID FD, you likely have not done a comprehensive cross-table sweep.** Expand the join and retry before concluding no FD exists.
 
 ---
