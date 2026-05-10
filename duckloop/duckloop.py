@@ -528,7 +528,7 @@ class LoopConnection:
             # result is filtered and sorted the same way pass-2 will be,
             # so the Case-2 window can be read directly from the row order.
             suffix_no_limit = _LIMIT_STRIP_RE.sub("", suffix).strip()
-            p1_prefix, p1_src = _make_src_cte(s, 0.1)
+            p1_prefix, p1_src = _make_src_cte(s, 0.2)
             logging.info(f"Pass1...")
             pass1 = self._run_fd_sweep(
                 col_sets, target, p1_src, p1_prefix,
