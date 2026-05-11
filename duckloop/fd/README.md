@@ -28,11 +28,8 @@ matching `PRAGMA` automatically:
 
 ```python
 con = duckdb.connect("warehouse.duckdb", read_only=True,
-                     memory_limit="8GB", threads=12)
+                     memory_limit="8GB", threads=8)
 ```
-
-Both are capped at `8GB` and `12` threads respectively, regardless of
-what the caller passes.
 
 All builders accept a `source` argument that is **either a plain table
 name or an arbitrary `SELECT`** (auto-wrapped as a CTE). That single
@@ -410,7 +407,7 @@ con.search_attributes(
 import duckloop as duckdb
 
 con = duckdb.connect("warehouse.duckdb", read_only=True,
-                     memory_limit="8GB", threads=12)
+                     memory_limit="8GB", threads=8)
 
 # 1. Which single column already determines net_profit?
 single = con.search_attributes(

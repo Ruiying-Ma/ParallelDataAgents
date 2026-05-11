@@ -22,8 +22,6 @@ from duckdb import *  # noqa: F401,F403  re-export the entire duckdb API
 import pandas as _pd
 import logging
 
-_MAX_MEMORY_LIMIT = "8GB"
-_MAX_THREADS = 8
 
 _MEM_UNITS: dict[str, int] = {
     "tb": 1024**4,
@@ -582,22 +580,10 @@ def connect(
     **kwargs: Any,
 ) -> LoopConnection:
     """Open a DuckDB database and return a ``LoopConnection``.
-
-    ``memory_limit`` and ``threads`` default to ``8GB`` and ``12`` respectively
-    and may not exceed those values.
     """
-    if memory_limit is not None:
-        if _parse_mem_bytes(memory_limit) > _parse_mem_bytes(_MAX_MEMORY_LIMIT):
-            memory_limit = _MAX_MEMORY_LIMIT
-    else:
-        memory_limit = _MAX_MEMORY_LIMIT
-    
-    if threads is not None:
-        if threads > _MAX_THREADS:
-            threads = _MAX_THREADS
-    else:
-        threads = _MAX_THREADS
     conn = _duckdb.connect(*args, **kwargs)
-    conn.execute(f"PRAGMA memory_limit='{memory_limit}'")
-    conn.execute(f"PRAGMA threads={int(threads)}")
+    if memory_limit is not None:
+        conn.execute(f"PRAGMA memory_limit='{memory_limit}'")
+    if threads is not None:
+        conn.execute(f"PRAGMA threads={int(threads)}")
     return LoopConnection(conn)
