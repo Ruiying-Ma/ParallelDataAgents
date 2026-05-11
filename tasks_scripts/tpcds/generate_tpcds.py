@@ -26,8 +26,8 @@ Modes:
     ad1      anomaly: swap sm_carrier DHL ↔ MSC in ship_mode
     ad2      anomaly: double i_wholesale_cost for brand 'importoimporto #1'
     fd1      FD column ss_unknown on store_sales (year, education, income band, promo dmail)
-    fd2      FD column cs_unknown on catalog_sales (net profit, cc division, catalog number,
-             warehouse sqft, salutation)
+    fd2      FD column ss_visit_segment on store_sales (day of week, time shift, credit rating,
+             buy potential, item size)
     T3A0     FD column ss_store_era_class on store_sales via store→date_dim
     T2A1     FD column web_launch_cohort on web_site via date_dim
     T4A0     FD column ss_customer_spend_tier on store_sales via customer→hh_demo→income_band
@@ -161,7 +161,7 @@ AD_MODES = {
 }
 FD_MODES = {
     "fd1":  "add ss_loyalty_level FD column to store_sales (year, education status, income band, promo dmail)",
-    "fd2":  "add cs_unknown FD column to catalog_sales (net profit, cc division, catalog number, warehouse sqft, salutation)",
+    "fd2":  "add ss_visit_segment FD column to store_sales (day of week, time shift, credit rating, buy potential, item size)",
     "T3A0": "add ss_store_era_class to store_sales via store→date_dim (market_id × closed year)",
     "T2A1": "add web_launch_cohort to web_site via date_dim (market tier × launch half-year)",
     "T4A0": "add ss_customer_spend_tier to store_sales via customer→hh_demo→income_band (preferred flag × buy potential × income)",
@@ -225,38 +225,53 @@ def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
     if fd_mode == "fd1":
         print(f"Applying fd1: {FD_MODES['fd1']}...")
         con.execute("ALTER TABLE store_sales ADD COLUMN ss_loyalty_level INTEGER DEFAULT 0")
-        # Step 1: write the raw (sparse) formula integer.
+        # Step 1: compute formula for ALL rows via LEFT JOINs.
+        # COALESCE gives NULL-FK rows a fixed default contribution so that every
+        # (cd_education_status, ib_upper_bound, d_year, p_channel_dmail) group —
+        # including NULL groups — maps to exactly one formula value.  The original
+        # inner-join approach skipped unmatched rows and defaulted them to 1 in
+        # Step 3, which collided with formula-computed 1s when the test query used
+        # LEFT JOIN and both sources landed in the same NULL group.
+        con.execute("""
+            CREATE TEMP TABLE _ss_formula AS
+            SELECT
+                ss.rowid AS _rowid,
+                CAST(
+                    CASE COALESCE(p.p_channel_dmail, 'None')
+                        WHEN 'None' THEN 3
+                        WHEN 'N'   THEN 4
+                        WHEN 'Y'   THEN 5
+                        ELSE 3
+                    END * 343 +
+                    (COALESCE(d.d_year, 2000) / 100 - 19) * 343 +
+                    (COALESCE(ib.ib_upper_bound, 0) / 10000 / 7) * 49 +
+                    (COALESCE(ib.ib_upper_bound, 0) / 10000 % 7) * 7 +
+                    CASE COALESCE(cd.cd_education_status, 'Unknown')
+                        WHEN 'Unknown'         THEN 0
+                        WHEN 'Advanced Degree' THEN 1
+                        WHEN 'College'         THEN 2
+                        WHEN '2 yr Degree'     THEN 3
+                        WHEN '4 yr Degree'     THEN 4
+                        WHEN 'Primary'         THEN 5
+                        WHEN 'Secondary'       THEN 6
+                        ELSE 0
+                    END
+                AS INTEGER) AS formula_val
+            FROM store_sales ss
+            LEFT JOIN date_dim d              ON ss.ss_sold_date_sk = d.d_date_sk
+            LEFT JOIN customer_demographics cd ON ss.ss_cdemo_sk     = cd.cd_demo_sk
+            LEFT JOIN household_demographics hd ON ss.ss_hdemo_sk    = hd.hd_demo_sk
+            LEFT JOIN income_band ib           ON hd.hd_income_band_sk = ib.ib_income_band_sk
+            LEFT JOIN promotion p              ON ss.ss_promo_sk     = p.p_promo_sk
+        """)
         con.execute("""
             UPDATE store_sales
-            SET ss_loyalty_level = CAST(
-                CASE p_channel_dmail
-                    WHEN 'None' THEN 3
-                    WHEN 'N'   THEN 4
-                    WHEN 'Y'   THEN 5
-                    ELSE 3
-                END * 343 +
-                (d_year / 100 - 19) * 343 +
-                (ib_upper_bound / 10000 / 7) * 49 +
-                (ib_upper_bound / 10000 % 7) * 7 +
-                CASE cd_education_status
-                    WHEN 'Unknown'         THEN 0
-                    WHEN 'Advanced Degree' THEN 1
-                    WHEN 'College'         THEN 2
-                    WHEN '2 yr Degree'     THEN 3
-                    WHEN '4 yr Degree'     THEN 4
-                    WHEN 'Primary'         THEN 5
-                    WHEN 'Secondary'       THEN 6
-                    ELSE 0
-                END
-            AS INTEGER)
-            FROM date_dim, customer_demographics, household_demographics, income_band, promotion
-            WHERE ss_sold_date_sk = d_date_sk
-              AND ss_cdemo_sk = cd_demo_sk
-              AND ss_hdemo_sk = hd_demo_sk
-              AND hd_income_band_sk = ib_income_band_sk
-              AND ss_promo_sk = p_promo_sk
+            SET ss_loyalty_level = f.formula_val
+            FROM _ss_formula f
+            WHERE store_sales.rowid = f._rowid
         """)
-        # Step 2: remap sparse values to contiguous 1..N via dense rank.
+        con.execute("DROP TABLE _ss_formula")
+        # Step 2: remap sparse formula values to contiguous 1..N via random dense rank.
         con.execute("""
             UPDATE store_sales
             SET ss_loyalty_level = mapping.new_level
@@ -266,55 +281,104 @@ def apply_fd(con: duckdb.DuckDBPyConnection, fd_mode: str) -> None:
                 FROM (
                     SELECT DISTINCT ss_loyalty_level AS raw_val
                     FROM store_sales
-                    WHERE ss_loyalty_level > 0
                 ) t
             ) mapping
             WHERE store_sales.ss_loyalty_level = mapping.raw_val
         """)
-        # Step 3: rows that missed the join (still 0) default to level 1.
-        con.execute("UPDATE store_sales SET ss_loyalty_level = 1 WHERE ss_loyalty_level = 0")
         count = con.execute(
             "SELECT COUNT(DISTINCT ss_loyalty_level) FROM store_sales"
         ).fetchone()[0]
         print(f"  Done ({count} distinct ss_loyalty_level values).")
     if fd_mode == "fd2":
-        # cs_unknown encodes 5 attributes, each bucketed into 0-7 (8-ary), combined as:
-        #   net_profit_bucket * 8^4 + cc_division_bucket * 8^3
-        #   + catalog_number_bucket * 8^2 + warehouse_sqft_bucket * 8 + salutation_bucket
-        # net_profit_bucket:    (cs_net_profit + 10000) / 3750, clamped to [0, 7]
-        # cc_division_bucket:   cc_division % 8
-        # catalog_number_bucket: cp_catalog_number % 8
-        # warehouse_sqft_bucket: w_warehouse_sq_ft / 150000, clamped to [0, 7]
-        # salutation_bucket:    Mr.=0, Mrs.=1, Ms.=2, Miss=3, Dr.=4, Sir=5, else=6
         print(f"Applying fd2: {FD_MODES['fd2']}...")
-        con.execute("ALTER TABLE catalog_sales ADD COLUMN cs_unknown VARCHAR DEFAULT ''")
+        con.execute("ALTER TABLE store_sales ADD COLUMN ss_visit_segment INTEGER DEFAULT 0")
+        # Step 1: compute formula for ALL rows via LEFT JOINs.
+        # COALESCE gives NULL-FK rows a fixed default contribution so that every
+        # (d_day_name, t_shift, cd_credit_rating, hd_buy_potential, i_size) group
+        # maps to exactly one formula value regardless of LEFT/INNER JOIN in test queries.
+        # Formula encodes 5 attributes as 8-ary digits (buckets 0–7):
+        #   day_bucket * 8^4 + shift_bucket * 8^3 + credit_bucket * 8^2
+        #   + buy_potential_bucket * 8 + size_bucket
         con.execute("""
-            UPDATE catalog_sales
-            SET cs_unknown = md5(CAST(CAST(
-                LEAST(7, GREATEST(0, CAST((cs_net_profit + 10000) / 3750 AS INTEGER))) * 4096 +
-                (cc_division % 8) * 512 +
-                (cp_catalog_number % 8) * 64 +
-                LEAST(7, CAST(w_warehouse_sq_ft / 150000 AS INTEGER)) * 8 +
-                CASE c_salutation
-                    WHEN 'Mr.'  THEN 0
-                    WHEN 'Mrs.' THEN 1
-                    WHEN 'Ms.'  THEN 2
-                    WHEN 'Miss' THEN 3
-                    WHEN 'Dr.'  THEN 4
-                    WHEN 'Sir'  THEN 5
-                    ELSE 6
-                END
-            AS INTEGER) AS VARCHAR))
-            FROM call_center, catalog_page, warehouse, customer
-            WHERE cs_call_center_sk = cc_call_center_sk
-              AND cs_catalog_page_sk = cp_catalog_page_sk
-              AND cs_warehouse_sk = w_warehouse_sk
-              AND cs_bill_customer_sk = c_customer_sk
+            CREATE TEMP TABLE _ss_visit_formula AS
+            SELECT
+                ss.rowid AS _rowid,
+                CAST(
+                    CASE COALESCE(d.d_day_name, 'Monday')
+                        WHEN 'Monday'    THEN 0
+                        WHEN 'Tuesday'   THEN 1
+                        WHEN 'Wednesday' THEN 2
+                        WHEN 'Thursday'  THEN 3
+                        WHEN 'Friday'    THEN 4
+                        WHEN 'Saturday'  THEN 5
+                        WHEN 'Sunday'    THEN 6
+                        ELSE 0
+                    END * 4096 +
+                    CASE COALESCE(t.t_shift, 'first')
+                        WHEN 'first'  THEN 0
+                        WHEN 'second' THEN 1
+                        WHEN 'third'  THEN 2
+                        ELSE 0
+                    END * 512 +
+                    CASE COALESCE(cd.cd_credit_rating, 'Unknown')
+                        WHEN 'Good'      THEN 0
+                        WHEN 'High Risk' THEN 1
+                        WHEN 'Low Risk'  THEN 2
+                        WHEN 'Unknown'   THEN 3
+                        ELSE 3
+                    END * 64 +
+                    CASE COALESCE(hd.hd_buy_potential, 'Unknown')
+                        WHEN '0-500'      THEN 0
+                        WHEN '501-1000'   THEN 1
+                        WHEN '1001-5000'  THEN 2
+                        WHEN '5001-10000' THEN 3
+                        WHEN '>10000'     THEN 4
+                        WHEN 'Unknown'    THEN 5
+                        ELSE 5
+                    END * 8 +
+                    CASE COALESCE(i.i_size, 'N/A')
+                        WHEN 'N/A'         THEN 0
+                        WHEN 'economy'     THEN 1
+                        WHEN 'extra large' THEN 2
+                        WHEN 'large'       THEN 3
+                        WHEN 'medium'      THEN 4
+                        WHEN 'petite'      THEN 5
+                        WHEN 'small'       THEN 6
+                        ELSE 0
+                    END
+                AS INTEGER) AS formula_val
+            FROM store_sales ss
+            LEFT JOIN date_dim d              ON ss.ss_sold_date_sk = d.d_date_sk
+            LEFT JOIN time_dim t              ON ss.ss_sold_time_sk = t.t_time_sk
+            LEFT JOIN customer_demographics cd ON ss.ss_cdemo_sk    = cd.cd_demo_sk
+            LEFT JOIN household_demographics hd ON ss.ss_hdemo_sk   = hd.hd_demo_sk
+            LEFT JOIN item i                  ON ss.ss_item_sk      = i.i_item_sk
+        """)
+        con.execute("""
+            UPDATE store_sales
+            SET ss_visit_segment = f.formula_val
+            FROM _ss_visit_formula f
+            WHERE store_sales.rowid = f._rowid
+        """)
+        con.execute("DROP TABLE _ss_visit_formula")
+        # Step 2: remap sparse formula values to contiguous 1..N via random dense rank.
+        con.execute("""
+            UPDATE store_sales
+            SET ss_visit_segment = mapping.new_level
+            FROM (
+                SELECT raw_val,
+                       ROW_NUMBER() OVER (ORDER BY RANDOM()) AS new_level
+                FROM (
+                    SELECT DISTINCT ss_visit_segment AS raw_val
+                    FROM store_sales
+                ) t
+            ) mapping
+            WHERE store_sales.ss_visit_segment = mapping.raw_val
         """)
         count = con.execute(
-            "SELECT COUNT(DISTINCT cs_unknown) FROM catalog_sales"
+            "SELECT COUNT(DISTINCT ss_visit_segment) FROM store_sales"
         ).fetchone()[0]
-        print(f"  Done ({count} distinct cs_unknown categories).")
+        print(f"  Done ({count} distinct ss_visit_segment categories).")
     if fd_mode == "T3A0":
         print(f"Applying T3A0: {FD_MODES['T3A0']}...")
         con.execute("ALTER TABLE store_sales DROP COLUMN ss_sold_date_sk")
