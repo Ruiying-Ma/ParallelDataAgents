@@ -9,18 +9,49 @@ adds the following methods on the connection:
   ``UNION ALL`` the rendered parts.
 * ``con.search_attributes(...)`` -- sweep over column sets and check
   functional dependencies against a target column.
+* ``con.search_conjunctions(...)`` -- predicate-agnostic conjunction
+  builder: takes any list of boolean SQL strings and reports
+  match/nonmatch counts for every ``conj_depth``-sized AND
+  combination.
+* ``con.partition_query(...)`` -- run an arbitrary aggregate query
+  once per partition predicate and stack the results, prefixed with
+  a ``partition`` label column.
+* ``con.partition_query_by_values(...)`` / ``..._by_relational(...)``
+  / ``..._by_bins(...)`` -- thin wrappers that build the partitions
+  dict from a sweep spec (distinct values / `A op B` inequalities /
+  quantile buckets) and delegate to ``partition_query``.
+* ``con.partition_query_sweep(...)`` -- run categorical / continuous /
+  relational partition sweeps over the same ``(source, query)``,
+  optionally rank the result, and return a single DataFrame. Supports
+  a two-stage sampled mode for cheap shortlisting on large sources.
+
+The templated builders all accept a ``source`` argument that is
+either a plain table/view name or an arbitrary ``SELECT`` (auto-wrapped
+as a CTE), so the caller can label, filter, or pre-aggregate rows
+inline without first materializing a temp view.
+
+``connect()`` accepts ``memory_limit=`` and ``threads=`` kwargs that
+emit the corresponding ``PRAGMA`` automatically. The defaults are
+``8GB`` / ``8`` threads, and user-supplied values are capped at those.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import re
-from itertools import product
-from typing import Any, Callable, Iterable
+import uuid
+from itertools import combinations, product
+from typing import Any, Callable, Iterable, Sequence
+
 import duckdb as _duckdb
 from duckdb import *  # noqa: F401,F403  re-export the entire duckdb API
 import pandas as _pd
-import logging
+
+
+# ---------------------------------------------------------------------------
+# Module-level constants
+# ---------------------------------------------------------------------------
 
 _MAX_MEMORY_LIMIT = "8GB"
 _MAX_THREADS = 8
@@ -41,7 +72,6 @@ def _parse_mem_bytes(s: str) -> int:
         if t.endswith(unit):
             return int(float(t[: -len(unit)].strip()) * factor)
     raise ValueError(f"Unrecognized memory limit format: {s!r}")
-
 
 
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_]\w*)\}")
@@ -65,6 +95,15 @@ _OP_MIRROR = {
     "<>": "<>",
 }
 
+# Default chunk size for builders that emit ``UNION ALL`` over many
+# rendered branches. ``1`` means each branch executes as its own SQL
+# statement -- minimum peak memory at the cost of more round-trips.
+_DEFAULT_CHUNK_SIZE = 1
+
+
+# ---------------------------------------------------------------------------
+# Module-level helpers
+# ---------------------------------------------------------------------------
 
 def _as_list(v: Any) -> list:
     if isinstance(v, str) or not isinstance(v, Iterable):
@@ -261,6 +300,95 @@ def _make_src_cte(s: str, sample: "float | None") -> "tuple[str, str]":
     if _IDENT_RE.match(s):
         return "", s
     return f"WITH _src AS (\n{s}\n)", "_src"
+
+
+# ---- Partition / ranking helpers --------------------------------------------
+
+def _parse_rank_by(rank_by) -> tuple[list[str], list[bool]]:
+    """Normalise a ``rank_by`` spec into ``(columns, ascending_flags)``
+    suitable for ``pandas.DataFrame.sort_values``.
+
+    Accepted shapes:
+
+    * single string ``"col"`` (descending by default; ``"+col"`` for
+      ascending, ``"-col"`` for descending)
+    * sequence whose elements are either the strings above or
+      ``("col", direction)`` 2-tuples, where ``direction`` is one of
+      ``"asc"`` / ``"ascending"`` / ``True`` / ``"desc"`` /
+      ``"descending"`` / ``False``.
+    """
+    if isinstance(rank_by, str):
+        rank_by = [rank_by]
+    cols: list[str] = []
+    ascending: list[bool] = []
+    for item in rank_by:
+        if isinstance(item, str):
+            if item.startswith("-"):
+                cols.append(item[1:]); ascending.append(False)
+            elif item.startswith("+"):
+                cols.append(item[1:]); ascending.append(True)
+            else:
+                cols.append(item); ascending.append(False)
+        elif isinstance(item, (tuple, list)) and len(item) == 2:
+            col, direction = item
+            if isinstance(direction, bool):
+                cols.append(col); ascending.append(direction)
+            elif isinstance(direction, str):
+                d = direction.lower()
+                if d in ("asc", "ascending"):
+                    cols.append(col); ascending.append(True)
+                elif d in ("desc", "descending"):
+                    cols.append(col); ascending.append(False)
+                else:
+                    raise ValueError(
+                        f"rank_by: unknown sort direction {direction!r}; "
+                        "use 'asc'/'desc' or a bool"
+                    )
+            else:
+                raise ValueError(
+                    f"rank_by: sort direction must be str or bool, "
+                    f"got {direction!r}"
+                )
+        else:
+            raise ValueError(
+                f"rank_by: each entry must be a str or (col, direction) "
+                f"pair, got {item!r}"
+            )
+    if not cols:
+        raise ValueError("rank_by must reference at least one column.")
+    return cols, ascending
+
+
+def _sql_literal(v: Any) -> str | None:
+    """Render a Python value as a SQL literal usable in a WHERE clause.
+
+    Returns ``None`` to signal that the value is NULL/NaN (the caller
+    should emit ``IS NULL`` rather than ``= NULL``). Strings, dates,
+    timestamps and other ``str()``-able values are single-quoted with
+    embedded quotes escaped; numbers and booleans render bare.
+    """
+    if v is None:
+        return None
+    if isinstance(v, float) and v != v:  # NaN
+        return None
+    # pd.NA from nullable Int64/boolean dtypes, pd.NaT for datetimes; isna
+    # can raise on exotic scalars, so guard.
+    try:
+        if bool(_pd.isna(v)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    s = str(v).replace("'", "''")
+    return f"'{s}'"
+
+
+def _eq_predicate(col: str, v: Any) -> str:
+    lit = _sql_literal(v)
+    return f"{col} IS NULL" if lit is None else f"{col} = {lit}"
 
 
 class LoopConnection:
@@ -570,6 +698,565 @@ class LoopConnection:
             bin_cols, inner_metrics, extra_metrics, suffix,
         )
 
+    # ------------------------------------------------------------------ #
+    # Internal helpers: chunked execution + source materialization.
+    # ------------------------------------------------------------------ #
+    # The partition-sweep builders below each render N SQL branches and
+    # combine them with ``UNION ALL``. Issuing all N as one SQL forces
+    # duckdb to plan / execute every branch in a single query, which
+    # holds N hash tables / aggregate states in memory simultaneously.
+    # The helpers here let each builder run the branches in small
+    # chunks (default one branch per round-trip) and concatenate the
+    # per-chunk DataFrames in pandas, so peak memory tracks one branch
+    # rather than the full sweep.
+    #
+    # Source materialization is the second half of the optimization:
+    # when ``source`` is an inline ``SELECT``, evaluating it inside
+    # every chunk would defeat the chunking. ``_materialize_source``
+    # copies the rows into a temp table once up front so the chunked
+    # branches scan an already-materialized identifier.
+
+    def _execute_chunked(
+        self,
+        parts: Sequence[str],
+        *,
+        chunk_size: int = _DEFAULT_CHUNK_SIZE,
+        sql_params: dict | None = None,
+        prefix: str = "",
+        suffix: str = "",
+        separator: str = "\nUNION ALL\n",
+    ) -> _pd.DataFrame:
+        """Execute ``parts`` in chunks of ``chunk_size`` and concatenate
+        the resulting DataFrames.
+
+        Each chunk runs as ``prefix + UNION ALL of chunk + suffix``.
+        ``chunk_size <= 0`` (or ``None``) collapses to a single chunk
+        -- equivalent to the pre-optimization single-SQL behavior.
+        """
+        if not parts:
+            raise ValueError("No SQL parts to execute.")
+        if chunk_size is None or chunk_size <= 0:
+            chunk_size = len(parts)
+        sql_params = sql_params or {}
+
+        frames: list[_pd.DataFrame] = []
+        for i in range(0, len(parts), chunk_size):
+            chunk = parts[i : i + chunk_size]
+            sql = prefix + separator.join(chunk) + suffix
+            frames.append(self._conn.execute(sql, sql_params).df())
+
+        if len(frames) == 1:
+            return frames[0]
+        return _pd.concat(frames, ignore_index=True)
+
+    def _materialize_source(self, source: str) -> tuple[str, Callable[[], None]]:
+        """Resolve ``source`` to a plain table identifier.
+
+        For a plain (or schema-qualified) identifier, returns the name
+        unchanged with a no-op cleanup. For an inline ``SELECT``,
+        copies the rows into a temp table and returns the temp name
+        plus a cleanup that drops it. Subsequent chunked sweeps then
+        scan a real table once instead of re-evaluating the SELECT
+        inside every chunk.
+        """
+        s = source.strip().rstrip(";")
+        if _IDENT_RE.match(s):
+            return s, lambda: None
+
+        name = f"_dl_src_{uuid.uuid4().hex[:12]}"
+        self._conn.execute(f"CREATE TEMP TABLE {name} AS {s}")
+
+        def cleanup() -> None:
+            try:
+                self._conn.execute(f"DROP TABLE IF EXISTS {name}")
+            except Exception:
+                pass
+
+        return name, cleanup
+
+    # ------------------------------------------------------------------ #
+    # Partition-based templated builders.
+    # ------------------------------------------------------------------ #
+    def search_conjunctions(
+        self,
+        source: str,
+        target_predicate: str,
+        predicates: Sequence[str],
+        *,
+        conj_depth: int = 2,
+        min_match: int = 1,
+        max_combos: int | None = None,
+    ):
+        """Evaluate AND-conjunctions of ``conj_depth`` predicates from
+        ``predicates`` against ``target_predicate``.
+
+        Takes any list of boolean SQL strings (e.g. the top-K rows of a
+        previous sweep) and returns the match/nonmatch counts for every
+        ``conj_depth``-sized combination of them.
+
+        Combinations are unordered, so ``conj_depth=3`` over 20
+        predicates emits ``C(20,3) = 1140`` UNION-ALL branches. Pass a
+        smaller ``predicates`` list (or set ``max_combos``) to keep the
+        generated SQL bounded.
+
+        Returns
+        -------
+        pandas.DataFrame with columns ``predicate, match, nonmatch,
+        share``, sorted by match desc.
+        """
+        if conj_depth < 1:
+            raise ValueError(f"conj_depth must be >= 1, got {conj_depth}")
+
+        pred_list = list(predicates)
+        if len(pred_list) < conj_depth:
+            raise ValueError(
+                f"need at least {conj_depth} predicates for conj_depth={conj_depth}, "
+                f"got {len(pred_list)}"
+            )
+
+        combos = list(combinations(pred_list, conj_depth))
+        if max_combos is not None and len(combos) > max_combos:
+            raise ValueError(
+                f"search_conjunctions: {len(combos)} combinations exceeds "
+                f"max_combos={max_combos}. Filter the predicates list first."
+            )
+
+        src, cleanup = self._materialize_source(source)
+        try:
+            parts = []
+            for combo in combos:
+                joined = " AND ".join(f"({p})" for p in combo)
+                label = joined.replace("'", "''")
+                parts.append(f"""
+                    SELECT '{label}' AS predicate,
+                           sum(CASE WHEN ({joined}) AND ({target_predicate}) THEN 1 ELSE 0 END) AS match,
+                           sum(CASE WHEN ({joined}) AND NOT ({target_predicate}) THEN 1 ELSE 0 END) AS nonmatch
+                    FROM {src}
+                """)
+            df = self._execute_chunked(parts)
+        finally:
+            cleanup()
+        df = df[df["match"] >= min_match].reset_index(drop=True)
+        df["share"] = df["match"] / (df["match"] + df["nonmatch"]).replace(0, 1)
+        return df.sort_values(["match", "share"], ascending=False).reset_index(drop=True)
+
+    def partition_query(
+        self,
+        source: str,
+        query: str,
+        partitions: dict[str, str],
+    ):
+        """Run an arbitrary aggregate query once per partition
+        predicate and stack the results, prefixed with a ``partition``
+        label column.
+
+        The query references the partitioned source via the ``{src}``
+        placeholder. For each ``(label, predicate)`` entry, the builder
+        substitutes ``{src}`` with the source filtered by that
+        predicate, prefixes a ``'<label>' AS partition`` column, and
+        UNION-ALLs the parts.
+        """
+        if not partitions:
+            raise ValueError("partition_query requires at least one partition.")
+        if "{src}" not in query:
+            raise ValueError(
+                "query must reference the partitioned source via the {src} "
+                "placeholder (e.g. 'SELECT ... FROM {src} GROUP BY ...')."
+            )
+
+        src, cleanup = self._materialize_source(source)
+        try:
+            parts = []
+            for label, predicate in partitions.items():
+                filtered = f"(SELECT * FROM {src} WHERE ({predicate}))"
+                rendered = query.replace("{src}", filtered)
+                label_lit = str(label).replace("'", "''")
+                parts.append(f"""
+                    SELECT '{label_lit}' AS partition, sub.*
+                    FROM (
+                        {rendered}
+                    ) sub
+                """)
+            df = self._execute_chunked(parts)
+        finally:
+            cleanup()
+        return df
+
+    def _build_value_partitions(
+        self,
+        src: str,
+        cols: Sequence[str],
+        *,
+        top_k: int | None = None,
+        min_count: int = 1,
+    ) -> dict[str, str]:
+        """``{label -> predicate}`` for distinct-value partitions over
+        ``cols`` in ``src``.
+        """
+        partitions: dict[str, str] = {}
+        for c in cols:
+            sql = (
+                f"SELECT {c} AS val, count(*) AS n FROM {src} "
+                f"GROUP BY {c} HAVING count(*) >= {int(min_count)} "
+                f"ORDER BY n DESC"
+            )
+            if top_k is not None:
+                sql += f" LIMIT {int(top_k)}"
+            df_c = self._conn.execute(sql).df()
+            for v in df_c["val"].tolist():
+                lit = _sql_literal(v)
+                label = f"{c}={'NULL' if lit is None else str(v)}"
+                partitions[label] = _eq_predicate(c, v)
+        return partitions
+
+    def _build_bin_partitions(
+        self,
+        src: str,
+        cols: Sequence[str],
+        *,
+        n_bins: int = 10,
+    ) -> dict[str, str]:
+        """``{label -> predicate}`` for quantile-bucket partitions over
+        ``cols`` in ``src``.
+        """
+        if n_bins < 1:
+            raise ValueError(f"n_bins must be >= 1, got {n_bins}")
+        partitions: dict[str, str] = {}
+        for c in cols:
+            qs = [i / n_bins for i in range(n_bins + 1)]
+            select_list = ", ".join(
+                f"quantile_cont({c}, {q}) AS q{i}" for i, q in enumerate(qs)
+            )
+            row = self._conn.execute(
+                f"SELECT {select_list} FROM {src}"
+            ).fetchone()
+            thresholds = list(row)
+            seen_pred: set[str] = set()
+            for i in range(n_bins):
+                lo, hi = thresholds[i], thresholds[i + 1]
+                if lo is None or hi is None:
+                    continue
+                lo_lit, hi_lit = _sql_literal(lo), _sql_literal(hi)
+                cmp_hi = "<=" if i == n_bins - 1 else "<"
+                pred = f"{c} >= {lo_lit} AND {c} {cmp_hi} {hi_lit}"
+                if pred in seen_pred:
+                    continue
+                seen_pred.add(pred)
+                label = f"{c} q{i+1}/{n_bins} [{lo}, {hi}]"
+                partitions[label] = pred
+        return partitions
+
+    def _build_relational_partitions(
+        self,
+        cols: Sequence[str] | Sequence[tuple[str, str]],
+        *,
+        ops: Sequence[str] = ("<", "<=", ">", ">="),
+        pair_filter: Callable[..., bool] | None = None,
+    ) -> dict[str, str]:
+        """``{label -> predicate}`` for ``A op B`` relational partitions.
+        """
+        cols_list = list(cols)
+        if not cols_list:
+            return {}
+        is_pair_mode = isinstance(cols_list[0], (tuple, list))
+        if is_pair_mode:
+            pairs = [tuple(p) for p in cols_list]
+            bad = [p for p in pairs if len(p) != 2]
+            if bad:
+                raise ValueError(
+                    f"partition_query_by_relational: pair-mode entries must be 2-tuples, "
+                    f"got {bad[0]!r}"
+                )
+            if pair_filter is not None:
+                pairs = [(a, b) for (a, b) in pairs if pair_filter(a, b)]
+        else:
+            wf = pair_filter if pair_filter is not None else (lambda a, b: a != b)
+            pairs = [(a, b) for a in cols_list for b in cols_list if wf(a, b)]
+
+        partitions: dict[str, str] = {}
+        for (a, b) in pairs:
+            for op in ops:
+                pred = f"{a} {op} {b}"
+                partitions[pred] = pred
+        return partitions
+
+    def partition_query_by_values(
+        self,
+        source: str,
+        query: str,
+        cols: Sequence[str],
+        *,
+        top_k: int | None = None,
+        min_count: int = 1,
+    ):
+        """Run ``query`` once per ``(column, distinct_value)`` partition.
+        """
+        if not cols:
+            raise ValueError("partition_query_by_values requires at least one column.")
+
+        src, cleanup = self._materialize_source(source)
+        try:
+            partitions = self._build_value_partitions(
+                src, cols, top_k=top_k, min_count=min_count
+            )
+            if not partitions:
+                raise ValueError(
+                    "partition_query_by_values: no values survived min_count/top_k filters."
+                )
+            return self.partition_query(src, query, partitions)
+        finally:
+            cleanup()
+
+    def partition_query_by_relational(
+        self,
+        source: str,
+        query: str,
+        cols: Sequence[str] | Sequence[tuple[str, str]],
+        *,
+        ops: Sequence[str] = ("<", "<=", ">", ">="),
+        pair_filter: Callable[..., bool] | None = None,
+    ):
+        """Run ``query`` once per ``A op B`` relational predicate.
+        """
+        if not list(cols):
+            raise ValueError("partition_query_by_relational requires at least one column or pair.")
+
+        partitions = self._build_relational_partitions(
+            cols, ops=ops, pair_filter=pair_filter
+        )
+        if not partitions:
+            raise ValueError(
+                "partition_query_by_relational: no (pair, op) combinations remain."
+            )
+        src, cleanup = self._materialize_source(source)
+        try:
+            return self.partition_query(src, query, partitions)
+        finally:
+            cleanup()
+
+    def partition_query_by_bins(
+        self,
+        source: str,
+        query: str,
+        cols: Sequence[str],
+        *,
+        n_bins: int = 10,
+    ):
+        """Run ``query`` once per quantile-bucket partition.
+        """
+        if not cols:
+            raise ValueError("partition_query_by_bins requires at least one column.")
+        if n_bins < 1:
+            raise ValueError(f"n_bins must be >= 1, got {n_bins}")
+
+        src, cleanup = self._materialize_source(source)
+        try:
+            partitions = self._build_bin_partitions(src, cols, n_bins=n_bins)
+            if not partitions:
+                raise ValueError(
+                    "partition_query_by_bins: no buckets produced (all-NULL columns?)."
+                )
+            return self.partition_query(src, query, partitions)
+        finally:
+            cleanup()
+
+    def _rank_sweep(self, raw, *, rank_by, top_k):
+        """Sort a stacked sweep frame by ``rank_by`` and trim to ``top_k``.
+        """
+        cols, ascending = _parse_rank_by(rank_by)
+        missing = [c for c in cols if c not in raw.columns]
+        if missing:
+            raise ValueError(
+                f"rank_by columns missing from sweep output: {missing}. "
+                f"Available columns: {list(raw.columns)}"
+            )
+        dup = raw.groupby(["kind", "partition"]).size()
+        if (dup > 1).any():
+            sample = dup[dup > 1].head(3).to_dict()
+            raise ValueError(
+                "rank_by requires the user query to produce one row per "
+                "partition, but the sweep output has duplicate "
+                f"(kind, partition) entries. Sample: {sample}. Either "
+                "rewrite the query to aggregate to one row per partition "
+                "or omit rank_by to keep the raw multi-row output."
+            )
+        out = raw.sort_values(cols, ascending=ascending).reset_index(drop=True)
+        if top_k is not None:
+            out = out.head(int(top_k)).reset_index(drop=True)
+        return out
+
+    def partition_query_sweep(
+        self,
+        source: str,
+        query: str,
+        *,
+        categorical: dict | None = None,
+        continuous: dict | None = None,
+        relational: dict | None = None,
+        rank_by: "str | Sequence[str | tuple[str, Any]] | None" = None,
+        top_k: int | None = 20,
+        sample_frac: float | None = 0.1,
+        seed: int | None = 42,
+        prune_predicate: str | None = None,
+        sample_results_path: "str | None" = "partition_sweep_sample_results.csv",
+    ):
+        """Run categorical / continuous / relational partition sweeps over the
+        same ``(source, query)``, optionally rank the result, and return a
+        single DataFrame.
+
+        Each kwarg, when supplied, is forwarded as ``**kwargs`` to the
+        matching specialised builder:
+
+        * ``categorical`` -> :meth:`partition_query_by_values`
+          (e.g. ``{"cols": [...], "top_k": 20, "min_count": 10}``)
+        * ``continuous``  -> :meth:`partition_query_by_bins`
+          (e.g. ``{"cols": [...], "n_bins": 10}``)
+        * ``relational``  -> :meth:`partition_query_by_relational`
+          (e.g. ``{"cols": [...], "ops": ("<", "<=", ">", ">=", "=")}``)
+
+        When ``rank_by`` is supplied, the sweep is sorted globally (across
+        all kinds, not per-kind) by the named columns and optionally trimmed
+        to ``top_k`` rows.
+
+        Two-stage sampled mode
+        ----------------------
+        Setting ``sample_frac`` (e.g. ``0.1`` for 10%) switches to a
+        two-stage flow:
+
+          1. Predicates are constructed once against the FULL source so
+             selection criteria reflect the true distribution.
+          2. The per-partition aggregate runs against a fresh bernoulli
+             sample of the source, ranked by ``rank_by``, and the top
+             ``2 * top_k`` partitions are kept.
+          3. Those finalists are re-scored against the full source and
+             the top ``top_k`` are returned.
+        """
+        specs = [
+            ("categorical", categorical,
+             self._build_value_partitions, self.partition_query_by_values),
+            ("continuous",  continuous,
+             self._build_bin_partitions,   self.partition_query_by_bins),
+            ("relational",  relational,
+             self._build_relational_partitions, self.partition_query_by_relational),
+        ]
+        active = [(k, kw, build, fn) for (k, kw, build, fn) in specs if kw]
+        if not active:
+            raise ValueError(
+                "partition_query_sweep requires at least one of "
+                "categorical, continuous, relational."
+            )
+        if top_k is not None and rank_by is None:
+            raise ValueError("top_k requires rank_by to be specified.")
+        if sample_frac is not None and not (0 < float(sample_frac) <= 1):
+            raise ValueError(
+                f"sample_frac must be in (0, 1], got {sample_frac}"
+            )
+        use_sampled = (
+            sample_frac is not None and rank_by is not None and top_k is not None
+        )
+        if prune_predicate is not None and not use_sampled:
+            raise ValueError(
+                "prune_predicate is only meaningful in two-stage sampled mode "
+                "(requires sample_frac, rank_by, and top_k)."
+            )
+
+        # ---- Single-pass path. ----
+        if not use_sampled:
+            src, cleanup = self._materialize_source(source)
+            try:
+                pieces = []
+                for kind, kw, _build, fn in active:
+                    df = fn(source=src, query=query, **kw)
+                    df.insert(0, "kind", kind)
+                    pieces.append(df)
+                raw = _pd.concat(pieces, ignore_index=True)
+            finally:
+                cleanup()
+            if rank_by is None:
+                return raw
+            return self._rank_sweep(raw, rank_by=rank_by, top_k=top_k)
+
+        # ---- Two-stage sampled path. ----
+        src, cleanup_src = self._materialize_source(source)
+        sample_name = f"_dl_sample_{uuid.uuid4().hex[:12]}"
+        pct = float(sample_frac) * 100.0
+        seed_clause = f", {int(seed)}" if seed is not None else ""
+        try:
+            # Build predicates once on the FULL source so selection
+            # (top-K values, quantile bins) reflects ground truth.
+            per_kind: dict[str, dict[str, str]] = {}
+            for kind, kw, build, _fn in active:
+                sig_kw = dict(kw)
+                cols_arg = sig_kw.pop("cols")
+                if kind == "relational":
+                    parts = build(cols_arg, **sig_kw)
+                else:
+                    parts = build(src, cols_arg, **sig_kw)
+                per_kind[kind] = parts
+            if not any(per_kind.values()):
+                raise ValueError(
+                    "partition_query_sweep (sampled): no partitions produced "
+                    "by any kind."
+                )
+
+            # Stage 1: score every partition on a sample of the source.
+            self._conn.execute(
+                f"CREATE TEMP TABLE {sample_name} AS "
+                f"SELECT * FROM {src} "
+                f"USING SAMPLE {pct} PERCENT (bernoulli{seed_clause})"
+            )
+            try:
+                pieces1 = []
+                for kind, parts in per_kind.items():
+                    if not parts:
+                        continue
+                    df = self.partition_query(sample_name, query, parts)
+                    df.insert(0, "kind", kind)
+                    pieces1.append(df)
+                sample_scored = _pd.concat(pieces1, ignore_index=True)
+                if prune_predicate is not None:
+                    prune_view = f"_dl_prune_{uuid.uuid4().hex[:12]}"
+                    self._conn.register(prune_view, sample_scored)
+                    try:
+                        sample_scored = self._conn.execute(
+                            f"SELECT * FROM {prune_view} "
+                            f"WHERE {prune_predicate}"
+                        ).df()
+                    finally:
+                        try:
+                            self._conn.unregister(prune_view)
+                        except Exception:
+                            pass
+                if sample_results_path is not None:
+                    sample_scored.to_csv(sample_results_path, index=False)
+                shortlist = self._rank_sweep(
+                    sample_scored, rank_by=rank_by, top_k=2 * int(top_k)
+                )
+            finally:
+                try:
+                    self._conn.execute(f"DROP TABLE IF EXISTS {sample_name}")
+                except Exception:
+                    pass
+
+            # Stage 2: re-score the shortlist on the full source.
+            sub_per_kind: dict[str, dict[str, str]] = {k: {} for k in per_kind}
+            for _, row in shortlist[["kind", "partition"]].iterrows():
+                k, lab = row["kind"], row["partition"]
+                sub_per_kind[k][lab] = per_kind[k][lab]
+
+            pieces2 = []
+            for kind, parts in sub_per_kind.items():
+                if not parts:
+                    continue
+                df = self.partition_query(src, query, parts)
+                df.insert(0, "kind", kind)
+                pieces2.append(df)
+            full_scored = _pd.concat(pieces2, ignore_index=True)
+        finally:
+            cleanup_src()
+
+        return self._rank_sweep(full_scored, rank_by=rank_by, top_k=int(top_k))
+
 
 # ------------------------------------------------------------------ #
 # Factory
@@ -583,7 +1270,7 @@ def connect(
 ) -> LoopConnection:
     """Open a DuckDB database and return a ``LoopConnection``.
 
-    ``memory_limit`` and ``threads`` default to ``8GB`` and ``12`` respectively
+    ``memory_limit`` and ``threads`` default to ``8GB`` and ``8`` respectively
     and may not exceed those values.
     """
     if memory_limit is not None:
@@ -591,7 +1278,7 @@ def connect(
             memory_limit = _MAX_MEMORY_LIMIT
     else:
         memory_limit = _MAX_MEMORY_LIMIT
-    
+
     if threads is not None:
         if threads > _MAX_THREADS:
             threads = _MAX_THREADS

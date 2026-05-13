@@ -3,7 +3,8 @@
 A drop-in wrapper around [`duckdb`](https://duckdb.org/) that adds
 templated-sweep helpers for the "run the same query shape many times,
 once per parameter combination, and combine the results" pattern, plus
-a functional-dependency sweep builder for exploratory schema analysis.
+a functional-dependency sweep builder and a partition-based aggregate
+sweep API for exploratory analysis.
 
 ```python
 import duckloop as duckdb            # everything from duckdb is re-exported
@@ -22,17 +23,23 @@ working unchanged. The additions are:
 | `con.loop(template, ...)` | Render `template` once per element of a list / cartesian product, execute in batches of `UNION ALL` queries, concatenate results. |
 | `con.loop_sql(...)` | Render `template` once per element of a list / cartesian product, return the full SQL with all queries `UNION ALL`-ed together (no execution, no batching). |
 | `con.search_attributes(source, target, cols)` | Sweep candidate column sets and measure whether each set functionally determines `target`. Optional binning, extra metrics, and sampling. |
+| `con.search_conjunctions(source, target, predicates, conj_depth=2)` | Predicate-agnostic AND-conjunction sweep over a candidate predicate list. |
+| `con.partition_query(source, query, partitions)` | Run an arbitrary aggregate `query` once per labelled predicate; stack the results with a `partition` column. |
+| `con.partition_query_by_values(source, query, cols, ...)` | Sweep distinct values of each column in `cols` and delegate to `partition_query`. |
+| `con.partition_query_by_relational(source, query, cols, ops=..., ...)` | Sweep `A op B` predicates over column pairs and delegate to `partition_query`. |
+| `con.partition_query_by_bins(source, query, cols, n_bins=10)` | Sweep quantile-bucket ranges of each column and delegate to `partition_query`. |
+| `con.partition_query_sweep(source, query, categorical=, continuous=, relational=, rank_by=, top_k=20, sample_frac=0.1, seed=42, prune_predicate=None, sample_results_path="partition_sweep_sample_results.csv")` | Unified categorical / continuous / relational sweep over one `(source, query)`, optionally globally ranked. When `rank_by` is set, runs a two-stage scoring path by default: rank candidates on a bernoulli sample (`sample_frac`, default 10 %, seed 42), then re-score the top `2*top_k` finalists on the full source. Pass `sample_frac=None` to disable, or `top_k=None` to skip the trim and the sampling. `prune_predicate` is a SQL predicate (sampled mode only) applied to the Stage 1 sample-scored frame before ranking, so partitions whose sample-stage metrics fail the predicate never occupy a slot in the shortlist. `sample_results_path` (sampled mode only) writes the post-prune Stage 1 metrics frame to that CSV path; defaults to a file in the current directory, pass `None` to disable. |
 
 `connect()` accepts `memory_limit=` and `threads=` kwargs that emit the
 matching `PRAGMA` automatically:
 
 ```python
 con = duckdb.connect("warehouse.duckdb", read_only=True,
-                     memory_limit="8GB", threads=12)
+                     memory_limit="8GB", threads=8)
 ```
 
-Both are capped at `8GB` and `12` threads respectively, regardless of
-what the caller passes.
+Both default to `8GB` and `8` threads respectively, and are capped at
+those values regardless of what the caller passes.
 
 All builders accept a `source` argument that is **either a plain table
 name or an arbitrary `SELECT`** (auto-wrapped as a CTE). That single
@@ -404,13 +411,279 @@ con.search_attributes(
 
 ---
 
+## `partition_query` and friends
+
+```python
+con.partition_query(
+    source,
+    query,                           # SQL referencing the partitioned source as {src}
+    partitions,                      # dict[label, predicate]
+) -> DataFrame
+```
+
+Run an existing aggregate query once per partition predicate and stack
+the results with a leading `partition` label column. The query
+references the partitioned source via the `{src}` placeholder; for
+each `(label, predicate)` entry the builder substitutes `{src}` with
+the source filtered by that predicate, prefixes a `'<label>' AS
+partition` column, and `UNION ALL`s the parts.
+
+```python
+con.partition_query(
+    source="store_sales JOIN date_dim USING (d_date_sk) "
+           "JOIN item USING (i_item_sk)",
+    query="""
+        SELECT d_moy AS month, SUM(ss_net_profit) AS net_profit
+        FROM {src}
+        GROUP BY d_moy
+        ORDER BY d_moy
+    """,
+    partitions={
+        "all":     "TRUE",
+        "online":  "i_category = 'Books'",
+        "shoes":   "i_category = 'Shoes'",
+    },
+)
+# columns: partition, month, net_profit
+```
+
+The constraint is that your existing query must reference the
+partitioned source as `{src}` rather than by hard-coded table name. If
+the query joins multiple tables and the predicate only applies to one
+of them, write that one as `{src}` and leave the rest alone.
+
+### Sweep wrappers
+
+Three thin wrappers build the `partitions` dict from a sweep spec and
+delegate to `partition_query`. Use these when you want "the same
+aggregate per categorical value", "per A op B inequality", or "per
+quantile bucket" without hand-writing the dict:
+
+```python
+# One partition per distinct value (top-K most frequent per column)
+con.partition_query_by_values(
+    source=SRC, query=QUERY,
+    cols=["i_category", "ss_store_sk"],
+    top_k=10,                        # cap per-column distinct values
+    min_count=100,                   # drop rare values
+)
+
+# One partition per (column-pair, op) inequality
+con.partition_query_by_relational(
+    source=SRC, query=QUERY,
+    cols=[("ss_list_price", "ss_sales_price")],
+    ops=("<", ">"),
+)
+
+# One partition per quantile bucket of each column
+con.partition_query_by_bins(
+    source=SRC, query=QUERY,
+    cols=["ss_quantity", "ss_sales_price"],
+    n_bins=10,
+)
+```
+
+Each returns the same shape as `partition_query`: a `partition` label
+column (formatted as `"col=value"`, `"a op b"`, or `"col q{i}/{n} [lo,
+hi]"`) prepended to the user query's columns.
+
+The wrappers compose: pass an inline `SELECT` as `source` to scope
+the sweep, pass any aggregate query (groupbys, joins, window functions)
+as `query`.
+
+### Unified sweep + rank: `partition_query_sweep`
+
+`partition_query_sweep` runs the categorical / continuous / relational
+wrappers over a *single* `(source, query)` pair, optionally ranks the
+combined result globally, and trims to a top-K. The source is
+materialized once and reused across all three sub-sweeps:
+
+```python
+df = con.partition_query_sweep(
+    source=INNER_JOIN_SQL,
+    query=SCORE_QUERY_TEMPLATE,                      # one row per partition
+    categorical={"cols": CAT_COLS, "top_k": 200, "min_count": 10},
+    continuous={"cols": NUM_COLS, "n_bins": 10},
+    relational={"cols": NUM_PAIRS, "ops": ("<", "<=", ">", ">=")},
+    rank_by=[("impact", "desc")],
+    top_k=20,
+)
+# columns: kind, partition, <user query columns>
+```
+
+Each kwarg is forwarded as `**kwargs` to the matching wrapper; omit a
+kind to skip it. Output rows carry a leading `kind` column
+(`"categorical"` | `"continuous"` | `"relational"`) followed by the
+usual `partition` label and the user query's columns.
+
+`rank_by` accepts a column name, a `"+col"` / `"-col"` string, or a
+sequence of `(col, "asc"|"desc")` tuples — same convention as
+`pandas.sort_values`. Because ranking is column-based, the user's
+`query` MUST produce exactly one row per partition; multi-row output
+raises. Without `rank_by` the call returns the raw stacked frame and
+the query may emit any shape; passing `top_k` without `rank_by` is an
+error.
+
+**Two-stage sampled mode (default when ranked).** When `rank_by` is
+set, the sweep runs a two-stage scoring path by default —
+`sample_frac` defaults to `0.1` (10 % bernoulli sample), `top_k`
+defaults to `20`, and `seed` defaults to `42` for reproducibility:
+
+1. Predicates are constructed once against the **full** source so
+   selection criteria (top-K values, quantile bins, relational pairs)
+   reflect the true distribution.
+2. The per-partition aggregate runs against a fresh bernoulli sample
+   of the source, ranked by `rank_by`, and the top `2 * top_k`
+   partitions are kept.
+3. Those finalists are re-scored against the full source, ranked
+   again, and the top `top_k` are returned.
+
+To opt out and run the full source on every partition, pass
+`sample_frac=None`:
+
+```python
+df = con.partition_query_sweep(
+    source=INNER_JOIN_SQL,
+    query=SCORE_QUERY_TEMPLATE,
+    categorical={...}, continuous={...}, relational={...},
+    rank_by=[("impact", "desc")],
+    top_k=20,
+    sample_frac=None,               # disable two-stage scoring
+)
+```
+
+Use `seed=<int>` to make the bernoulli sample reproducible.
+
+Only `2 * top_k` partitions ever touch the full source on the second
+pass, so the speedup is roughly `1 / sample_frac` for the candidates
+that don't make the shortlist. The trade-off is selection accuracy:
+a partition whose sample-stage score is misleading (e.g. due to an
+unlucky split) will not make the top `2 * top_k` shortlist and is
+permanently lost. Choose `sample_frac` large enough that ranking on
+the sample is statistically meaningful for your metric.
+
+The two-stage path activates only when both `rank_by` and `top_k`
+are set; calls without `rank_by` (raw-mode) or that explicitly set
+`top_k=None` ignore `sample_frac` and run the single-pass path.
+`sample_frac` must lie in `(0, 1]`. The temp sample table is dropped
+automatically.
+
+**Pruning sample-stage candidates: `prune_predicate`.** The two-stage
+path also accepts `prune_predicate`, a SQL predicate evaluated against
+the Stage 1 metrics frame *before* ranking and Stage 2 re-scoring on
+the full source. The predicate sees the final sweep schema — `kind`,
+`partition`, and the user query's output columns — so partitions
+whose sample-stage metrics fail the predicate are dropped before they
+can occupy a slot in the `2 * top_k` shortlist:
+
+```python
+df = con.partition_query_sweep(
+    source=INNER_JOIN_SQL,
+    query=SCORE_QUERY_TEMPLATE,
+    categorical={...}, continuous={...}, relational={...},
+    rank_by=[("impact", "desc")],
+    top_k=20,
+    prune_predicate="count >= 100 AND impact IS NOT NULL",
+)
+```
+
+This is the right place for cheap "obviously not interesting"
+filters (sparse partitions, NULL metrics, the wrong sign of impact),
+freeing the shortlist for partitions that could realistically win on
+the full source. `prune_predicate` only applies in two-stage sampled
+mode; passing it without `sample_frac`, `rank_by`, and `top_k`
+raises.
+
+**Saving the Stage 1 sample-scored frame: `sample_results_path`.**
+The two-stage path also writes the intermediary sample-stage metrics
+to disk so you can inspect what the sampler considered, what
+`prune_predicate` filtered out, and which partitions were on the
+bubble of the `2 * top_k` shortlist. The frame written is the
+post-prune Stage 1 frame (after `prune_predicate`, before the
+shortlist trim) with the same columns as the final return value:
+`kind`, `partition`, and the user query's output columns.
+
+```python
+df = con.partition_query_sweep(
+    source=INNER_JOIN_SQL,
+    query=SCORE_QUERY_TEMPLATE,
+    categorical={...}, continuous={...}, relational={...},
+    rank_by=[("impact", "desc")],
+    top_k=20,
+    sample_results_path="my_run/stage1_scores.csv",  # or None to skip
+)
+```
+
+`sample_results_path` defaults to `"partition_sweep_sample_results.csv"`
+in the current working directory, so unless you opt out with
+`sample_results_path=None` every two-stage run leaves a CSV behind.
+Single-pass calls (no `sample_frac`, or `top_k=None`, or no
+`rank_by`) ignore the parameter -- there is no sample stage to save.
+
+**Common applications:**
+
+* "Net profit per month" run for every channel / category / promo /
+  region in a single round-trip.
+* Recreate a dashboard's trend chart per cohort to see which subgroup
+  drives an anomaly -- categorical, inequality, or quantile-bucket
+  cohorts -- without rewriting the trend SQL each time.
+* Compare a metric's shape across the top-K values of a column without
+  hand-typing the predicates.
+
+---
+
+## `search_conjunctions`
+
+```python
+con.search_conjunctions(
+    source,
+    target_predicate,
+    predicates,                 # list[str] of boolean SQL
+    *,
+    conj_depth=2,               # combination size
+    min_match=1,
+    max_combos=None,            # raise if too many combos; None = unbounded
+) -> DataFrame
+```
+
+Take any list of boolean SQL predicates and evaluate every
+`conj_depth`-sized AND combination against `target_predicate`. Useful
+for refining the top-K from a partition sweep into higher-order
+conjunctions, or mixing predicate types (relational, categorical,
+range) in one combined sweep.
+
+```python
+preds = [
+    "b_hd_dep_count < c_hd_dep_count",
+    "b_ib_upper_bound > c_ib_upper_bound",
+    "b_ib_lower_bound > c_ib_lower_bound",
+    "b_hd_vehicle_count > c_hd_vehicle_count",
+]
+con.search_conjunctions(
+    source=CROSS_SALES_SOURCE,
+    target_predicate="syear = 2002 AND ss_wholesale_cost > 53",
+    predicates=preds,
+    conj_depth=2,
+    max_combos=20,
+)
+```
+
+`C(N, k)` grows fast — pass a small `predicates` list (typically the
+top-K of a prior sweep) and use `max_combos` as a guardrail.
+
+**Output**: `predicate, match, nonmatch, share` (sorted by match desc).
+The predicate string is the AND-joined SQL of the combination, ready
+to use as a `WHERE` clause or feed back into `partition_query`.
+
+---
+
 ## End-to-end example: discovering functional dependencies in a sales schema
 
 ```python
 import duckloop as duckdb
 
 con = duckdb.connect("warehouse.duckdb", read_only=True,
-                     memory_limit="8GB", threads=12)
+                     memory_limit="8GB", threads=8)
 
 # 1. Which single column already determines net_profit?
 single = con.search_attributes(
