@@ -1,1 +1,0 @@
-For each customer, sum (sale quantity − return quantity) × sale price for store sales that have at least one matching store return with reason description 'reason 28'. Output customer id and the sum.

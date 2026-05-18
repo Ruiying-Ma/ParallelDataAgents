@@ -1,1 +1,0 @@
-Compute the ratio of the number of web sales transactions whose sold-time falls in t_hour 8 or 9 (morning) to those whose t_hour falls in 19 or 20 (evening), for customers with household dependent count = 6 buying via web pages whose character count is between 5000 and 5200. Output the AM/PM ratio.

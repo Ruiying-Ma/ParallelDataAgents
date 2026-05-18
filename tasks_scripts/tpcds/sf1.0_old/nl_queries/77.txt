@@ -1,1 +1,0 @@
-Report the total sales (sum of ext_sales_price), total returns (sum of return amount), and net profit (sum of net_profit minus sum of net_loss) for all three sales channels over a 30-day period from 2000-08-23 to 2000-09-22. Roll up the results by channel and channel-specific identifier (store id for store sales, call center id for catalog sales, web page id for web sales).

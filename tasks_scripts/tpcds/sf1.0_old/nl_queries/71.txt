@@ -1,1 +1,0 @@
-Compute the total extended sales price by brand and time-of-day (hour, minute) across all three sales channels (web, catalog, store) for items with manager id 1 sold during 'breakfast' or 'dinner' meal time in November 1999. Sort by total sales price descending.

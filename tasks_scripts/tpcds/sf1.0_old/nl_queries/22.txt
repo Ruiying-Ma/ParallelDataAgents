@@ -1,1 +1,0 @@
-For each product name, brand, class, and category, calculate the average inventory quantity on hand over a 12-month period (d_month_seq from 1200 to 1211). Roll up the results by product name, brand, class, and category.

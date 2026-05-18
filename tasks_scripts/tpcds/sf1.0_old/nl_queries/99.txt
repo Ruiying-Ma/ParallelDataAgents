@@ -1,1 +1,0 @@
-For catalog-sales orders shipped during a 12-month period (d_month_seq 1200 to 1211), count orders bucketed by ship-time (ship date − sale date): up to 30 days, 31-60, 61-90, 91-120, and more than 120 days. Group by warehouse name (first 20 characters), ship-mode type, and call-center name (lowercased).

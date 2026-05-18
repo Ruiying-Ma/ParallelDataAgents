@@ -1,1 +1,0 @@
-Report the sum of store sales prices broken down by day of the week (Sunday through Saturday) for stores in time zone GMT offset -5 during the year 2000, grouped by store name and store id.

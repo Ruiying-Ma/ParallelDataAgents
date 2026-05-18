@@ -1,1 +1,0 @@
-For Monday store-sales tickets in 1999, 2000, or 2001 at 'large' stores (with 200-295 employees) made by customers with dependent count = 6 OR vehicle count > 2, list per ticket: customer last name, first name, store city (first 30 characters), ticket number, total coupon amount, and total net profit.

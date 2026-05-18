@@ -1,1 +1,0 @@
-Select the top revenue-generating brands and manufacturers (by total extended sales price) of items bought from stores in November 1998 with manager id 8, where the customer's zip code (first 5 digits) does not match the store's zip code.

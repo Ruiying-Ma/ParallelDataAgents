@@ -1,1 +1,0 @@
-Count distinct (customer last name, first name, date) tuples that appear in store_sales but do NOT appear in catalog_sales and do NOT appear in web_sales (i.e., 'store-only' shoppers on those dates), within a 12-month period (d_month_seq 1200-1211).

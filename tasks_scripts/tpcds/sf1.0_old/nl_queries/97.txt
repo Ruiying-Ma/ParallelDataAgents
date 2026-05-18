@@ -1,1 +1,0 @@
-Over a 12-month period (d_month_seq 1200 to 1211), build distinct (customer, item) pairs from store_sales (ssci) and from catalog_sales (csci). Full-outer-join the two on (customer, item) and report three counts: pairs that appear only in store sales (store_only), only in catalog sales (catalog_only), and in both store and catalog (store_and_catalog).

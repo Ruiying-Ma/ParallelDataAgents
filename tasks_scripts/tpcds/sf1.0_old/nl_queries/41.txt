@@ -1,1 +1,0 @@
-List the distinct product names of items from manufacturer ids 738 through 778 that share their manufacturer with at least one item matching one of 8 specific combinations of category (Women or Men), color, units, and size.

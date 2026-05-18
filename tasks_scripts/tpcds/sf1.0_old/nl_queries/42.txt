@@ -1,1 +1,0 @@
-For each year × item-category combination, calculate the total extended sales price of store transactions in November 2000 for items with manager id 1. Sort the results by the total sales price in descending order.

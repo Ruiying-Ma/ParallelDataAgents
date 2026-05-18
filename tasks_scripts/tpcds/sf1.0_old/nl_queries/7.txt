@@ -1,1 +1,0 @@
-Compute the average quantity, list price, coupon amount, and sales price for promotional items sold in stores in 2000 where the promotion is not offered by email or by an event. Restrict the results to male, single, college-educated customers.

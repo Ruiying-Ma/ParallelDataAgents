@@ -1,1 +1,0 @@
-Count customers grouped by gender, marital status, education status, purchase estimate, credit rating, dependent count, employed-dependent count, and college-dependent count, who live in 5 specified counties (Rush, Toole, Jefferson, Dona Ana, La Porte) and have purchased from stores AND from either the web or catalog channel during the first four months (January–April) of 2002.

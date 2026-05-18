@@ -1,1 +1,0 @@
-Count the number of distinct (customer last name, first name, date) tuples that appear in store_sales AND catalog_sales AND web_sales (i.e., the same customer name made purchases in all three channels on the same date), within a 12-month period (d_month_seq 1200–1211).

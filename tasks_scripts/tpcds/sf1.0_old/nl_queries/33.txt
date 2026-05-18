@@ -1,1 +1,0 @@
-Compute the monthly extended sales price total per manufacturer for items in the Electronics category, sold in May 1998 to customers in time zone GMT offset -5, summed across all three channels (store, catalog, web). Output manufacturer id and total sales (sum of extended sales prices), sorted by total sales.

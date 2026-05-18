@@ -1,6 +1,6 @@
 ## Task: Identify Materialized View Staleness
 
-Determine whether the materialized view described in `mat_view_name.txt`, which is generated from some unknown SQL query over the remaining tables in `db.duckdb` in this directory, is stale or not. That is, identify inconsistency between the materialized view and the remaining tables, if there is any.
+Determine whether the materialized view described in `mat_view.txt`, which is generated from some unknown SQL query over the remaining tables in `db.duckdb` in this directory, is stale or not. That is, identify inconsistency between the materialized view and the remaining tables, if there is any.
 
 A materialized view is stale if rerunning the unknown SQL query over the remaining tables generates a view with exactly the same schema but different data.
 
@@ -12,7 +12,7 @@ Determine whether the materialized view is stale or not.
 
 - You need to infer how the materialized view is generated (i.e., the SQL) by understanding the semantics of schemas and data in the database. The SQL should have **interpretable real-world meaning**.
 - You need to use the inferred SQL to validate your claim of whether the materialized view is stale or not
-- If the view is stale, you need to find the cause from the remaining tables and the affected stale entries in the view.
+- If the view is stale, you need to find the cause from the remaining tables and the affected stale data in the view.
 - All conclusions must be derived solely from the dataset. Do not rely on any external sources.
 
 ---
@@ -46,7 +46,7 @@ Suggested workflow:
     2. Sweep candidates
     3. Reevaluate the candidate set:
         - If no exact SQL is found, it is possible you have not joined enough tables or considered all semantically meaningful SQLs — expand the join and the query and retry.
-3. Validate your answer: confirm same view schema, confirm your determination of staleness, confirm the data that cause the staleness and the entries in the view that are affected, if stale.
+3. Validate your answer: confirm same view schema, confirm your determination of staleness, confirm the data that cause the staleness and the data in the view that are affected, if stale.
 
 ---
 
@@ -76,7 +76,7 @@ Before finalizing the answer:
 1. **Write a validation script** that ensures:
    - **Same schema**: the schema of the view generated from your SQL is the same as that of the materialized view.
    - **Validate staleness claim**: your claim about staleness is consistent with whether the generated view matches the materialized view or not.
-   - **If the view is stale — validate the identified cause and affected entries**: the rows produced by your SQL that differ from the materialized view match exactly the affected entries you identified, and those differences correspond to the causing data in the remaining tables.
+   - **If the view is stale — validate the identified cause and affected data**: the rows produced by your SQL that differ from the materialized view match exactly the affected data you identified, and those differences correspond to the causing data in the remaining tables.
 
 2. Validate your final candidate against this script.
 

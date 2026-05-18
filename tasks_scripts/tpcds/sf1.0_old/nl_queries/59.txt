@@ -1,1 +1,0 @@
-For each store and each pair of corresponding weeks 52 weeks apart (one in d_month_seq 1212-1223 and the other in 1224-1235), compute the ratio of weekly store sales price by day of the week (Sunday through Saturday) of the earlier week to the later week. Report store name, store id, the earlier week's sequence, and the seven day-by-day ratios.

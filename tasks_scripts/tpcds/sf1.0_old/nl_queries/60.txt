@@ -1,1 +1,0 @@
-Compute the total monthly extended sales price for items in the 'Music' category sold in September 1998 across all three sales channels (store, catalog, and web) to customers residing in time zone GMT offset -5. Group sales by item id (summed across channels) and sort the output by item id and total sales amount.

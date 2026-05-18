@@ -1,1 +1,0 @@
-Compute the net profit, by store name, for store sales in Q2 1998 where the store's zip-code prefix (first two digits) matches the prefix of any of 400 specified zip codes that also have more than 10 preferred customers residing there.

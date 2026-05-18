@@ -1,1 +1,0 @@
-Find customers and their detailed customer data who currently live in Georgia (GA) and who have returned items they bought on the web in 2002 for a total return amount more than 20% higher than the average customer's total return amount in the same return-address state. Order the output by customer detail columns.

@@ -1,1 +1,0 @@
-For all items with current price between $0.99 and $1.49, compute the total inventory quantity on hand in the 30-day period before 2000-03-11 and the 30-day period from 2000-03-11 onward. Group by warehouse and item, and report only those (warehouse, item) combinations where the ratio of after-period inventory to before-period inventory falls between 2/3 and 3/2.

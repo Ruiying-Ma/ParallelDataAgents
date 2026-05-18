@@ -1,1 +1,0 @@
-Compute the total extended discount amount on web sales of items from manufacturer 350 over a 90-day period from 2000-01-27 to 2000-04-26, including only sales whose extended discount exceeded 130% of the average extended discount for the same item over the same period.

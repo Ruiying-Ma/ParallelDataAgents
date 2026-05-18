@@ -1,1 +1,0 @@
-Report the total web sales price grouped by customer zip code and city, for sales in Q2 2001 where the customer's zip-code prefix (first 5 digits) is in 9 specific zip prefixes, OR the item's id matches one of 10 specific items (item_sk 2, 3, 5, 7, 11, 13, 17, 19, 23, 29).

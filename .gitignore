@@ -4,6 +4,12 @@ test/
 .history/
 claude_tasks/
 codex_tasks/
+tasks_scripts/
+validate/
+utils/
+skills_scripts/
+agents/
+tools/
 tasks_scripts/business
 tasks_scripts/ecommerce
 tasks_scripts/stockmarket
@@ -15,6 +21,8 @@ tasks_scripts/*.out*
 tasks_scripts/tpcds/*/*.duckdb
 tasks_scripts/tpcds/settings.local.json
 traces/
+duckloop/*/test*
+tpcds/databases/
 
 
 # Byte-compiled / optimized / DLL files

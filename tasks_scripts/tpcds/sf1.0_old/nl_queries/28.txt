@@ -1,1 +1,0 @@
-Calculate the average list price, count of non-null list prices, and count of distinct list prices for six store-sales buckets. Each bucket is defined by a quantity range (0-5, 6-10, 11-15, 16-20, 21-25, 26-30) AND at least one of: a list-price range, a coupon-amount range, or a wholesale-cost range (each range with bucket-specific bounds).

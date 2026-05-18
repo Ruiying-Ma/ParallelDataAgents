@@ -1,1 +1,0 @@
-For catalog sales of items with current price between $0.99 and $1.49, compute the net sales (catalog sales price minus refunded cash, with NULL refunds treated as 0) per warehouse state and item, separately for the 30-day period before 2000-03-11 and the 30-day period from 2000-03-11 onward. The full date range considered is 2000-02-10 to 2000-04-10.

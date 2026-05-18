@@ -1,1 +1,0 @@
-Compute the average quantity, list price, coupon amount, and sales price per item, for promotional items sold through the catalog channel in 2000 where the promotion was not offered by email or by an event. Restrict the results to male, single, college-educated customers.

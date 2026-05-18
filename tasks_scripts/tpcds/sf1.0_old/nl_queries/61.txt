@@ -1,1 +1,0 @@
-Compute the total store-sales extended price from promotions (where the promotion channel is direct-mail, email, or TV), the total store-sales extended price overall, and their ratio (promotions / total × 100), restricted to category 'Jewelry' in November 1998, with both the customer and the store in time zone GMT offset -5.

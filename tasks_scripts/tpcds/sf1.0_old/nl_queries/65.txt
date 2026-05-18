@@ -1,1 +1,0 @@
-For each store over a 12-month period (d_month_seq 1176 to 1187), report items whose total store-sales revenue is at most 10% of the average store-sales revenue per item in that store. Output store name, item description, the item's revenue, current price, wholesale cost, and brand.
