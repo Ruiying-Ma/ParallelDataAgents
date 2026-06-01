@@ -37,6 +37,7 @@ duckloop_readmes/test*
 duckloop_readmes/*.md
 tasks/sale_contribution_exceptions
 tasks/item_temporal_gap_similarity
+tasks/brainstorm*
 
 
 # Byte-compiled / optimized / DLL files
