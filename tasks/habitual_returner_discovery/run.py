@@ -7,13 +7,18 @@ Creates a project folder containing:
                        habitual_returner_labels table injected from the
                        ground-truth labelling query
     task.md          — task description (vanilla or duckloop variant)
-    duckloop.py      — duckloop helper (duckloop mode only)
-    duckloop_readme.md — duckloop usage guide (duckloop mode only)
+
+When ``--mode duckloop`` is selected, ``runner.run_task`` additionally
+assembles a ``duckloop/`` package and ``duckloop_readme.md`` into the
+project directory based on the ``--materialize`` / ``--parallel`` /
+``--sample`` flags. See ``tasks/runner.py``.
 
 The original base_sf{sf}.duckdb is never modified.
 
 Usage:
     python run.py --mode <vanilla|duckloop> --sf <sf> --model <model> --run_id <id>
+                  [--materialize temp_table|perm_table]
+                  [--parallel batched] [--sample multi_ratio]
                   [--interactive]
 """
 import shutil
@@ -26,7 +31,6 @@ from runner import REPO_ROOT, PROJECTS_DIR, run_task
 
 TASK_NAME  = "habitual_returner_discovery"
 TASK_DIR   = Path(__file__).parent
-DUCKLOOP_DIR = TASK_DIR / "duckloop"
 
 LABEL_SQL = TASK_DIR / "habitual_returner_label.sql"
 
@@ -77,21 +81,12 @@ def setup(project_dir: Path, mode: str, sf: str) -> None:
         raise FileNotFoundError(f"Task file not found: {task_src}")
     shutil.copy2(task_src, project_dir / "task.md")
 
-    # ── duckloop assets (duckloop mode only) ───────────────────────────────────
-    if mode == "duckloop":
-        dl_py  = DUCKLOOP_DIR / "duckloop.py"
-        dl_readme = DUCKLOOP_DIR / "README.md"
-        if not dl_py.exists():
-            raise FileNotFoundError(f"duckloop.py not found: {dl_py}")
-        shutil.copy2(dl_py,     project_dir / "duckloop.py")
-        shutil.copy2(dl_readme, project_dir / "duckloop_readme.md")
-
 
 if __name__ == "__main__":
     run_task(
         task_name    = TASK_NAME,
         setup_fn     = setup,
         valid_modes  = ["vanilla", "duckloop"],
-        result_files = ["best_pattern.sql"],
+        result_files = ["best_pattern.sql", "pattern_search.py"],
         description  = __doc__,
     )
