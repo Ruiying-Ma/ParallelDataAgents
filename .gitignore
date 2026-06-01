@@ -36,6 +36,7 @@ duckloop_events.jsonl
 duckloop_readmes/test*
 duckloop_readmes/*.md
 tasks/sale_contribution_exceptions
+tasks/item_temporal_gap_similarity
 
 
 # Byte-compiled / optimized / DLL files
