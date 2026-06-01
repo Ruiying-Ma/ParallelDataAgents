@@ -305,7 +305,12 @@ def _make_telemetry_env(port: int) -> dict:
 
 # ── Claude Code settings ───────────────────────────────────────────────────────
 
-def _build_settings(project_dir: Path, port: int | None = None) -> str:
+def _build_settings(
+    project_dir: Path,
+    port: int | None = None,
+    bash_default_timeout_ms: int | None = None,
+    bash_max_timeout_ms: int | None = None,
+) -> str:
     abs_glob         = str(project_dir.resolve()) + "/**"
     duckloop_glob    = str(project_dir.resolve()) + "/duckloop/**"
 
@@ -338,8 +343,20 @@ def _build_settings(project_dir: Path, port: int | None = None) -> str:
             "deny": deny_list,
         },
     }
+    # Project-local env passed to Claude Code. ``BASH_DEFAULT_TIMEOUT_MS`` /
+    # ``BASH_MAX_TIMEOUT_MS`` set the per-command timeout — the deadline at
+    # which a foreground command is pushed to background (in ``claude -p``
+    # assistant mode). DEFAULT applies when the model gives no explicit
+    # ``timeout``; MAX caps the largest ``timeout`` the model may request.
+    env: dict = {}
     if port is not None:
-        settings["env"] = _make_telemetry_env(port)
+        env.update(_make_telemetry_env(port))
+    if bash_default_timeout_ms is not None:
+        env["BASH_DEFAULT_TIMEOUT_MS"] = str(bash_default_timeout_ms)
+    if bash_max_timeout_ms is not None:
+        env["BASH_MAX_TIMEOUT_MS"] = str(bash_max_timeout_ms)
+    if env:
+        settings["env"] = env
 
     return json.dumps(settings)
 
@@ -486,6 +503,22 @@ def run_task(
     parser.add_argument("--interactive", action="store_true",
                         help="Set up the project and print the launch command; do not run Claude")
 
+    # ── Bash timeout / foreground→background threshold ────────────────────────
+    # Both are injected into the project's .claude/settings.json ``env``. A
+    # foreground command is moved to background (in ``claude -p`` mode) when it
+    # reaches its effective timeout. DEFAULT is the deadline used when the model
+    # passes no ``timeout``; MAX is the ceiling on a model-requested ``timeout``.
+    # Set both to the same value for a single hard threshold. Omit either to let
+    # Claude Code use its built-in default (DEFAULT=120000, MAX=600000).
+    parser.add_argument("--bash-default-timeout-ms", type=int, default=None,
+                        help="BASH_DEFAULT_TIMEOUT_MS: default per-command "
+                             "timeout / fg→bg push threshold in ms "
+                             "(Claude Code default 120000). Omit to leave unset.")
+    parser.add_argument("--bash-max-timeout-ms", type=int, default=None,
+                        help="BASH_MAX_TIMEOUT_MS: ceiling on a model-requested "
+                             "per-command timeout in ms (Claude Code default "
+                             "600000). Omit to leave unset.")
+
     # ── duckloop variant flags (only relevant when --mode duckloop) ───────────
     # Omitting a flag keeps that axis at the dumb default.
     parser.add_argument(
@@ -524,6 +557,25 @@ def run_task(
         parser.error(
             "--materialize / --parallel / --sample / --primitives are only "
             "valid with --mode duckloop"
+        )
+
+    # Sanity: reject non-positive timeouts and warn on an ineffective ceiling.
+    # Claude Code computes the effective max as max(BASH_MAX, BASH_DEFAULT), so
+    # a MAX below DEFAULT is silently raised to DEFAULT — flag it rather than
+    # let it confuse experiments.
+    for flag, val in (("--bash-default-timeout-ms", args.bash_default_timeout_ms),
+                      ("--bash-max-timeout-ms",     args.bash_max_timeout_ms)):
+        if val is not None and val <= 0:
+            parser.error(f"{flag} must be a positive integer (ms)")
+    if (
+        args.bash_default_timeout_ms is not None
+        and args.bash_max_timeout_ms is not None
+        and args.bash_max_timeout_ms < args.bash_default_timeout_ms
+    ):
+        print(
+            f"[warn] --bash-max-timeout-ms ({args.bash_max_timeout_ms}) is below "
+            f"--bash-default-timeout-ms ({args.bash_default_timeout_ms}); Claude "
+            f"Code will raise the effective max to the default."
         )
 
     timestamp   = datetime.now().strftime("%y%m%d_%H%M%S")
@@ -565,7 +617,11 @@ def run_task(
         settings_path = project_dir / ".claude" / "settings.json"
         settings_path.parent.mkdir(exist_ok=True)
         with open(settings_path, "w") as f:
-            json.dump(json.loads(_build_settings(project_dir, port)), f, indent=2)
+            json.dump(json.loads(_build_settings(
+                project_dir, port,
+                bash_default_timeout_ms=args.bash_default_timeout_ms,
+                bash_max_timeout_ms=args.bash_max_timeout_ms,
+            )), f, indent=2)
         cmd = f"cd {project_dir} && claude --model {args.model} --permission-mode dontAsk"
         print(f"\n[interactive] project ready: {project_dir}")
         print(f"\n[interactive] OTLP port: {port} (start your collector before launching)")
@@ -592,7 +648,11 @@ def run_task(
         **_make_telemetry_env(port),
         **({"ANTHROPIC_API_KEY": api_key} if api_key else {}),
     }
-    settings   = _build_settings(project_dir, port)
+    settings   = _build_settings(
+        project_dir, port,
+        bash_default_timeout_ms=args.bash_default_timeout_ms,
+        bash_max_timeout_ms=args.bash_max_timeout_ms,
+    )
     session_id = str(uuid.uuid4())
     start_time = datetime.now(tz=timezone.utc)
 
