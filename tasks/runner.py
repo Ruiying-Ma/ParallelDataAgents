@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""
+Shared runner infrastructure for ParallelAgents tasks.
+
+Task-specific run.py scripts call run_task() from this module.
+They are responsible only for populating the project directory
+(copying files, injecting synthetic data, etc.).
+
+Public API
+----------
+    REPO_ROOT     : Path  — repository root (tasks/../)
+    PROJECTS_DIR  : Path  — ~/paragent_projects/
+
+    run_task(
+        task_name    : str,
+        setup_fn     : Callable[[Path, str, str], None],
+        valid_modes  : list[str],
+        result_files : list[str],
+        prompt       : str = "Complete the task described in task.md.",
+        description  : str = "",
+    )
+
+setup_fn signature
+------------------
+    setup_fn(project_dir: Path, mode: str, sf: str) -> None
+
+    Called after the project directory is created.  The function must
+    populate project_dir with whatever the task needs (db, task.md, …).
+"""
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Callable
+
+REPO_ROOT       = Path(__file__).parent.parent   # tasks/../  →  ParallelAgents/
+PROJECTS_DIR    = Path.home() / "paragent_projects"
+FLUSH_WAIT_SECS = 7
+
+# ── duckloop assembly registry ─────────────────────────────────────────────────
+# Each component (axis) ships one or more files. ``default`` and each
+# entry under ``variances`` is a {filename → source path} map; assembly
+# copies every (filename, source) pair under the selected entry into
+# the agent's ``duckloop/`` directory. Most axes only swap one file,
+# but some swap several: the parallel axis ships BOTH ``_chunker.py``
+# and ``_loop.py``, and the sample ``tunable_ratio`` / ``direct_ratio``
+# variants ship both ``_sample.py`` and ``_loop.py`` — they change
+# ``loop()``'s signature to expose ``sample_ratio``, which the other
+# sample variants do not.
+#
+# Axes that share a filename (here, ``_loop.py`` is shipped by both the
+# parallel and sample axes) are resolved by ``build_duckloop_package``'s
+# fixed apply order — see ``_DUCKLOOP_AXIS_ORDER`` there.
+#
+# To add a new variance: add an entry under ``variances`` and extend
+# the matching argparse choices below.
+_DUCKLOOP_AXES = {
+    "materialize": {
+        "default": {
+            "_materialize.py": REPO_ROOT / "duckloop" / "_materialize.py",
+        },
+        "variances": {
+            "temp_table": {
+                "_materialize.py": REPO_ROOT / "duckloop_variants" / "loop_materialize" / "temp_table" / "_materialize.py",
+            },
+            "perm_table": {
+                "_materialize.py": REPO_ROOT / "duckloop_variants" / "loop_materialize" / "perm_table" / "_materialize.py",
+            },
+        },
+    },
+    "parallel": {
+        "default": {
+            "_chunker.py": REPO_ROOT / "duckloop" / "_chunker.py",
+            "_loop.py":    REPO_ROOT / "duckloop" / "_loop.py",
+        },
+        "variances": {
+            "batched": {
+                "_chunker.py": REPO_ROOT / "duckloop_variants" / "loop_parallel" / "batched" / "_chunker.py",
+                "_loop.py":    REPO_ROOT / "duckloop_variants" / "loop_parallel" / "batched" / "_loop.py",
+            },
+        },
+    },
+    "sample": {
+        "default": {
+            "_sample.py": REPO_ROOT / "duckloop" / "_sample.py",
+        },
+        "variances": {
+            "multi_ratio": {
+                "_sample.py": REPO_ROOT / "duckloop_variants" / "loop_sampled" / "multi_ratio" / "_sample.py",
+            },
+            "tunable_ratio": {
+                "_sample.py": REPO_ROOT / "duckloop_variants" / "loop_sampled" / "tunable_ratio" / "_sample.py",
+                "_loop.py":   REPO_ROOT / "duckloop_variants" / "loop_sampled" / "tunable_ratio" / "_loop.py",
+            },
+            "direct_ratio": {
+                "_sample.py": REPO_ROOT / "duckloop_variants" / "loop_sampled" / "direct_ratio" / "_sample.py",
+                "_loop.py":   REPO_ROOT / "duckloop_variants" / "loop_sampled" / "direct_ratio" / "_loop.py",
+            },
+        },
+    },
+}
+
+# Order in which axes are applied during assembly. When two axes ship a
+# file of the same name, the LATER axis wins. ``sample`` is applied after
+# ``parallel`` so that the ``tunable_ratio`` ``_loop.py`` (which exposes
+# ``sample_ratio``) overrides the parallel axis's ``_loop.py``. This is
+# safe because ``tunable_ratio``'s ``_loop.py`` is chunker-agnostic — it
+# calls ``_chunker.make_chunks`` generically — so it composes with the
+# ``batched`` parallel variant's ``_chunker.py`` (batched chunks +
+# tunable sampling + streaming all work together).
+_DUCKLOOP_AXIS_ORDER = ("materialize", "parallel", "sample")
+
+# Files always copied verbatim from duckloop/ regardless of variant choice.
+# ``_log.py`` ships always: timing logging is always-on and writes to the
+# agent's project folder (it is not exposed in the loop() API).
+_DUCKLOOP_ALWAYS_FILES = ("__init__.py", "_render.py", "_util.py", "_log.py")
+
+# High-level primitives: name → subpackage directory inside ``duckloop/``.
+# Selected via ``--primitives``. Default is no primitives (low-level
+# ``loop`` / ``loop_sql`` only). ``duckloop/__init__.py`` tolerates a
+# missing subpackage, so omitting all primitives is a valid build.
+_DUCKLOOP_PRIMITIVES = {
+    "fd": REPO_ROOT / "duckloop" / "functional_dependency",
+}
+
+_RESOURCE_FIELDS = frozenset({
+    "host.arch", "os.type", "os.version", "service.name", "service.version",
+    "wsl.version", "terminal.type", "session.id",
+})
+_UNSAFE_FIELDS = frozenset({
+    "organization.id", "user.email", "user.account_uuid", "user.account_id",
+})
+
+_PROMPT_DEFAULT = "Complete the task described in task.md."
+
+
+# ── OTLP helpers ──────────────────────────────────────────────────────────────
+
+def find_free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("localhost", 0))
+        return s.getsockname()[1]
+
+
+def _ns_to_iso(ns_str: str) -> str:
+    try:
+        return datetime.fromtimestamp(int(ns_str) / 1e9, tz=timezone.utc).isoformat()
+    except Exception:
+        return ""
+
+
+def _extract_value(v: dict):
+    for key in ("stringValue", "intValue", "doubleValue", "boolValue", "arrayValue"):
+        if key in v:
+            val = v[key]
+            if key == "intValue":
+                return int(val)
+            if key == "doubleValue":
+                return float(val)
+            if key == "arrayValue":
+                return [_extract_value(item) for item in val.get("values", [])]
+            return val
+    return None
+
+
+def _parse_attrs(attrs: list) -> dict:
+    return {a["key"]: _extract_value(a["value"]) for a in (attrs or [])}
+
+
+def _parse_body(body: dict):
+    return _extract_value(body) if body else None
+
+
+def _make_handler(records: list, resource_info: dict):
+    class OTLPHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path == "/v1/traces":
+                self._handle_traces()
+            elif self.path == "/v1/logs":
+                self._handle_logs()
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def _read_json(self):
+            length = int(self.headers.get("Content-Length", 0))
+            return json.loads(self.rfile.read(length))
+
+        def _ok(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def _handle_traces(self):
+            try:
+                data = self._read_json()
+                for rs in data.get("resourceSpans", []):
+                    resource_attrs = _parse_attrs(rs.get("resource", {}).get("attributes", []))
+                    if not resource_info:
+                        resource_info.update({
+                            k: v for k, v in resource_attrs.items()
+                            if k not in _UNSAFE_FIELDS
+                        })
+                    for ss in rs.get("scopeSpans", []):
+                        for span in ss.get("spans", []):
+                            start_ns = span.get("startTimeUnixNano", "0")
+                            end_ns   = span.get("endTimeUnixNano",   "0")
+                            span_attrs = {
+                                k: v for k, v in _parse_attrs(span.get("attributes", [])).items()
+                                if k not in _RESOURCE_FIELDS and k not in _UNSAFE_FIELDS
+                            }
+                            events = [
+                                {
+                                    "name": e.get("name"),
+                                    "time": _ns_to_iso(e.get("timeUnixNano", "0")),
+                                    **_parse_attrs(e.get("attributes", [])),
+                                }
+                                for e in span.get("events", [])
+                            ]
+                            record = {
+                                "recordType":   "span",
+                                "name":         span.get("name"),
+                                "traceId":      span.get("traceId"),
+                                "spanId":       span.get("spanId"),
+                                "parentSpanId": span.get("parentSpanId", ""),
+                                "startTime":    _ns_to_iso(start_ns),
+                                "endTime":      _ns_to_iso(end_ns),
+                                "durationMs":   round((int(end_ns) - int(start_ns)) / 1e6, 2),
+                                **span_attrs,
+                            }
+                            if events:
+                                record["events"] = events
+                            records.append(record)
+                self._ok()
+            except Exception as e:
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(str(e).encode())
+
+        def _handle_logs(self):
+            try:
+                data = self._read_json()
+                for rl in data.get("resourceLogs", []):
+                    resource_attrs = _parse_attrs(rl.get("resource", {}).get("attributes", []))
+                    if not resource_info:
+                        resource_info.update({
+                            k: v for k, v in resource_attrs.items()
+                            if k not in _UNSAFE_FIELDS
+                        })
+                    for sl in rl.get("scopeLogs", []):
+                        for lr in sl.get("logRecords", []):
+                            log_attrs = {
+                                k: v for k, v in _parse_attrs(lr.get("attributes", [])).items()
+                                if k not in _RESOURCE_FIELDS and k not in _UNSAFE_FIELDS
+                            }
+                            record = {
+                                "recordType": "log",
+                                "time":       _ns_to_iso(lr.get("timeUnixNano", "0")),
+                                "body":       _parse_body(lr.get("body", {})),
+                                **log_attrs,
+                            }
+                            records.append(record)
+                self._ok()
+            except Exception as e:
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(str(e).encode())
+
+        def log_message(self, fmt, *args):
+            pass
+
+    return OTLPHandler
+
+
+# ── telemetry env ──────────────────────────────────────────────────────────────
+
+def _make_telemetry_env(port: int) -> dict:
+    return {
+        "CLAUDE_CODE_ENABLE_TELEMETRY":          "1",
+        "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA":   "1",
+        "OTEL_TRACES_EXPORTER":                  "otlp",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL":    "http/json",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT":    f"http://localhost:{port}/v1/traces",
+        "OTEL_TRACES_EXPORT_INTERVAL":           "2000",
+        "OTEL_LOGS_EXPORTER":                    "otlp",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL":      "http/json",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":      f"http://localhost:{port}/v1/logs",
+        "OTEL_LOGS_EXPORT_INTERVAL":             "2000",
+        "OTEL_LOG_USER_PROMPTS":                 "1",
+        "OTEL_LOG_TOOL_DETAILS":                 "1",
+        "OTEL_LOG_TOOL_CONTENT":                 "1",
+        "OTEL_LOG_RAW_API_BODIES":               "1",
+    }
+
+
+# ── Claude Code settings ───────────────────────────────────────────────────────
+
+def _build_settings(project_dir: Path, port: int | None = None) -> str:
+    abs_glob         = str(project_dir.resolve()) + "/**"
+    duckloop_glob    = str(project_dir.resolve()) + "/duckloop/**"
+
+    ban_folder_list = [
+        "/" + str(Path.home() / "paragent_projects/projects"),
+        "/" + str(Path.home() / "paragent_projects/.history"),
+    ]
+    for p in Path.home().iterdir():
+        if p.is_dir() and p.name != "paragent_projects":
+            ban_folder_list.append(f"/{str(p.resolve())}/**")
+
+    deny_list = ["AskUserQuestion"]
+    for op in ("Read", "Glob", "Grep"):
+        deny_list += [f"{op}({folder})" for folder in ban_folder_list]
+    # duckloop/ is read-only: the agent may import it but must not modify it.
+    for op in ("Write", "Edit", "NotebookEdit"):
+        deny_list.append(f"{op}(/{duckloop_glob})")
+
+    settings: dict = {
+        "permissions": {
+            "allow": [
+                f"Write(/{abs_glob})",
+                f"Edit(/{abs_glob})",
+                f"NotebookEdit(/{abs_glob})",
+                "Bash(*)",
+                "Monitor(*)",
+                "Skill(*)",
+                "ExitPlanMode",
+            ],
+            "deny": deny_list,
+        },
+    }
+    if port is not None:
+        settings["env"] = _make_telemetry_env(port)
+
+    return json.dumps(settings)
+
+
+# ── Claude Code native trace ───────────────────────────────────────────────────
+
+def _copy_cc_trace(project_dir: Path, dst: Path) -> bool:
+    """Copy the most-recent Claude Code conversation .jsonl from ~/.claude/projects/<encoded>/."""
+    encoded = str(project_dir.resolve()).replace("/", "-")
+    cc_dir  = Path.home() / ".claude" / "projects" / encoded
+    if not cc_dir.exists():
+        print(f"[trace] CC projects dir not found: {cc_dir}")
+        return False
+    jsonl_files = sorted(cc_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not jsonl_files:
+        print(f"[trace] no .jsonl files in {cc_dir}")
+        return False
+    shutil.copy2(jsonl_files[0], dst)
+    print(f"[trace] CC trace -> {dst}")
+    return True
+
+
+# ── archive ────────────────────────────────────────────────────────────────────
+
+def build_duckloop_package(
+    dest_dir: Path,
+    *,
+    materialize: str | None        = None,
+    parallel:    str | None        = None,
+    sample:      str | None        = None,
+    primitives:  list[str] | None  = None,
+) -> dict:
+    """Assemble a ``duckloop/`` package inside ``dest_dir``.
+
+    For each axis, copy either the dumb default file or the chosen
+    variant file under the dumb file's name. The resulting tree
+    contains EXACTLY ONE file per axis — variants that were not picked
+    do not appear.
+
+    ``primitives`` is a list of high-level primitive names to include
+    (e.g. ``["fd"]``). Each named primitive's subpackage is copied into
+    ``duckloop/``. Omitting a primitive means its subpackage is NOT
+    shipped — ``duckloop/__init__.py`` is written so an absent primitive
+    silently skips its method attachments.
+
+    Returns a dict describing the active configuration (for logging).
+    """
+    src_root = REPO_ROOT / "duckloop"
+    dst_root = dest_dir / "duckloop"
+    if dst_root.exists():
+        raise FileExistsError(f"{dst_root} already exists")
+    dst_root.mkdir(parents=True)
+
+    for name in _DUCKLOOP_ALWAYS_FILES:
+        shutil.copy2(src_root / name, dst_root / name)
+
+    chosen = {"materialize": materialize, "parallel": parallel, "sample": sample}
+    active = {}
+    # Apply axes in a fixed order so that when two axes ship a file of the
+    # same name (e.g. both ``parallel`` and the sample ``tunable_ratio``
+    # variant ship ``_loop.py``), the later axis deterministically wins.
+    # ``provenance`` records which axis last wrote each file, for logging
+    # and so the override is never silent.
+    provenance: dict[str, str] = {}
+    for axis in _DUCKLOOP_AXIS_ORDER:
+        choice = chosen[axis]
+        info = _DUCKLOOP_AXES[axis]
+        if choice and choice in info["variances"]:
+            file_map = info["variances"][choice]
+            active[axis] = choice
+        else:
+            file_map = info["default"]
+            active[axis] = "dumb"
+        for filename, src_file in file_map.items():
+            if filename in provenance and provenance[filename] != axis:
+                print(
+                    f"[duckloop] {filename}: {axis}={active[axis]} overrides "
+                    f"{provenance[filename]} (later axis wins)"
+                )
+            shutil.copy2(src_file, dst_root / filename)
+            provenance[filename] = axis
+
+    primitives = list(primitives or [])
+    for name in primitives:
+        src_pkg = _DUCKLOOP_PRIMITIVES[name]
+        shutil.copytree(
+            src_pkg,
+            dst_root / src_pkg.name,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "test_*.py"),
+        )
+    active["primitives"] = primitives or ["none"]
+
+    sys.path.insert(0, str(REPO_ROOT))
+    from duckloop_readmes.duckloop_readme import generate_readme
+    (dest_dir / "duckloop_readme.md").write_text(generate_readme(active))
+
+    return active
+
+
+def _archive_project_dir(project_dir: Path):
+    archive_dir = PROJECTS_DIR / "archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    dst = archive_dir / project_dir.name
+    shutil.move(str(project_dir), str(dst))
+    print(f"[archive] {project_dir.name} -> {dst}")
+
+
+# ── public entry point ─────────────────────────────────────────────────────────
+
+def run_task(
+    task_name: str,
+    setup_fn: Callable[[Path, str, str], None],
+    valid_modes: list[str],
+    result_files: list[str],
+    prompt: str = _PROMPT_DEFAULT,
+    description: str = "",
+):
+    """
+    Parse CLI arguments, create the project directory, run Claude Code, and
+    save traces + result files.
+
+    Parameters
+    ----------
+    task_name    : Used for the project folder name and the results path.
+    setup_fn     : Called as setup_fn(project_dir, mode, sf).  Must populate
+                   project_dir with db.duckdb, task.md, and any other assets.
+    valid_modes  : Allowed values for --mode.
+    result_files : File names (relative to project_dir) to copy into the
+                   results directory after the run.
+    prompt       : Initial prompt sent to Claude Code.
+    description  : Optional argparse description string.
+    """
+    parser = argparse.ArgumentParser(
+        description=description,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--mode", required=True, choices=valid_modes)
+    parser.add_argument("--sf", required=True,
+                        help="TPC-DS scale factor (e.g. 1, 10)")
+    parser.add_argument("--model", default="sonnet",
+                        help="Claude model slug (e.g. sonnet, opus, haiku)")
+    parser.add_argument("--run_id", default=None,
+                        help="Run ID for the output path (required in non-interactive mode)")
+    parser.add_argument("--interactive", action="store_true",
+                        help="Set up the project and print the launch command; do not run Claude")
+
+    # ── duckloop variant flags (only relevant when --mode duckloop) ───────────
+    # Omitting a flag keeps that axis at the dumb default.
+    parser.add_argument(
+        "--materialize", default=None,
+        choices=list(_DUCKLOOP_AXES["materialize"]["variances"].keys()),
+        help="Materialization variant (--mode duckloop only). Omit for no materialization.",
+    )
+    parser.add_argument(
+        "--parallel", default=None,
+        choices=list(_DUCKLOOP_AXES["parallel"]["variances"].keys()),
+        help="Parallelism variant (--mode duckloop only). Omit for no parallelism.",
+    )
+    parser.add_argument(
+        "--sample", default=None,
+        choices=list(_DUCKLOOP_AXES["sample"]["variances"].keys()),
+        help="Sampling variant (--mode duckloop only). Omit for no sampling.",
+    )
+    parser.add_argument(
+        "--primitives", nargs="*", default=[],
+        choices=list(_DUCKLOOP_PRIMITIVES.keys()),
+        metavar="PRIMITIVE",
+        help=("High-level primitive subpackages to ship (--mode duckloop "
+              "only). Omit for low-level loop/loop_sql only. Repeat "
+              "values to include multiple primitives, e.g. "
+              "``--primitives fd``."),
+    )
+
+    args = parser.parse_args()
+
+    # Sanity: variant + primitive flags only apply when --mode duckloop.
+    # Reject combos like ``--mode vanilla --materialize temp_table`` so a
+    # typo can't be silently ignored.
+    if args.mode != "duckloop" and (
+        args.materialize or args.parallel or args.sample or args.primitives
+    ):
+        parser.error(
+            "--materialize / --parallel / --sample / --primitives are only "
+            "valid with --mode duckloop"
+        )
+
+    timestamp   = datetime.now().strftime("%y%m%d_%H%M%S")
+    folder_name = f"{task_name}_{args.mode}_sf{args.sf}_{args.model}_{timestamp}"
+    project_dir = PROJECTS_DIR / folder_name
+    project_dir.mkdir(parents=True, exist_ok=False)
+    print(f"[setup] {project_dir}")
+
+    setup_fn(project_dir, args.mode, args.sf)
+
+    prompt = (
+        prompt
+        + "\n\nCONSTRAINT: Every single tool call (i.e., every step you take) "
+        "must invoke Python — e.g., `python <script>.py`, `python -c '...'`, "
+        "or any other valid way of running Python code. "
+        "You are NOT allowed to run bare shell commands, bash scripts, or any "
+        "non-Python executable. If you need to do anything — read files, "
+        "process data, call APIs — do it through Python. No exceptions."
+    )
+
+    if args.mode == "duckloop":
+        active = build_duckloop_package(
+            project_dir,
+            materialize=args.materialize,
+            parallel=args.parallel,
+            sample=args.sample,
+            primitives=args.primitives,
+        )
+        print(f"[duckloop] active config: {active}")
+        prompt = (
+            prompt
+            + "\n\nIMPORTANT: The `duckloop/` directory is a read-only library. "
+            "You may import and use it, but you must not create, edit, or delete "
+            "any files inside it."
+        )
+
+    if args.interactive:
+        port = find_free_port()
+        settings_path = project_dir / ".claude" / "settings.json"
+        settings_path.parent.mkdir(exist_ok=True)
+        with open(settings_path, "w") as f:
+            json.dump(json.loads(_build_settings(project_dir, port)), f, indent=2)
+        cmd = f"cd {project_dir} && claude --model {args.model} --permission-mode dontAsk"
+        print(f"\n[interactive] project ready: {project_dir}")
+        print(f"\n[interactive] OTLP port: {port} (start your collector before launching)")
+        print(f"\n[interactive] launch command:\n  {cmd}")
+        print(f"\n[interactive] initial prompt:\n  {prompt}")
+        return
+
+    if args.run_id is None:
+        print("[error] --run_id is required in non-interactive mode")
+        sys.exit(1)
+
+    port          = find_free_port()
+    records: list       = []
+    resource_info: dict = {}
+    server = HTTPServer(("localhost", port), _make_handler(records, resource_info))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not api_key:
+        print("[warn] ANTHROPIC_API_KEY not set — will use Claude Code account credits")
+
+    env = {
+        **os.environ,
+        **_make_telemetry_env(port),
+        **({"ANTHROPIC_API_KEY": api_key} if api_key else {}),
+    }
+    settings   = _build_settings(project_dir, port)
+    session_id = str(uuid.uuid4())
+    start_time = datetime.now(tz=timezone.utc)
+
+    print(
+        f"[run] task={task_name} mode={args.mode} sf={args.sf} "
+        f"model={args.model} run_id={args.run_id} (OTLP port={port})"
+    )
+    proc = subprocess.Popen(
+        [
+            "claude", "-p", prompt,
+            "--permission-mode", "dontAsk",
+            "--model", args.model,
+            "--no-session-persistence",
+            "--session-id", session_id,
+            "--settings", settings,
+        ],
+        cwd=project_dir,
+        env=env,
+    )
+    proc.wait()
+
+    exit_code = proc.returncode
+    end_time  = datetime.now(tz=timezone.utc)
+    print(f"[run] complete (exit {exit_code}), waiting {FLUSH_WAIT_SECS}s for flush...")
+    time.sleep(FLUSH_WAIT_SECS)
+    server.shutdown()
+
+    # ── save results ───────────────────────────────────────────────────────────
+    results_dir   = REPO_ROOT / "results" / task_name
+    trace_dst_dir = results_dir / f"{args.mode}_sf{args.sf}" / args.model / f"run_{args.run_id}"
+    trace_dst_dir.mkdir(parents=True, exist_ok=True)
+
+    for fname in result_files:
+        src = project_dir / fname
+        if src.exists():
+            shutil.copy2(src, trace_dst_dir / fname)
+            print(f"[result] -> {trace_dst_dir / fname}")
+        else:
+            print(f"[result] WARNING: {fname} not found in {project_dir}")
+
+    metadata = {
+        "recordType": "metadata",
+        "run_id":     args.run_id,
+        "session_id": session_id,
+        "task":       task_name,
+        "mode":       args.mode,
+        "sf":         args.sf,
+        "model":      args.model,
+        "folder":     str(project_dir.resolve()),
+        "prompt":     prompt,
+        "start_time": start_time.isoformat(),
+        "end_time":   end_time.isoformat(),
+        "duration_s": round((end_time - start_time).total_seconds(), 2),
+        "exit_code":  exit_code,
+        **resource_info,
+    }
+
+    trace_dst = trace_dst_dir / "raw_trace.jsonl"
+    with open(trace_dst, "w") as f:
+        f.write(json.dumps(metadata) + "\n")
+        for record in sorted(records, key=lambda r: r.get("startTime") or r.get("time") or ""):
+            f.write(json.dumps(record) + "\n")
+
+    span_count = sum(1 for r in records if r["recordType"] == "span")
+    log_count  = sum(1 for r in records if r["recordType"] == "log")
+    print(f"[trace] {span_count} spans + {log_count} logs -> {trace_dst}")
+
+    _copy_cc_trace(project_dir, project_dir / "raw_trace.jsonl")
+
+    _archive_project_dir(project_dir)
+    sys.exit(exit_code)
