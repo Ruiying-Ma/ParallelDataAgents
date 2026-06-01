@@ -15,9 +15,14 @@ component modules' docstrings, not here. Content is emitted conditionally:
                        parallel batches automatically.
   * ``materialize`` — ``temp_table`` / ``perm_table`` add the "reuse
                        expensive work with prefix" guidance.
-  * ``sample``      — ``multi_ratio`` makes ``loop`` a streaming generator,
-                       adds the "read results as they stream" guidance, and
-                       lets ``prefix`` name an existing table to sample.
+  * ``sample``      — ``multi_ratio`` / ``tunable_ratio`` / ``direct_ratio``
+                       make ``loop`` a streaming generator, add the "read
+                       results as they stream" guidance, and let ``prefix``
+                       name an existing table to sample. ``tunable_ratio``
+                       and ``direct_ratio`` additionally document the
+                       ``sample_ratio`` knob on ``loop`` (``tunable_ratio``
+                       runs a ``0.1`` preview pass first; ``direct_ratio``
+                       runs a single pass at ``sample_ratio``).
 
 When any optimization is active, a config-aware "Using duckloop
 efficiently" section lists usage tips.
@@ -36,12 +41,23 @@ def _flags(active: dict) -> dict:
     """Decode an ``active`` dict into convenient booleans."""
     primitives = [p for p in (active.get("primitives") or []) if p != "none"]
     materialize = active.get("materialize", "dumb")
+    sample = active.get("sample", "dumb")
     return {
         "has_fd":      "fd" in primitives,
         "has_batched": active.get("parallel", "dumb") == "batched",
         "is_temp":     materialize == "temp_table",
         "is_perm":     materialize == "perm_table",
-        "has_sample":  active.get("sample", "dumb") == "multi_ratio",
+        # All sampling variants stream ``(ratio, df)``. ``tunable_ratio``
+        # and ``direct_ratio`` additionally expose a ``sample_ratio`` knob
+        # on ``loop`` (``has_sample_ratio``); ``tunable_ratio`` runs a
+        # ``0.1`` preview pass before the requested ratio (``preview``);
+        # ``direct_ratio`` runs exactly one pass (``single_pass``). These
+        # flags drive variant-specific README text — each variant's README
+        # is self-contained and never references another variant.
+        "has_sample":       sample in ("multi_ratio", "tunable_ratio", "direct_ratio"),
+        "has_sample_ratio": sample in ("tunable_ratio", "direct_ratio"),
+        "preview":          sample == "tunable_ratio",
+        "single_pass":      sample == "direct_ratio",
     }
 
 
@@ -77,8 +93,14 @@ def _header(has_fd: bool, optimized: bool) -> str:
     )
 
 
-def _capabilities_table(has_fd: bool, has_sample: bool) -> str:
-    if has_sample:
+def _capabilities_table(has_fd: bool, has_sample: bool, single_pass: bool = False) -> str:
+    if has_sample and single_pass:
+        loop_row = (
+            "| `con.loop(template, ...)` | Render `template` once per element of a list / "
+            "cartesian product, execute the rendered SELECTs at a chosen sampling "
+            "fraction, and stream `(ratio, df)` result slices back as a generator. |"
+        )
+    elif has_sample:
         loop_row = (
             "| `con.loop(template, ...)` | Render `template` once per element of a list / "
             "cartesian product, execute the rendered SELECTs at increasing sampling "
@@ -138,8 +160,9 @@ def _source_section_fd() -> str:
 
 # ── section: the loop method ───────────────────────────────────────────────────
 
-def _loop_signature(has_sample: bool) -> str:
+def _loop_signature(has_sample: bool, has_sample_ratio: bool = False) -> str:
     ret = ") -> generator of (ratio, pandas.DataFrame)" if has_sample else ") -> pandas.DataFrame"
+    sample_ratio_line = "    sample_ratio=1.0,\n" if has_sample_ratio else ""
     return (
         "```python\n"
         "con.loop(\n"
@@ -148,6 +171,7 @@ def _loop_signature(has_sample: bool) -> str:
         "    prefix=\"\",\n"
         "    where=None,\n"
         "    distinct=False,\n"
+        f"{sample_ratio_line}"
         "    **kwargs,\n"
         f"{ret}\n"
         "```"
@@ -186,6 +210,8 @@ def _loop_method_section(
     is_temp: bool,
     is_perm: bool,
     has_sample: bool,
+    has_sample_ratio: bool = False,
+    preview: bool = False,
 ) -> str:
     head = "## The `loop` method"
 
@@ -231,6 +257,21 @@ def _loop_method_section(
         "| `where` | `callable(**loop_vars) -> bool`. Skips combinations that return `False`. |",
         "| `distinct` | `True` collapses combinations whose **multiset** of loop-variable values is the same. Useful for symmetric pair sweeps. |",
     ]
+    if has_sample_ratio and preview:
+        rows.append(
+            "| `sample_ratio` | Upper-bound sampling fraction (`0 < sample_ratio ≤ 1`), "
+            "default `1.0`. Bounds how much of the data the sweep samples: with "
+            "`sample_ratio ≤ 0.1` a single pass runs at that fraction; with "
+            "`sample_ratio > 0.1` a `0.1` preview pass runs first, then a pass at "
+            "`sample_ratio`. `1.0` ends on the full table (see *Read results as they "
+            "stream* below). |"
+        )
+    elif has_sample_ratio:
+        rows.append(
+            "| `sample_ratio` | Sampling fraction (`0 < sample_ratio ≤ 1`), default "
+            "`1.0`. The sweep runs a single pass at this fraction; `1.0` runs over "
+            "the full table (see *Read results as they stream* below). |"
+        )
     params_table = "\n".join(rows)
 
     if has_sample:
@@ -343,14 +384,62 @@ def _loop_method_section(
     # ── usage subsection: sampling (only when sampling is active) ──
     sample_section = ""
     if has_sample:
+        if has_sample_ratio and preview:
+            ratio_doc = (
+                "`ratio` is the sampling fraction of each slice. You bound it with "
+                "the `sample_ratio` argument (default `1.0`): with `sample_ratio ≤ "
+                "0.1` the sweep runs a single pass at that fraction; with "
+                "`sample_ratio > 0.1` it runs a cheap `0.1` preview pass first and "
+                "then a pass at `sample_ratio` (so `sample_ratio=1.0` previews at "
+                "`0.1` then finishes on the full table). The smaller-sample results "
+                "always arrive first."
+            )
+            sample_ratio_example = (
+                "\n\nPass `sample_ratio` to cap the work — e.g. stop at a 30% "
+                "sample instead of scanning the whole table:\n\n"
+                "```python\n"
+                "for ratio, df in con.loop(\n"
+                "    \"SELECT '{c}' AS col, count(DISTINCT {c}) AS n_distinct FROM sweep\",\n"
+                "    prefix=\"WITH sweep AS (SELECT * FROM orders WHERE order_year = 2024)\",\n"
+                "    c=[\"region\", \"channel\", \"promo_id\"],\n"
+                "    sample_ratio=0.3,    # ratios streamed: 0.1 (preview), then 0.3\n"
+                "):\n"
+                "    print(ratio, df)\n"
+                "```"
+            )
+        elif has_sample_ratio:
+            ratio_doc = (
+                "`ratio` is the sampling fraction of each slice. You set it with the "
+                "`sample_ratio` argument (default `1.0`): the sweep runs a single "
+                "pass at `sample_ratio`, and `sample_ratio=1.0` runs over the full "
+                "table."
+            )
+            sample_ratio_example = (
+                "\n\nPass `sample_ratio` to cap the work — e.g. run a single 30% "
+                "sample instead of scanning the whole table:\n\n"
+                "```python\n"
+                "for ratio, df in con.loop(\n"
+                "    \"SELECT '{c}' AS col, count(DISTINCT {c}) AS n_distinct FROM sweep\",\n"
+                "    prefix=\"WITH sweep AS (SELECT * FROM orders WHERE order_year = 2024)\",\n"
+                "    c=[\"region\", \"channel\", \"promo_id\"],\n"
+                "    sample_ratio=0.3,    # single pass at ratio 0.3\n"
+                "):\n"
+                "    print(ratio, df)\n"
+                "```"
+            )
+        else:
+            ratio_doc = (
+                "`ratio` is the sampling fraction (`0.1` ≈ a 10% sample, "
+                "`1.0` = the full table); the smaller-sample results arrive first, "
+                "then the full-table results."
+            )
+            sample_ratio_example = ""
         sample_section = (
             "### Read results as they stream\n\n"
             "With sampling, `loop` returns a **generator** that streams "
             "`(ratio, df)` tuples as the sweep runs, so you can read results **as "
             "soon as they are ready** instead of waiting for the whole sweep to "
-            "finish. `ratio` is the sampling fraction (`0.1` ≈ a 10% sample, "
-            "`1.0` = the full table); the smaller-sample results arrive first, "
-            "then the full-table results. Each `df` is **one slice** of the "
+            f"finish. {ratio_doc} Each `df` is **one slice** of the "
             "result at that fraction — you receive several per fraction (one per "
             "query, grouped into batches when batching is on), so collect the "
             "slices you want and `break` once you've seen enough. Each "
@@ -367,7 +456,8 @@ def _loop_method_section(
             "    print(ratio, df)        # see each result slice as soon as it's ready\n"
             "    if ...:                 # stop whenever it makes sense to you\n"
             "        break\n"
-            "```\n\n"
+            "```"
+            f"{sample_ratio_example}\n\n"
             "This makes sampling a cheap way to get an early read on a large "
             "sweep, well before a full scan would finish — what you do with that "
             "read is up to you.\n\n"
@@ -378,7 +468,7 @@ def _loop_method_section(
 
     return _join(
         head,
-        _loop_signature(has_sample=has_sample),
+        _loop_signature(has_sample=has_sample, has_sample_ratio=has_sample_ratio),
         placeholder_doc,
         params_table,
         return_note,
@@ -697,7 +787,7 @@ def generate_readme(active: dict) -> str:
         {
             "materialize": "dumb" | "temp_table" | "perm_table",
             "parallel":    "dumb" | "batched",
-            "sample":      "dumb" | "multi_ratio",
+            "sample":      "dumb" | "multi_ratio" | "tunable_ratio" | "direct_ratio",
             "primitives":  ["none"] | ["fd", ...],
         }
     """
@@ -705,7 +795,7 @@ def generate_readme(active: dict) -> str:
     optimized = f["has_batched"] or f["is_temp"] or f["is_perm"] or f["has_sample"]
     sections: list[str] = [
         _header(has_fd=f["has_fd"], optimized=optimized),
-        _capabilities_table(has_fd=f["has_fd"], has_sample=f["has_sample"]),
+        _capabilities_table(has_fd=f["has_fd"], has_sample=f["has_sample"], single_pass=f["single_pass"]),
         _connect_section(),
     ]
     if f["has_fd"]:
@@ -716,6 +806,8 @@ def generate_readme(active: dict) -> str:
         is_temp=f["is_temp"],
         is_perm=f["is_perm"],
         has_sample=f["has_sample"],
+        has_sample_ratio=f["has_sample_ratio"],
+        preview=f["preview"],
     ))
     if f["has_batched"]:
         sections.append(_batched_behavior_note())
