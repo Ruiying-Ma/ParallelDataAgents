@@ -23,6 +23,19 @@ tasks_scripts/tpcds/settings.local.json
 traces/
 duckloop/*/test*
 tpcds/databases/
+.claude/
+tasks/fd/duckloop
+tasks/fd/report.md
+tasks/*/trials
+tasks/*/test*
+tasks/test*
+test*/
+brainstorm_join_complexity.txt
+environment.yaml
+duckloop_events.jsonl
+duckloop_readmes/test*
+duckloop_readmes/*.md
+tasks/sale_contribution_exceptions
 
 
 # Byte-compiled / optimized / DLL files
@@ -241,3 +254,5 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# duckloop always-on timing log (written to the project folder at runtime)
+# duckloop_events.jsonl
