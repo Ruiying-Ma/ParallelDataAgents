@@ -1,6 +1,6 @@
 ## Task: Identify the Functional Dependency
 
-Identify the **smallest set of attributes** that functionally determines the target attribute specified in `target.txt`, using the `db.duckdb` database in this directory.
+Identify the **smallest set of attributes** that functionally determines the target attribute `ss_visit_segment`, using the `db.duckdb` database in this directory.
 
 A set of attributes X **functionally determines** attribute Y (X → Y) if and only if any two rows that agree on all attributes in X also agree on Y — i.e., the values of X uniquely determine the value of Y.
 
