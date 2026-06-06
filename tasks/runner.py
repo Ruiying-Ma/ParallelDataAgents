@@ -55,7 +55,10 @@ FLUSH_WAIT_SECS = 7
 # and ``_loop.py``, and the sample ``tunable_ratio`` / ``direct_ratio``
 # variants ship both ``_sample.py`` and ``_loop.py`` — they change
 # ``loop()``'s signature to expose ``sample_ratio``, which the other
-# sample variants do not.
+# sample variants do not. Every sample variant additionally ships
+# ``_progress.py`` (each ``_sample.py`` imports it via ``from . import
+# _progress`` for the live progress reporting), so that module must land
+# in the agent's ``duckloop/`` alongside it.
 #
 # Axes that share a filename (here, ``_loop.py`` is shipped by both the
 # parallel and sample axes) are resolved by ``build_duckloop_package``'s
@@ -95,15 +98,35 @@ _DUCKLOOP_AXES = {
         },
         "variances": {
             "multi_ratio": {
-                "_sample.py": REPO_ROOT / "duckloop_variants" / "loop_sampled" / "multi_ratio" / "_sample.py",
+                "_sample.py":   REPO_ROOT / "duckloop_variants" / "loop_sampled" / "multi_ratio" / "_sample.py",
+                "_progress.py": REPO_ROOT / "duckloop_variants" / "loop_sampled" / "_progress.py",
             },
             "tunable_ratio": {
-                "_sample.py": REPO_ROOT / "duckloop_variants" / "loop_sampled" / "tunable_ratio" / "_sample.py",
-                "_loop.py":   REPO_ROOT / "duckloop_variants" / "loop_sampled" / "tunable_ratio" / "_loop.py",
+                "_sample.py":   REPO_ROOT / "duckloop_variants" / "loop_sampled" / "tunable_ratio" / "_sample.py",
+                "_loop.py":     REPO_ROOT / "duckloop_variants" / "loop_sampled" / "tunable_ratio" / "_loop.py",
+                "_progress.py": REPO_ROOT / "duckloop_variants" / "loop_sampled" / "_progress.py",
             },
             "direct_ratio": {
-                "_sample.py": REPO_ROOT / "duckloop_variants" / "loop_sampled" / "direct_ratio" / "_sample.py",
-                "_loop.py":   REPO_ROOT / "duckloop_variants" / "loop_sampled" / "direct_ratio" / "_loop.py",
+                "_sample.py":   REPO_ROOT / "duckloop_variants" / "loop_sampled" / "direct_ratio" / "_sample.py",
+                "_loop.py":     REPO_ROOT / "duckloop_variants" / "loop_sampled" / "direct_ratio" / "_loop.py",
+                "_progress.py": REPO_ROOT / "duckloop_variants" / "loop_sampled" / "_progress.py",
+            },
+        },
+    },
+    # The ``trim`` axis ships NO default files: the dumb ``_sample.py`` /
+    # ``_loop.py`` already arrive from the ``sample`` / ``parallel`` axis
+    # defaults, so an unselected trim axis must leave them untouched. When
+    # ``topk`` is selected it ships its own ``_sample.py`` (a top-k trimming
+    # ``run_passes``) and ``_loop.py`` (exposes ``top_k`` / ``order_by``),
+    # which — because ``trim`` is applied last (see ``_DUCKLOOP_AXIS_ORDER``)
+    # — override whatever the earlier axes wrote. ``trim`` and ``sample`` are
+    # alternative ``run_passes`` mechanisms; selecting both lets ``trim`` win.
+    "trim": {
+        "default": {},
+        "variances": {
+            "topk": {
+                "_sample.py": REPO_ROOT / "duckloop_variants" / "loop_trim" / "topk" / "_sample.py",
+                "_loop.py":   REPO_ROOT / "duckloop_variants" / "loop_trim" / "topk" / "_loop.py",
             },
         },
     },
@@ -117,7 +140,7 @@ _DUCKLOOP_AXES = {
 # calls ``_chunker.make_chunks`` generically — so it composes with the
 # ``batched`` parallel variant's ``_chunker.py`` (batched chunks +
 # tunable sampling + streaming all work together).
-_DUCKLOOP_AXIS_ORDER = ("materialize", "parallel", "sample")
+_DUCKLOOP_AXIS_ORDER = ("materialize", "parallel", "sample", "trim")
 
 # Files always copied verbatim from duckloop/ regardless of variant choice.
 # ``_log.py`` ships always: timing logging is always-on and writes to the
@@ -387,6 +410,7 @@ def build_duckloop_package(
     materialize: str | None        = None,
     parallel:    str | None        = None,
     sample:      str | None        = None,
+    trim:        str | None        = None,
     primitives:  list[str] | None  = None,
 ) -> dict:
     """Assemble a ``duckloop/`` package inside ``dest_dir``.
@@ -413,7 +437,7 @@ def build_duckloop_package(
     for name in _DUCKLOOP_ALWAYS_FILES:
         shutil.copy2(src_root / name, dst_root / name)
 
-    chosen = {"materialize": materialize, "parallel": parallel, "sample": sample}
+    chosen = {"materialize": materialize, "parallel": parallel, "sample": sample, "trim": trim}
     active = {}
     # Apply axes in a fixed order so that when two axes ship a file of the
     # same name (e.g. both ``parallel`` and the sample ``tunable_ratio``
@@ -537,6 +561,13 @@ def run_task(
         help="Sampling variant (--mode duckloop only). Omit for no sampling.",
     )
     parser.add_argument(
+        "--trim", default=None,
+        choices=list(_DUCKLOOP_AXES["trim"]["variances"].keys()),
+        help="Trim variant (--mode duckloop only). Omit for no trimming. "
+             "Exposes top_k / order_by on loop(); supersedes --sample "
+             "(both replace run_passes, and trim is applied last).",
+    )
+    parser.add_argument(
         "--primitives", nargs="*", default=[],
         choices=list(_DUCKLOOP_PRIMITIVES.keys()),
         metavar="PRIMITIVE",
@@ -552,11 +583,11 @@ def run_task(
     # Reject combos like ``--mode vanilla --materialize temp_table`` so a
     # typo can't be silently ignored.
     if args.mode != "duckloop" and (
-        args.materialize or args.parallel or args.sample or args.primitives
+        args.materialize or args.parallel or args.sample or args.trim or args.primitives
     ):
         parser.error(
-            "--materialize / --parallel / --sample / --primitives are only "
-            "valid with --mode duckloop"
+            "--materialize / --parallel / --sample / --trim / --primitives are "
+            "only valid with --mode duckloop"
         )
 
     # Sanity: reject non-positive timeouts and warn on an ineffective ceiling.
@@ -602,6 +633,7 @@ def run_task(
             materialize=args.materialize,
             parallel=args.parallel,
             sample=args.sample,
+            trim=args.trim,
             primitives=args.primitives,
         )
         print(f"[duckloop] active config: {active}")
@@ -622,7 +654,7 @@ def run_task(
                 bash_default_timeout_ms=args.bash_default_timeout_ms,
                 bash_max_timeout_ms=args.bash_max_timeout_ms,
             )), f, indent=2)
-        cmd = f"cd {project_dir} && claude --model {args.model} --permission-mode dontAsk"
+        cmd = f"cd {project_dir} && claude --model {args.model} --permission-mode dontAsk --verbose"
         print(f"\n[interactive] project ready: {project_dir}")
         print(f"\n[interactive] OTLP port: {port} (start your collector before launching)")
         print(f"\n[interactive] launch command:\n  {cmd}")
