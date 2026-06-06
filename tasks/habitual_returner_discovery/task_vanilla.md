@@ -6,18 +6,19 @@ Identify the buying and returning pattern of customers labelled as habitual retu
 
 ### Objective
 
-When identifying the pattern of habitual returners, dig deep into the data to find a **semantically meaningful pattern** — not just an anomalous attribute. A pattern can be a chain of buying and returning events across time.
+When identifying the pattern of habitual returners, dig deep into the data to find a **semantically meaningful pattern** — not just an anomalous attribute.
 
-- The pattern should reveal a typical buying and returning behaviour shared among habitual returners, while absent in non-habitual returners.
-- For instance, one guess: a customer who made a store purchase and then returned it. A more complex guess: a customer who made a store purchase, returned it, and then bought through a different channel. The actual pattern could be short or long — possibly involving many steps — and may involve any combination and order of buying and returning activities, and the way activities connect to each other.
+- A **pattern** is a chain of buying and returning activities (a join path over activity tables) that a customer went through in **strict time order**; a customer matches it if their history contains the chain. Each consecutive pair of events is linked by just two predicates: the earlier event happens before the later one (**time order**), plus **one equivalence predicate** (`col1 = col2`) that connects them. The search is over which activity tables to chain, in what time order, and which equivalence key joins each pair.
+- The pattern should reveal a **semantically meaningful** buying and returning behaviour shared among all habitual returners (100% coverage) but absent in non-habitual returners (100% purity). See `coverage_purity.sql` in this directory for exactly how **coverage** and **purity** are defined.
+- For instance, one guess: a customer who made a store purchase and then returned it. A more complex guess: a customer who made a store return, and then bought through a different channel. The actual pattern could be a longer chain — possibly involving several steps — and may involve any combination and ordering of buying and returning activities, as well as the way those activities connect to each other.
 
 ---
 
 ### Deliverables
 
 - **Python File**: `pattern_search.py`
-    - A standalone Python script that performs pattern search and outputs a SQL file (as discussed below). The SQL file should have as little hand-coded logic as possible — the code should show how to obtain the pattern. Running the code end-to-end should be sufficient to understand all you did and obtain the pattern.
-    - This code should be modular. During development, use flags to only run parts of this code. Do not keep re-running the parts you don't need. However, keep all the steps in the code so that an end-to-end run shows all you did and how you identified the pattern.
+    - A standalone Python script that performs the pattern search and outputs a SQL file (as discussed below). The SQL file should have as little hand-coded logic as possible — the code should show how the pattern was obtained. Running the code end-to-end should be sufficient to understand all you did and to obtain the pattern.
+    - This code should be modular. During development, use flags to run only parts of the code. Do not keep re-running the parts you don't need. However, keep all the steps in the code so that an end-to-end run shows all you did and how you identified the pattern.
 
 - **SQL File**: `pattern.sql`
     - A single SQL query that defines the discovered pattern and returns one row per customer:
@@ -31,6 +32,10 @@ When identifying the pattern of habitual returners, dig deep into the data to fi
 
 ---
 
+> **Caveat — choose `equiv_predicates` wisely; joins can run for a very long time.** A non-selective key makes the join explode: joining on a low-cardinality or widely-shared column pairs huge numbers of unrelated rows, and with the `date_sk <` ordering this blows up to billions of intermediate rows — a single such candidate can run for minutes. Don't blindly sweep every column; restrict the equiv keys to ones that are **semantically meaningful** for linking the specific tables/chains at hand.
+
+---
+
 ### Implementation Guidelines
 
 - **Do not issue ad hoc SQL queries.**
@@ -39,23 +44,28 @@ When identifying the pattern of habitual returners, dig deep into the data to fi
   - Keep functions well-documented.
 - Treat this as building a **reusable analysis library**.
 - DO NOT use the DuckDB CLI — use Python only.
-- **Do not use machine learning.** The pattern discriminates perfectly (100% coverage and purity). It is defined by which tables are joined, in what order, and on which keys — not by statistical thresholds. Classifiers will not find it.
+- **Do not use machine learning.** The pattern discriminates perfectly (100% coverage and purity). It is defined by which tables are joined, how many, in what time order, and on which equivalence key each consecutive pair is joined — not by statistical thresholds. Classifiers will not find it.
 
 ---
 
 ### Methodology
 
-The pattern is a **chain of buying and returning activities** that a customer went through. A customer matches the pattern if their activity history contains such a chain — possibly across multiple orderings or channel combinations that all qualify. The SQL expressing this pattern is a join path over activity tables: the search complexity lies in which tables are included, how many, in what order, and on which keys each consecutive pair is joined.
-
-The search space has three dimensions: **chain length**, **which buying and returning activities appear at each position**, and **which join keys link each consecutive pair**. The third dimension is itself large: each pair may be joined on any shared or semantically related columns, and different pairs within the same chain may use different join keys. Do not assume the chain is short or that all pairs are joined the same way — both the length and the per-step join keys must be swept exhaustively. The search space is exponential, and a genuine sweep produces **hundreds to thousands of candidate patterns**.
+Suggested workflow:
+1. Set db connection
+2. Potentially in a loop: 
+  1. Formulate hypotheses for candidate patterns
+  2. Sweep candidates
+  3. Reevaluate the candidate pattern:
+    - If no perfect pattern (100% coverage and 100% purity) is found, you likely have not searched enough — widen the sweep over chain length, tables, time order, and equivalence keys, and try again.
+  3. Formulating hypotheses *is* the act of enumerating what to sweep — candidate chain shapes, and candidate equivalence keys for each consecutive pair — and you sweep the whole batch at once rather than testing one hypothesis at a time.
+3. Validate your answer: confirm the pattern has 100% coverage and 100% purity, and describe the pattern as a semantically meaningful buying and returning behaviour.
 
 ---
 
 ### Comprehensive Exploration
 
-- **Sweep exhaustively.** There are many candidate patterns across all three dimensions. Enumerate all of them and evaluate together — not one by one.
-- **A genuine sweep produces hundreds to thousands of candidates.** If your results have only a handful of rows, you are not sweeping.
-- **If you fail to achieve 100% coverage and purity, it is because you have not searched all possible patterns** — including different chain lengths, different combinations of buying and returning activities, different orderings, and different ways of connecting those activities to each other.
+- **Prioritize sweeps over hypothesis rather than ad hoc one-by-one checks**
+- **IMPORTANT:** Before writing any SQL query ask yourself: "Am I testing a hypothesis with this query?" If yes, instead of testing the hypotheses one by one, write down *all* candidates first and evaluate all of them at once.
 
 ---
 
@@ -68,3 +78,12 @@ Before finalising the pattern:
    - **100% purity**: no non-habitual returners are included.
 
 ---
+
+### Important Constraints
+
+1. **Time ordering.** Events in the chain must occur in strict time order; every consecutive pair carries a time-order predicate (earlier event before later one).
+2. **One equivalence predicate per pair.** Apart from time order, each consecutive pair is joined by exactly one equivalence key (`col1 = col2`) — and that key must be semantically meaningful.
+3. **No valid pattern found = sweep not wide enough.** If you can't reach 100% coverage and 100% purity, widen the sweep (chain length, tables, time order, equivalence keys) and retry before concluding none exists.
+
+---
+

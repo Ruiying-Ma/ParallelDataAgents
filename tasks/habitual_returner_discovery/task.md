@@ -6,18 +6,19 @@ Identify the buying and returning pattern of customers labelled as habitual retu
 
 ### Objective
 
-When identifying the pattern of habitual returners, dig deep into the data to find a **semantically meaningful pattern** — not just an anomalous attribute. A pattern can be a chain of buying and returning events across time.
+When identifying the pattern of habitual returners, dig deep into the data to find a **semantically meaningful pattern** — not just an anomalous attribute.
 
-- The pattern should reveal a typical buying and returning behaviour shared among habitual returners, while absent in non-habitual returners.
-- For instance, one guess: a customer who made a store purchase and then returned it. A more complex guess: a customer who made a store purchase, returned it, and then bought through a different channel. The actual pattern could be short or long — possibly involving many steps — and may involve any combination and order of buying and returning activities, and the way activities connect to each other.
+- A **pattern** is a chain of buying and returning activities (a join path over activity tables) that a customer went through in **strict time order**; a customer matches it if their history contains the chain. Each consecutive pair of events is linked by just two predicates: the earlier event happens before the later one (**time order**), plus **one equivalence predicate** (`col1 = col2`) that connects them. The search is over which activity tables to chain, in what time order, and which equivalence key joins each pair.
+- The pattern should reveal a **semantically meaningful** buying and returning behaviour shared among all habitual returners (100% coverage) but absent in non-habitual returners (100% purity). See `coverage_purity.sql` in this directory for exactly how **coverage** and **purity** are defined.
+- For instance, one guess: a customer who made a store purchase and then returned it. A more complex guess: a customer who made a store return, and then bought through a different channel. The actual pattern could be a longer chain — possibly involving several steps — and may involve any combination and ordering of buying and returning activities, as well as the way those activities connect to each other.
 
 ---
 
 ### Deliverables
 
 - **Python File**: `pattern_search.py`
-    - A standalone Python script that performs pattern search and outputs a SQL file (as discussed below). The SQL file should have as little hand-coded logic as possible — the code should show how to obtain the pattern. Running the code end-to-end should be sufficient to understand all you did and obtain the pattern.
-    - This code should be modular. During development, use flags to only run parts of this code. Do not keep re-running the parts you don't need. However, keep all the steps in the code so that an end-to-end run shows all you did and how you identified the pattern.
+    - A standalone Python script that performs the pattern search and outputs a SQL file (as discussed below). The SQL file should have as little hand-coded logic as possible — the code should show how the pattern was obtained. Running the code end-to-end should be sufficient to understand all you did and to obtain the pattern.
+    - This code should be modular. During development, use flags to run only parts of the code. Do not keep re-running the parts you don't need. However, keep all the steps in the code so that an end-to-end run shows all you did and how you identified the pattern.
 
 - **SQL File**: `pattern.sql`
     - A single SQL query that defines the discovered pattern and returns one row per customer:
@@ -33,17 +34,110 @@ When identifying the pattern of habitual returners, dig deep into the data to fi
 
 ### duckloop
 
-`duckloop` is a wrapper around duckdb built for functional dependency analysis. It helps you perform efficient hypothesis testing and looping over data. It has built-in optimizations for easier column/parameter sweeps.
+`duckloop` is a wrapper around duckdb built for large hypothesis sweeps. It helps you perform efficient hypothesis testing and looping over data.
 
-DO NOT WRITE PYTHON LOOPS TO SWEEP CANDIDATE HYPOTHESES. USE duckloop.
+DO NOT WRITE PYTHON LOOPS TO SWEEP CANDIDATE PATTERNS. USE duckloop.
 
-**Trigger / self-check (apply BEFORE writing the loop, not after):**
-- *"Am I about to iterate in Python over a list/product/combination of candidates, where the loop body executes SQL?"* If YES → STOP. Rewrite as a single `con.loop(template, var=[...])` call.
+**Always use duckloop `top_k`.** If you only want the top candidate patterns from a sweep, NEVER sweep all and then filter in Python — set `order_by` and a small `top_k` in duckloop so it returns just the best candidates (e.g. `order_by=["coverage DESC", "purity DESC"]` with `top_k=5`). Keep `top_k` **small**; a large `top_k` defeats the purpose. Do NOT skip `top_k` out of fear that sampling makes it unreliable. Even though duckloop **samples** under the hood to go fast, its `top_k` is **accurate**. **USE IT** — always push the ranking and cutoff into duckloop rather than pulling everything back and ranking in Python.
 
-**Why this matters concretely:**
-- A Python `for` loop over N candidates issues N separate full-table queries. For a real sweep (hundreds to thousands of candidates), that takes minutes to hours.
-- `con.loop()` is faster for three independent reasons working together: it **batches** rendered candidates into UNION ALL queries (one round-trip per batch instead of one per candidate); it runs each batch first on a 10% Bernoulli **sample**, escalating to 50% then 100% only as needed; and it **streams** results as a generator, so you can inspect the early-pass result and `break` to skip the remaining passes once the answer is clear.
-- If a sweep "feels small enough" to justify a Python loop, that's the bias talking. Write it with `con.loop()` anyway — the template form makes you think about the *shape* of the search rather than the latency of running it.
+**Example --- sweeping over 2-event chains**
+
+```python
+EVENT_TYPES = [
+  # ... the activity that can sit at each position of the chain
+]
+
+equiv_predicates = [
+    # ... candidate equivalence keys, written against the self-join aliases (e1/e2);
+    # each consecutive pair is joined by EXACTLY ONE of these
+]
+
+# prefix: one unified event stream (buys + returns, all channels) with normalized
+# columns, so a chain is just a self-join of `events`. Any event type can sit in
+# any position, be joined on any equivalence key, and time order is the date_sk.
+EVENTS = """WITH events AS (...)"""
+
+# per-candidate metric: the 2-event self-join is the `matched` CTE of
+# coverage_purity.sql, which then computes coverage & purity over it.
+METRIC = """
+WITH matched AS (
+    SELECT DISTINCT e1.{cust} AS customer_sk   -- the customer the chain attributes to. NOT fixed: a table may expose several. May be tied to the equiv predicate.
+    FROM events e1 JOIN events e2
+      ON e1.date_sk < e2.date_sk        -- time order: e1 before e2
+     AND {equiv_pred}                    -- the single equivalence predicate
+    WHERE e1.event = '{table_a}' AND e2.event = '{table_b}'
+)
+... -- coverage & purity over `matched` (the rest of coverage_purity.sql)
+"""
+
+df = con.loop(
+    METRIC,
+    prefix=EVENTS,                                         # materialized once, then sampled for the top_k prune
+    table_a=EVENT_TYPES, table_b=EVENT_TYPES,             # sweep the activity at each position
+    equiv_pred=equiv_predicates,          # sweep the join key
+    where=lambda table_a, table_b, cust, equiv_pred: True, # order matters, so not using upper triangle
+    order_by=[("coverage", "desc"), ("purity", "desc")],
+    top_k=2,
+)
+```
+
+After checking 2-event chains, proceed to longer chains by extending the promising shorter ones: a sub-chain of the true pattern keeps ~100% coverage but has low purity, so extending it raises purity. Grow a chain by reusing the materialized high-coverage sub-chains and sweeping only the new piece — chain + table (append/prepend one event, as below) or chain + chain — rather than re-sweeping the full table product from scratch.
+
+**Example --- extending a promising 2-event chain by one event (append or prepend → 3-event chain)**
+
+```python
+# prefix: materialize ONE promising 2-event chain (e.g. top-1 by coverage) as
+# `chain2`, exposing its two endpoints' keys as head_* / tail_* (never merge keys
+# across events) so it can be correctly extended at either end. 
+# The following example build it from the top row of df.
+top = df.iloc[0]                                  # the top-ranked 2-event chain
+CHAIN2 = f"""
+WITH chain2 AS (
+    SELECT e1.customer_sk AS head_customer, e1.date_sk AS head_t,   -- first event  = head_*
+           e1.item_sk AS head_item, e1.order_id AS head_order,
+           e2.customer_sk AS tail_customer, e2.date_sk AS tail_t,   -- second event = tail_*
+           e2.item_sk AS tail_item, e2.order_id AS tail_order
+    FROM events e1 JOIN events e2
+      ON e1.date_sk < e2.date_sk AND {top.equiv_pred}             -- this chain's join key (on e1/e2)
+    WHERE e1.event = '{top.event_a}' AND e2.event = '{top.event_b}'
+)
+"""
+
+seam_keys = [
+    # ... candidate equiv key at the seam, joining the new event e to the chain's
+    #     near endpoint: ch.tail_* = e.<key> to append, ch.head_* = e.<key> to prepend
+]
+
+# append OR prepend one event to the 2-event chain (-> a 3-event chain): this is the
+# `matched` CTE of coverage_purity.sql, which then computes coverage & purity.
+METRIC3 = """
+WITH matched AS (
+    SELECT DISTINCT {cust} AS customer_sk   -- attribute via a kept customer col
+    FROM chain2 ch JOIN events e
+      ON {time_order}         -- seam time order: append (ch.tail_t < e.date_sk) or prepend (e.date_sk < ch.head_t)
+     AND {equiv_pred}                  -- one equiv key at the seam
+    WHERE e.event = '{event}'
+)
+SELECT '{event}' AS event, '{time_order}' AS time_order, '{equiv_pred}' AS equiv_pred,
+... -- coverage & purity over `matched` (the rest of coverage_purity.sql)
+"""
+
+# Sweep every (event, time_order, equiv_pred) and keep the top_k by coverage/purity.
+df3 = con.loop(
+    METRIC3,
+    prefix=CHAIN2,                       # chain materialized once, then sampled for the top_k prune
+    event=EVENT_TYPES,                   # which event to add
+    time_order=[
+        "ch.tail_t < e.date_sk",          # append e after the chain
+        "e.date_sk < ch.head_t",          # prepend e before the chain
+    ],
+    equiv_pred=seam_keys,                # the seam join key
+    order_by=[("coverage", "desc"), ("purity", "desc")],
+    top_k=2,
+)
+```
+
+> **Caveat — choose `equiv_predicates` wisely; joins can run for a very long time.** A non-selective key makes the join explode: joining on a low-cardinality or widely-shared column pairs huge numbers of unrelated rows, and with the `date_sk <` ordering this blows up to billions of intermediate rows — a single such candidate can run for minutes. Don't blindly sweep every column; restrict the equiv keys to ones that are **semantically meaningful** for linking the specific tables/chains at hand.
 
 ---
 
@@ -55,27 +149,29 @@ DO NOT WRITE PYTHON LOOPS TO SWEEP CANDIDATE HYPOTHESES. USE duckloop.
   - Keep functions well-documented.
 - Treat this as building a **reusable analysis library**.
 - DO NOT use the DuckDB CLI — use Python only.
-- **Do not use machine learning.** The pattern discriminates perfectly (100% coverage and purity). It is defined by which tables are joined, in what order, and on which keys — not by statistical thresholds. Classifiers will not find it.
+- **Do not use machine learning.** The pattern discriminates perfectly (100% coverage and purity). It is defined by which tables are joined, how many, in what time order, and on which equivalence key each consecutive pair is joined — not by statistical thresholds. Classifiers will not find it.
 
 ---
 
 ### Methodology
 
-The pattern is a **chain of buying and returning activities** that a customer went through. A customer matches the pattern if their activity history contains such a chain — possibly across multiple orderings or channel combinations that all qualify. The SQL expressing this pattern is a join path over activity tables: the search complexity lies in which tables are included, how many, in what order, and on which keys each consecutive pair is joined.
-
-The search space has three dimensions: **chain length**, **which buying and returning activities appear at each position**, and **which join keys link each consecutive pair**. The third dimension is itself large: each pair may be joined on any shared or semantically related columns, and different pairs within the same chain may use different join keys. Do not assume the chain is short or that all pairs are joined the same way — both the length and the per-step join keys must be swept exhaustively. The search space is exponential, and a genuine sweep produces **hundreds to thousands of candidate patterns**.
-
-Suggested: Setup up db connection and sweep candidates using duckloop until you find a validate pattern that yield 100% coverage and 100% purity of the predicted habitual returners.
+Suggested workflow:
+1. Set db connection (use duckloop)
+2. Potentially in a loop: 
+  1. Formulate hypotheses for candidate patterns
+  2. Sweep candidates with duckloop
+  3. Reevaluate the candidate pattern:
+    - If no perfect pattern (100% coverage and 100% purity) is found, you likely have not searched enough — widen the sweep over chain length, tables, time order, and equivalence keys, and try again with duckloop.
+  3. Formulating hypotheses *is* the act of enumerating what to sweep — candidate chain shapes, and candidate equivalence keys for each consecutive pair — and you sweep the whole batch at once rather than testing one hypothesis at a time.
+3. Validate your answer: confirm the pattern has 100% coverage and 100% purity, and describe the pattern as a semantically meaningful buying and returning behaviour.
 
 ---
 
 ### Comprehensive Exploration and Use of `duckloop`
 
-- **Sweep exhaustively.** There are many candidate patterns across all three dimensions. Enumerate all of them and evaluate together — not one by one.
-- **A genuine sweep produces hundreds to thousands of candidates.** If your results have only a handful of rows, you are not sweeping.
+- **Prioritize sweeps over hypothesis rather than ad hoc one-by-one checks**
 - `duckloop` provides a library to easily enable sweeps — use it.
-- **If you fail to achieve 100% coverage and purity, it is because you have not searched all possible patterns** — including different chain lengths, different combinations of buying and returning activities, different orderings, and different ways of connecting those activities to each other.
-- **IMPORTANT:** Before writing any SQL query ask yourself: "Am I testing a hypothesis with this query?" If yes, instead of testing the hypotheses one by one, write down *all candidate attribute sets* first and use `duckloop` (`con.loop(...)`) to evaluate all of them at once.
+- **IMPORTANT:** Before writing any SQL query ask yourself: "Am I testing a hypothesis with this query?" If yes, instead of testing the hypotheses one by one, write down *all* candidates first and use `duckloop` to evaluate all of them at once.
 
 ---
 
@@ -88,3 +184,12 @@ Before finalising the pattern:
    - **100% purity**: no non-habitual returners are included.
 
 ---
+
+### Important Constraints
+
+1. **Time ordering.** Events in the chain must occur in strict time order; every consecutive pair carries a time-order predicate (earlier event before later one).
+2. **One equivalence predicate per pair.** Apart from time order, each consecutive pair is joined by exactly one equivalence key (`col1 = col2`) — and that key must be semantically meaningful.
+3. **No valid pattern found = sweep not wide enough.** If you can't reach 100% coverage and 100% purity, widen the sweep (chain length, tables, time order, equivalence keys) and retry before concluding none exists.
+
+---
+
