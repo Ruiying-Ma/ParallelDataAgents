@@ -22,6 +22,33 @@ from pathlib import Path
 
 
 @contextmanager
+def install_module(module_name, variant_file):
+    """Register ``variant_file`` in ``sys.modules`` under ``module_name``
+    for the duration of the block, then remove it.
+
+    Use this for a variant file that ships a WHOLE new module (rather than
+    overriding attributes on an existing one) — e.g. a sampling variant's
+    ``_sample.py`` does ``from . import _progress``, which resolves to
+    ``duckloop._progress``; that module does not exist in the dumb default
+    ``duckloop`` package, so a test must install it first.
+
+    ``module_name`` is the dotted name the importing code expects (e.g.
+    ``"duckloop._progress"``); the module's ``__package__`` is set to its
+    parent so its own relative imports, if any, resolve there.
+    """
+    variant_file = Path(variant_file)
+    spec = importlib.util.spec_from_file_location(module_name, variant_file)
+    mod = importlib.util.module_from_spec(spec)
+    mod.__package__ = module_name.rpartition(".")[0]
+    sys.modules[module_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+        yield mod
+    finally:
+        sys.modules.pop(module_name, None)
+
+
+@contextmanager
 def apply_variant(variant_file, target_module, attrs):
     """Load ``variant_file`` as a module, then patch ``attrs`` on the
     ``target_module`` to point at the variant's implementations.
