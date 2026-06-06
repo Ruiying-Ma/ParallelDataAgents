@@ -44,6 +44,7 @@ Find the **smallest** attribute set X such that X → target holds exactly over 
 
 DO NOT WRITE PYTHON LOOPS TO SWEEP CANDIDATE ATTRIBUTE SETS. USE duckloop.
 
+{{trim_hint}}
 ---
 
 ### Methodology

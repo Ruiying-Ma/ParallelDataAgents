@@ -17,17 +17,27 @@ Creates a project folder containing:
 When ``--mode duckloop`` is selected, ``runner.run_task`` additionally
 assembles a ``duckloop/`` package and ``duckloop_readme.md`` into the
 project directory based on the ``--materialize`` / ``--parallel`` /
-``--sample`` / ``--primitives`` flags. See ``tasks/runner.py``.
+``--sample`` / ``--trim`` / ``--primitives`` flags. See ``tasks/runner.py``.
+
+The ``--bash-default-timeout-ms`` / ``--bash-max-timeout-ms`` flags are
+forwarded by ``runner`` into the project's ``.claude/settings.json``
+``env`` — they set the per-command Bash timeout (also the
+foreground→background push threshold) and the ceiling on a model-requested
+timeout, respectively. Omit either to leave it at Claude Code's default.
 
 The original base_sf{sf}.duckdb is never modified.
 
 Usage:
     python run.py --mode <vanilla|duckloop> --sf <sf> --model <model> --run_id <id>
                   [--materialize temp_table|perm_table]
-                  [--parallel batched] [--sample multi_ratio]
+                  [--parallel batched]
+                  [--sample multi_ratio|tunable_ratio|direct_ratio]
+                  [--trim topk]
                   [--primitives fd]
+                  [--bash-default-timeout-ms MS] [--bash-max-timeout-ms MS]
                   [--interactive]
 """
+import argparse
 import shutil
 import sys
 import duckdb
@@ -41,6 +51,25 @@ TASK_DIR  = Path(__file__).parent
 
 # Target attribute the agent must find a functional dependency for.
 TARGET_ATTR = "ss_visit_segment"
+
+# FD-specific hint shown only when the trim variant is built (top_k / order_by
+# exist). Injected into the duckloop task.md at the {{trim_hint}} placeholder.
+_TRIM_HINT = (
+    "If you only care about the **zero-violation** candidates (the exact FDs) in "
+    "a sweep, don't sweep all and filter — trim: `order_by` violations "
+    "**ascending** with a small `top_k` (your guess at how many FDs exist). If "
+    "even the top-`k` has none, the whole sweep has no FD — proven without the "
+    "full sweep, saving a lot of time."
+)
+
+
+def _trim_enabled() -> bool:
+    """Peek at argv for ``--trim topk`` so the task hint can be conditional.
+    ``run_task`` does the authoritative parse; this only reads the flag."""
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--trim", default=None)
+    known, _ = p.parse_known_args()
+    return known.trim == "topk"
 
 
 # ── Synthesis ─────────────────────────────────────────────────────────────────
@@ -182,6 +211,10 @@ def setup(project_dir: Path, mode: str, sf: str) -> None:
         if not task_src.exists():
             raise FileNotFoundError(f"Task file not found: {task_src}")
         text = task_src.read_text().replace("{{target}}", TARGET_ATTR)
+        # The trimming hint only applies when the trim variant is built; drop
+        # the placeholder (and its blank line) otherwise.
+        trim_block = (_TRIM_HINT + "\n\n") if _trim_enabled() else ""
+        text = text.replace("{{trim_hint}}\n", trim_block)
         (project_dir / "task.md").write_text(text)
 
 

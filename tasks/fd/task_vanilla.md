@@ -36,25 +36,32 @@ Find the **smallest** attribute set X such that X → target holds exactly over 
         - The determinant attributes must be **semantically meaningful** — not primary keys, foreign keys, or opaque identifiers.
         - IF YOU CANNOT FIND A VALID FD, you likely have not done a comprehensive search.
 
+---
+
+### Foreground → background execution
+
+By default, a foreground command (tool call) still running past a fixed time budget (`BASH_DEFAULT_TIMEOUT_MS`, set in `runner.py`) is **automatically pushed to the background**. This applies to *any* command — including a script you write to sleep and poll a running sweep, which can itself be backgrounded mid-wait and cost you a turn for nothing.
+
+**Never idle while a sweep runs — here cost is not the concern, latency is.** Idle waiting gains nothing, so always make progress: **prefer parallel work** (prepare the next candidate batch, harden `fd_discovery.py`, write/validate `fd_determinant.sql`, draft the minimality argument), or else **keep polling the sweep** — its streamed slices carry real signal (early violations, a lone survivor, a wrong-join surprise) that lets you change strategy or stop early, which the bare "done" signal never could. Pace check-backs with the progress printer, but do not go idle.
 
 ---
 
 ### Methodology
 
 Suggested workflow:
-1. Setup db connection
+1. Setup db connection.
 2. Potentially in a loop:
-    1. Formulate hypotheses for candidate determinant attributes 
-    2. Sweep candidates
+    1. Formulate **all** candidate determinant attribute sets you want to test in this round — enumerate the full batch, do not stop at one.
+    2. Sweep that entire batch.
     3. Reevaluate the candidate set:
         - If no exact FD is found (violations > 0 for all candidates), it is possible you have not joined enough tables or considered all semantically meaningful columns — expand the join and retry.
-3. Validate your answer: confirm zero violations, confirm the returned set is the smallest (among all valid determinant sets, no smaller set exists), and describe the mapping function
+3. Validate your **final answer** — the minimal determinant set carried by `fd_determinant.sql`: run that set against the **full data** (not a sample) and confirm it has **zero violations** (every group of determinant values maps to exactly one target value), confirm it is the smallest (among all valid determinant sets, no smaller set exists), and describe the mapping function.
 
 ---
 
 ### Implementation Guidelines
 
-- **Do not issue ad hoc SQL queries.**
+- **Do not issue ad hoc, one-off SQL queries to test hypotheses** — batch every hypothesis test into a single sweep.
 - Build and maintain a **persistent Python project**:
   - Reuse and extend existing code.
   - Keep functions well-documented.
