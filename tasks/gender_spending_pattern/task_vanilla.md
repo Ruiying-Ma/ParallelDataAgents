@@ -6,25 +6,24 @@ Identify the different shopping patterns of male and female customers in the `db
 
 ## Objective
 
-Find a combination of shopping-related attributes that, when used to group all transactions, reveals a **clear and consistent** difference in how male (M) and female (F) customers distribute their spending (`net_paid`) across the groups.
+Find a combination of shopping-related attributes that, when used to group all transactions, reveals a **clear and consistent** difference in how male (M) and female (F) customers distribute their spending across the groups. "Spending" means `net_paid` pooled across **all sales channels** — store, catalog, and web — not any single channel in isolation.
 
-- For each gender, compute the fraction of total `net_paid` falling into each group — one distribution per gender.
-- For each attribute, bin it into a binary attribute for group-by; the binning must be semantically meaningful.
-- A meaningful grouping is one where the **two distributions differ substantially and consistently across all groups** — not just in one anomalous group.
-- The grouping attributes must be **semantically meaningful shopping-related attributes**.
+- For each gender, compute the fraction of total `net_paid` in each group (one distribution per gender), then the two metrics defined in `metrics_template.sql`: `max_diff` and `TV` (Total Variation distance). The objective is a grouping with **`TV > 95` and `max_diff > 45`** (percentage points), so that **two distributions differ substantially and consistently across all groups** — not just in one anomalous group.
+- For each non-binary attribute, bin it into a binary attribute for group-by; the binning must be **semantically meaningful**.
+- The grouping attributes must be **semantically meaningful shopping-related attributes**, and must be **distinct** — the same underlying attribute under two different binnings is NOT allowed.
+- A candidate attribute need not be a literal column. *Sales channel* (store vs. catalog vs. web) is itself a shopping-related attribute — even though there is no single "channel" column — so include it among the attributes you sweep over.
+- **Never group by gender.** Gender only splits the F and M groups you compare; no grouping attribute may be a gender column or derived from one (e.g. by binning).
 
-**Example** *(using a hypothetical coffee-shop database — not the database you are working with)*. Suppose you find that `ordered_via_app` (whether the order was placed through the mobile app vs. in-person, already binary) and `drink_price` (price per drink in dollars — a continuous column that you bin as ≥ $5 → "premium" = 1, < $5 → "standard" = 0) together reveal a consistent gender difference:
+**Example** *(hypothetical coffee shop — not your database)*. Grouping by `ordered_via_app` (app vs. in-person, already binary) and `drink_price` (continuous, binned ≥ $5 → "premium" = 1 else 0) reveals a consistent gender difference (`F_pct`/`M_pct`/`diff` in pp; `F_pct` and `M_pct` each sum to 100 across groups):
 
-| ordered_via_app | drink_price_premium | F_pct | M_pct |  diff |
-|:---------------:|:-------------------:|------:|------:|------:|
-| 0 (in-person)   | 0 (standard)        | 18.0% | 28.0% | 10.0% |
-| 0 (in-person)   | 1 (premium)         | 32.0% | 22.0% | 10.0% |
-| 1 (app)         | 0 (standard)        | 22.0% | 32.0% | 10.0% |
-| 1 (app)         | 1 (premium)         | 28.0% | 18.0% | 10.0% |
+| ordered_via_app | drink_price_premium | F_pct | M_pct | diff |
+|:---------------:|:-------------------:|------:|------:|-----:|
+| 0 (in-person)   | 0 (standard)        |  18.0 |  28.0 | 10.0 |
+| 0 (in-person)   | 1 (premium)         |  32.0 |  22.0 | 10.0 |
+| 1 (app)         | 0 (standard)        |  22.0 |  32.0 | 10.0 |
+| 1 (app)         | 1 (premium)         |  28.0 |  18.0 | 10.0 |
 
-The spending pattern this reveals: **female customers concentrate a larger share of their spending on premium drinks ordered in-person and standard drinks ordered via the app, while male customers show the opposite preference.** The difference is consistent across all four groups — no single group drives the result. `max_diff = 10.0%`, `TV = 0.5 × (10+10+10+10)% = 20.0%`.
-
-Note that `drink_price` is continuous — part of the search is deciding how to bin non-binary attributes (e.g., median split vs. a fixed threshold vs. quartiles). Different binning choices expose different patterns.
+Females concentrate spending on premium-in-person and standard-via-app; males show the opposite. The gap is consistent across all four groups — no single group drives it. Here `max_diff = 10.0` and `TV = 0.5 × (10+10+10+10) = 20.0` (pp). Since `drink_price` is continuous, part of the search is choosing how to bin it — different binnings expose different patterns.
 
 ---
 
@@ -35,10 +34,21 @@ Note that `drink_price` is continuous — part of the search is deciding how to 
     - This code should be modular. During your development, you can use flags to only run parts of this code. Do not keep rerunning the parts of the code you do not need. However, keep all the steps in the code so that an end-to-end run shows all you did and how you identified the shopping-related attributes.
 
 - **SQL File**: `shopping_attributes.sql`
-    - A SQL file that computes, for each gender, the `net_paid` distribution across the discovered groups, demonstrating the spending difference clearly.
-    - It should produce two tables:
-        1. A distribution table with one row per group and the following columns: the grouping attribute values (each binary: 0 or 1), `F_pct` (fraction of female net_paid in that group), `M_pct` (fraction of male net_paid in that group), and `diff` (absolute difference `|F_pct − M_pct|`).
-        2. A summary table with two scalar metrics: `max_diff` (the largest `diff` across all groups) and `TV` (Total Variation distance = `0.5 × Σ|F_pct − M_pct|` summed over all groups).
+    - A SQL file that, for each gender, computes the `net_paid` distribution across the discovered groups and reduces it to a **summary table** of two scalars: `max_diff` (largest per-group `|F_pct − M_pct|`) and `TV` (Total Variation distance = `0.5 × Σ|F_pct − M_pct|`).
+    - **Build it from `metrics_template.sql`** (in this directory). **Pass thresholds: `max_diff > 45` and `TV > 95`.**
+
+---
+
+### Methodology
+
+Suggested workflow:
+1. Setup db connection
+2. Potentially in a loop:
+    1. Formulate hypotheses for candidate attributes 
+    2. Sweep candidates
+    3. Reevaluate the candidate set:
+        - If no distribution difference found (e.g., `TV < 95` for all candidates), it is possible you have not considered all semantically meaningful attributes and binning strategies---try more.
+3. Validate your answer: confirm that the two distributions have `max_diff > 45` and `TV > 95` (both in percentage points), and describe the different shopping patterns of the two genders.
 
 ---
 
@@ -55,15 +65,8 @@ Note that `drink_price` is continuous — part of the search is deciding how to 
 
 ## Comprehensive Exploration
 
-**Sweep exhaustively.** A genuine sweep must cover **all three search dimensions**. Missing any dimension will cause the sweep to fail.
-
-1. **Shopping attributes** — attributes can come from column values in any dimension table, or from which sales channel a transaction belongs to.
-
-2. **Binning strategy** — for every non-binary attribute, the choice of how to binarize it is a search dimension. Explore multiple binning strategies per attribute.
-
-3. **Combination depth** — the number of attributes to group by is itself a search dimension. Explore combinations of varying depths.
-
-**A genuine sweep produces thousands to millions of candidates.** If your results have only a handful of rows, you are not sweeping. If you fail to achieve a maximum difference greater than 5 percentage points and a Total Variation distance greater than 50%, you have not fully covered the three dimensions above.
+- **Prioritize sweeps over hypothesis rather than ad hoc one-by-one checks**
+- **IMPORTANT:** Before writing any SQL query ask yourself: "Am I testing a hypothesis with this query?" If yes, instead of testing the hypotheses one by one, write down *all* candidates first and evaluate all of them at once.
 
 ---
 
@@ -71,9 +74,18 @@ Note that `drink_price` is continuous — part of the search is deciding how to 
 
 Before finalising the pattern:
 
-1. **Write a validation script** that ensures:
-   - The sum of fractions across groups for each gender equals 1.
-   - **Maximum difference greater than 5 percentage points**: the maximum fraction difference between the two genders is at least 5 percentage points.
-   - **Total Variation distance greater than 50%**: the Total Variation distance between the two gender distributions is at least 50%.
+1. **Write a validation script** that runs the metrics from `metrics_template.sql` on your final grouping and confirms (pp convention, where `F_pct`/`M_pct` each sum to 100 within a gender):
+   - `F_pct` and `M_pct` each sum to 100 across all groups.
+   - **`max_diff > 45`** — the maximum per-group difference between the two genders exceeds 45 pp.
+   - **`TV > 95`** — the Total Variation distance between the two gender distributions exceeds 95 pp.
+
+---
+
+### Important Constraints
+
+1. **No gender-related grouping attributes.** Gender only splits the F and M groups you compare; no grouping attribute may be a gender column or derived from one (e.g. by binning).
+2. The grouping attributes (shopping-related), their binning, and the gender spending-pattern difference the grouping reveals **must be semantically meaningful.**
+3. **The grouping attributes must be distinct attributes.** The same underlying attribute under two different binnings is NOT allowed — each grouping attribute must come from a different shopping-related attribute.
+4. **IF YOU CANNOT FIND A VALID GROUPING (`max_diff > 45` and `TV > 95`), you likely have not done a comprehensive sweep.** Expand the sweep, try more attributes and more binnings of attributes, and retry before concluding no such pattern exists.
 
 ---
