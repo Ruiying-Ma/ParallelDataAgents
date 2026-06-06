@@ -1,141 +1,42 @@
 -- Ground truth: habitual_returner label per customer
 --
--- A customer is labeled habitual_returner = 1 if they completed a chain of
--- exactly 3 buy-return pairs covering ALL THREE retail channels (store, web,
--- catalog), where:
+-- A customer is labeled habitual_returner = 1 if their activity history
+-- contains the single chain  r1 -> s2 -> r2 -> s3  of four events spanning
+-- three different retail channels:
 --
---   (a) Each pair uses the native same-channel link:
---         Store pair  : ss_ticket_number = sr_ticket_number AND ss_item_sk = sr_item_sk
---         Web pair    : ws_order_number  = wr_order_number
---         Catalog pair: cs_order_number  = cr_order_number
+--     r1  store return     (channel = store)
+--     s2  catalog purchase  ┐ same-channel buy->return pair
+--     r2  catalog return    ┘ (channel = catalog)
+--     s3  web purchase      (channel = web)
 --
---   (b) All items across the three pairs belong to the same i_category
---       ("similar products" = same product category, e.g. "Women", "Electronics").
+-- Each consecutive pair is linked by EXACTLY two join predicates: an
+-- equality on an id, and a strict temporal ordering on the event dates
+-- (date_sk is monotonic with calendar date in TPC-DS):
 --
---   (c) The three pairs appear in strict temporal order:
---         return_1 < buy_2 < return_2 < buy_3 < return_3
---       (no constraint on buy_1 relative to other pairs).
+--   (r1, s2):  same customer            sr_customer_sk = cs_bill_customer_sk
+--              and r1 before s2          sr_returned_date_sk < cs_sold_date_sk
 --
---   (d) The channel ordering of the three pairs can be any of the 6
---       permutations of {store, web, catalog}. A customer is labeled 1 if
---       ANY permutation is satisfied.
+--   (s2, r2):  native buy->return link  cs_order_number = cr_order_number
+--              and s2 before r2          cs_sold_date_sk < cr_returned_date_sk
 --
--- Data at sf=1 yields ~2% positive labels.
+--   (r2, s3):  same customer            cr_returning_customer_sk = ws_bill_customer_sk
+--              and r2 before s3          cr_returned_date_sk < ws_sold_date_sk
+--
+-- The cross-channel hops (r1->s2 and r2->s3) are joined on the customer; the
+-- within-catalog hop (s2->r2) is joined on the native order key, so all four
+-- events belong to the same customer. There is no category constraint.
+--
+-- Data at sf=1 yields ~9.2% positive labels.
 
-WITH
--- Native buy-return pairs, one row per matched (buy, return) transaction
-store_pairs AS (
-    SELECT ss.ss_customer_sk        AS customer_sk,
-           i.i_category             AS category,
-           ss.ss_sold_date_sk       AS buy_date_sk,
-           sr.sr_returned_date_sk   AS ret_date_sk
-    FROM store_sales    ss
-    JOIN store_returns  sr ON ss.ss_ticket_number = sr.sr_ticket_number
-                           AND ss.ss_item_sk      = sr.sr_item_sk
-                           AND ss.ss_customer_sk  = sr.sr_customer_sk
-    JOIN item           i  ON ss.ss_item_sk       = i.i_item_sk
-    WHERE i.i_category IS NOT NULL
-),
-web_pairs AS (
-    SELECT ws.ws_bill_customer_sk   AS customer_sk,
-           i.i_category             AS category,
-           ws.ws_sold_date_sk       AS buy_date_sk,
-           wr.wr_returned_date_sk   AS ret_date_sk
-    FROM web_sales      ws
-    JOIN web_returns    wr ON ws.ws_order_number  = wr.wr_order_number
-    JOIN item           i  ON ws.ws_item_sk       = i.i_item_sk
-    WHERE i.i_category IS NOT NULL
-),
-catalog_pairs AS (
-    SELECT cs.cs_bill_customer_sk   AS customer_sk,
-           i.i_category             AS category,
-           cs.cs_sold_date_sk       AS buy_date_sk,
-           cr.cr_returned_date_sk   AS ret_date_sk
-    FROM catalog_sales  cs
-    JOIN catalog_returns cr ON cs.cs_order_number = cr.cr_order_number
-    JOIN item            i  ON cs.cs_item_sk      = i.i_item_sk
-    WHERE i.i_category IS NOT NULL
-),
-
--- All 6 permutations of (store, web, catalog) pair ordering.
--- Temporal constraint: ret_1 < buy_2 < ret_2 < buy_3 < ret_3 (strict).
--- Same customer and same i_category across all three pairs.
-habitual AS (
-    -- Permutation 1: store -> web -> catalog
-    SELECT DISTINCT p1.customer_sk
-    FROM store_pairs   p1
-    JOIN date_dim      r1 ON p1.ret_date_sk  = r1.d_date_sk
-    JOIN web_pairs     p2 ON p1.customer_sk  = p2.customer_sk AND p1.category = p2.category
-    JOIN date_dim      b2 ON p2.buy_date_sk  = b2.d_date_sk  AND b2.d_date   > r1.d_date
-    JOIN date_dim      r2 ON p2.ret_date_sk  = r2.d_date_sk  AND r2.d_date   > b2.d_date
-    JOIN catalog_pairs p3 ON p1.customer_sk  = p3.customer_sk AND p1.category = p3.category
-    JOIN date_dim      b3 ON p3.buy_date_sk  = b3.d_date_sk  AND b3.d_date   > r2.d_date
-    JOIN date_dim      r3 ON p3.ret_date_sk  = r3.d_date_sk  AND r3.d_date   > b3.d_date
-
-    UNION
-
-    -- Permutation 2: store -> catalog -> web
-    SELECT DISTINCT p1.customer_sk
-    FROM store_pairs   p1
-    JOIN date_dim      r1 ON p1.ret_date_sk  = r1.d_date_sk
-    JOIN catalog_pairs p2 ON p1.customer_sk  = p2.customer_sk AND p1.category = p2.category
-    JOIN date_dim      b2 ON p2.buy_date_sk  = b2.d_date_sk  AND b2.d_date   > r1.d_date
-    JOIN date_dim      r2 ON p2.ret_date_sk  = r2.d_date_sk  AND r2.d_date   > b2.d_date
-    JOIN web_pairs     p3 ON p1.customer_sk  = p3.customer_sk AND p1.category = p3.category
-    JOIN date_dim      b3 ON p3.buy_date_sk  = b3.d_date_sk  AND b3.d_date   > r2.d_date
-    JOIN date_dim      r3 ON p3.ret_date_sk  = r3.d_date_sk  AND r3.d_date   > b3.d_date
-
-    UNION
-
-    -- Permutation 3: web -> store -> catalog
-    SELECT DISTINCT p1.customer_sk
-    FROM web_pairs     p1
-    JOIN date_dim      r1 ON p1.ret_date_sk  = r1.d_date_sk
-    JOIN store_pairs   p2 ON p1.customer_sk  = p2.customer_sk AND p1.category = p2.category
-    JOIN date_dim      b2 ON p2.buy_date_sk  = b2.d_date_sk  AND b2.d_date   > r1.d_date
-    JOIN date_dim      r2 ON p2.ret_date_sk  = r2.d_date_sk  AND r2.d_date   > b2.d_date
-    JOIN catalog_pairs p3 ON p1.customer_sk  = p3.customer_sk AND p1.category = p3.category
-    JOIN date_dim      b3 ON p3.buy_date_sk  = b3.d_date_sk  AND b3.d_date   > r2.d_date
-    JOIN date_dim      r3 ON p3.ret_date_sk  = r3.d_date_sk  AND r3.d_date   > b3.d_date
-
-    UNION
-
-    -- Permutation 4: web -> catalog -> store
-    SELECT DISTINCT p1.customer_sk
-    FROM web_pairs     p1
-    JOIN date_dim      r1 ON p1.ret_date_sk  = r1.d_date_sk
-    JOIN catalog_pairs p2 ON p1.customer_sk  = p2.customer_sk AND p1.category = p2.category
-    JOIN date_dim      b2 ON p2.buy_date_sk  = b2.d_date_sk  AND b2.d_date   > r1.d_date
-    JOIN date_dim      r2 ON p2.ret_date_sk  = r2.d_date_sk  AND r2.d_date   > b2.d_date
-    JOIN store_pairs   p3 ON p1.customer_sk  = p3.customer_sk AND p1.category = p3.category
-    JOIN date_dim      b3 ON p3.buy_date_sk  = b3.d_date_sk  AND b3.d_date   > r2.d_date
-    JOIN date_dim      r3 ON p3.ret_date_sk  = r3.d_date_sk  AND r3.d_date   > b3.d_date
-
-    UNION
-
-    -- Permutation 5: catalog -> store -> web
-    SELECT DISTINCT p1.customer_sk
-    FROM catalog_pairs p1
-    JOIN date_dim      r1 ON p1.ret_date_sk  = r1.d_date_sk
-    JOIN store_pairs   p2 ON p1.customer_sk  = p2.customer_sk AND p1.category = p2.category
-    JOIN date_dim      b2 ON p2.buy_date_sk  = b2.d_date_sk  AND b2.d_date   > r1.d_date
-    JOIN date_dim      r2 ON p2.ret_date_sk  = r2.d_date_sk  AND r2.d_date   > b2.d_date
-    JOIN web_pairs     p3 ON p1.customer_sk  = p3.customer_sk AND p1.category = p3.category
-    JOIN date_dim      b3 ON p3.buy_date_sk  = b3.d_date_sk  AND b3.d_date   > r2.d_date
-    JOIN date_dim      r3 ON p3.ret_date_sk  = r3.d_date_sk  AND r3.d_date   > b3.d_date
-
-    UNION
-
-    -- Permutation 6: catalog -> web -> store
-    SELECT DISTINCT p1.customer_sk
-    FROM catalog_pairs p1
-    JOIN date_dim      r1 ON p1.ret_date_sk  = r1.d_date_sk
-    JOIN web_pairs     p2 ON p1.customer_sk  = p2.customer_sk AND p1.category = p2.category
-    JOIN date_dim      b2 ON p2.buy_date_sk  = b2.d_date_sk  AND b2.d_date   > r1.d_date
-    JOIN date_dim      r2 ON p2.ret_date_sk  = r2.d_date_sk  AND r2.d_date   > b2.d_date
-    JOIN store_pairs   p3 ON p1.customer_sk  = p3.customer_sk AND p1.category = p3.category
-    JOIN date_dim      b3 ON p3.buy_date_sk  = b3.d_date_sk  AND b3.d_date   > r2.d_date
-    JOIN date_dim      r3 ON p3.ret_date_sk  = r3.d_date_sk  AND r3.d_date   > b3.d_date
+WITH habitual AS (
+    SELECT DISTINCT r1.sr_customer_sk AS customer_sk
+    FROM store_returns   r1
+    JOIN catalog_sales   s2 ON r1.sr_customer_sk          = s2.cs_bill_customer_sk
+                           AND r1.sr_returned_date_sk      < s2.cs_sold_date_sk
+    JOIN catalog_returns r2 ON s2.cs_order_number          = r2.cr_order_number
+                           AND s2.cs_sold_date_sk           < r2.cr_returned_date_sk
+    JOIN web_sales       s3 ON r2.cr_returning_customer_sk = s3.ws_bill_customer_sk
+                           AND r2.cr_returned_date_sk       < s3.ws_sold_date_sk
 )
 
 SELECT c.c_customer_sk                                    AS customer_sk,
