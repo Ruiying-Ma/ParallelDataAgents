@@ -27,7 +27,7 @@ def loop(
     user-facing docstring on ``LoopConnection.loop`` and
     ``duckloop_readme.md`` for the return shape.
 
-    Parts are grouped into batches of 4 and executed as one
+    Parts are grouped into batches of 8 and executed as one
     ``UNION ALL`` query per batch.
     """
     parts, sql_params = _render_parts(
