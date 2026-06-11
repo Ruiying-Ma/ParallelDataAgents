@@ -191,7 +191,16 @@ def main():
         print(f"Error: '{task_file}' not found", file=sys.stderr)
         sys.exit(1)
 
-    prompt = "Read task.md and complete the task described in it."
+    # Soft, prompt-level read confinement to keep the agent out of other runs'
+    # files (the deny rules below block the Read/Grep tools on sensitive paths
+    # but not bash reads; this instruction discourages those too).
+    access_note = (
+        "ACCESS: Stay within your current working directory. Only read and write "
+        "files inside it; do not read or access files elsewhere on the machine "
+        "(e.g. other projects, home dir, or system config) unless the task "
+        "explicitly requires it.\n\n"
+    )
+    prompt = access_note + "Read task.md and complete the task described in it."
     if args.python_only:
         prompt = (
             "CONSTRAINT: Every single tool call (i.e., every step you take) must invoke Python — "
