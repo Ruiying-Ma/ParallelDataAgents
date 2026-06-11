@@ -1,0 +1,48 @@
+{
+  "target_table": "target_view",
+  "insight": "Product-line x customer-segment discount/response profile over FY2001 promoted store sales whose price covered the item's unit cost, keeping gross-profitable segments: one row per product line (category/class/brand) x customer segment (gender/marital/education) x household buy-potential, with counts, units, revenue, the weekend/coupon revenue slices, discount totals/rate, and average price.",
+  "fact_table": "store_sales",
+  "ctes": [],
+  "subqueries": [],
+  "conditional_aggregations": [
+    "weekend_revenue = SUM(ss_net_paid) FILTER (WHERE d_weekend = 'Y')",
+    "coupon_revenue  = SUM(ss_net_paid) FILTER (WHERE ss_coupon_amt > 0)  (NULL for groups with no coupon/weekend sales \u2014 NOT 0)"
+  ],
+  "explicit_tables": [
+    "store_sales",
+    "item",
+    "customer_demographics",
+    "household_demographics"
+  ],
+  "implicit_tables": [
+    "date_dim",
+    "promotion (inner join only -> promoted sales)"
+  ],
+  "join_keys": {
+    "item": "ss_item_sk = i_item_sk",
+    "customer_demographics": "ss_cdemo_sk = cd_demo_sk",
+    "household_demographics": "ss_hdemo_sk = hd_demo_sk",
+    "date_dim": "ss_sold_date_sk = d_date_sk",
+    "promotion": "ss_promo_sk = p_promo_sk (existence filter: promoted sales)"
+  },
+  "predicates": [
+    "d_year = 2001                       (equality; implicit date_dim)",
+    "ss_sales_price >= i_wholesale_cost  (column-vs-column comparison; sale covered unit cost)"
+  ],
+  "group_by": [
+    "i_category",
+    "i_class",
+    "i_brand",
+    "cd_gender",
+    "cd_marital_status",
+    "cd_education_status",
+    "hd_buy_potential"
+  ],
+  "having": [
+    "COUNT(DISTINCT ss_customer_sk) >= 3                   (aggregate vs constant)",
+    "SUM(ss_net_paid) > SUM(ss_ext_wholesale_cost)         (aggregate vs aggregate \u2014 segment is gross-profitable)"
+  ],
+  "order_by": null,
+  "limit": null,
+  "metric": "discount_rate = SUM(ss_ext_discount_amt) / SUM(ss_ext_list_price)"
+}
