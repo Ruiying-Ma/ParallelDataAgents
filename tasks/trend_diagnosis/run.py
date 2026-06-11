@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""
+Project setup for trend_diagnosis (anomalous-trend root-cause diagnosis).
+
+Creates a project folder containing:
+    db.duckdb        — copy of tpcds/databases/base_sf{sf}.duckdb, with a
+                       synthetic anomaly injected into store_sales. In 2002 a
+                       dirty-ERP-feed sub-cohort of the Q64 cross-channel
+                       bundle has its ss_wholesale_cost inflated (× 2.6). The
+                       sub-cohort is defined by a CONJUNCTION of two predicates
+                       on the sale-time vs current household profile:
+                         current income band lower than at sale, AND
+                         more dependents now than at sale.
+                       Neither predicate alone isolates the spike. The
+                       injection logic lives in trend_diagnosis/modify_db.sql.
+    trend.sql        — the trend query whose 2002 spike the agent must explain
+                       (copied verbatim from trend_diagnosis/trend.sql)
+    task.md          — task description (vanilla or duckloop variant)
+
+When ``--mode duckloop`` is selected, ``runner.run_task`` additionally
+assembles a ``duckloop/`` package and ``duckloop_readme.md`` into the
+project directory based on the ``--materialize`` / ``--parallel`` /
+``--sample`` / ``--primitives`` flags. See ``tasks/runner.py``.
+
+The ``--bash-default-timeout-ms`` / ``--bash-max-timeout-ms`` flags are
+forwarded by ``runner`` into the project's ``.claude/settings.json``
+``env`` — they set the per-command Bash timeout (also the
+foreground→background push threshold) and the ceiling on a model-requested
+timeout, respectively. Omit either to leave it at Claude Code's default.
+
+The original base_sf{sf}.duckdb is never modified.
+
+The synthetic-data assets (modify_db.sql, trend.sql, and the reference
+answer trend_subgroup.sql / reveal.sql) live alongside this script in
+``tasks/trend_diagnosis/``.
+
+Usage:
+    python run.py --mode <vanilla|duckloop> --sf <sf> --model <model> --run_id <id>
+                  [--materialize temp_table|perm_table]
+                  [--parallel batched]
+                  [--sample multi_ratio|tunable_ratio|direct_ratio]
+                  [--primitives fd]
+                  [--bash-default-timeout-ms MS] [--bash-max-timeout-ms MS]
+                  [--interactive]
+"""
+import shutil
+import sys
+import duckdb
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from runner import REPO_ROOT, run_task
+
+TASK_NAME = "trend_diagnosis"
+TASK_DIR  = Path(__file__).parent
+
+# Synthetic-data assets live alongside this script.
+ASSETS_DIR = TASK_DIR
+
+
+# ── Synthesis ─────────────────────────────────────────────────────────────────
+#
+# Apply trend_diagnosis/modify_db.sql to the copied database. The script wraps
+# its work in a single transaction and uses TEMP tables, so the entire file can
+# be handed to one duckdb ``execute`` call. It inflates ss_wholesale_cost (and
+# recomputes ss_ext_wholesale_cost / ss_net_profit to keep the TPC-DS accounting
+# invariants) for the hidden 2002 sub-cohort, which is what trend.sql surfaces
+# as a 2002 avg-wholesale-price spike.
+
+def _inject_trend_spike(db_path: Path) -> None:
+    modify_sql = (ASSETS_DIR / "modify_db.sql").read_text()
+    con = duckdb.connect(str(db_path))
+    try:
+        print("[setup] Injecting trend spike via modify_db.sql ...")
+        con.execute(modify_sql)
+        print("  Done (modify_db.sql applied).")
+    finally:
+        con.close()
+
+
+# ── Task setup ────────────────────────────────────────────────────────────────
+
+def setup(project_dir: Path, mode: str, sf: str) -> None:
+    # ── database ───────────────────────────────────────────────────────────────
+    db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
+    if not db_src.exists():
+        raise FileNotFoundError(f"Database not found: {db_src}")
+
+    db_dst = project_dir / "db.duckdb"
+    print(f"[setup] Copying {db_src.name} → db.duckdb ...")
+    shutil.copy2(db_src, db_dst)          # copy; original stays untouched
+    _inject_trend_spike(db_dst)           # inject synthetic anomaly into the copy
+
+    # ── trend query the agent must explain ───────────────────────────────────
+    trend_src = ASSETS_DIR / "trend.sql"
+    if not trend_src.exists():
+        raise FileNotFoundError(f"Trend query not found: {trend_src}")
+    shutil.copy2(trend_src, project_dir / "trend.sql")
+
+    # ── task description ───────────────────────────────────────────────────────
+    if mode == "vanilla":
+        task_src = TASK_DIR / "task_vanilla.md"
+    else:
+        task_src = TASK_DIR / "task.md"   # duckloop version
+    if not task_src.exists():
+        raise FileNotFoundError(f"Task file not found: {task_src}")
+    shutil.copy2(task_src, project_dir / "task.md")
+
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    run_task(
+        task_name    = TASK_NAME,
+        setup_fn     = setup,
+        valid_modes  = ["vanilla", "duckloop"],
+        result_files = ["trend_discovery.py", "trend_subgroup.sql"],
+        description  = __doc__,
+    )
