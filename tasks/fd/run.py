@@ -184,7 +184,7 @@ def _inject_visit_segment(db_path: Path) -> None:
 
 # ── Task setup ────────────────────────────────────────────────────────────────
 
-def setup(project_dir: Path, mode: str, sf: str) -> None:
+def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
     # ── database ───────────────────────────────────────────────────────────────
     db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
     if not db_src.exists():
@@ -202,7 +202,7 @@ def setup(project_dir: Path, mode: str, sf: str) -> None:
 
     # ── task description ───────────────────────────────────────────────────────
     if mode == "vanilla":
-        task_src = TASK_DIR / "task_vanilla.md"
+        task_src = TASK_DIR / f"task_vanilla_{vanilla_prompt}.md"
         if not task_src.exists():
             raise FileNotFoundError(f"Task file not found: {task_src}")
         shutil.copy2(task_src, project_dir / "task.md")

@@ -262,7 +262,7 @@ def _materialize_target_view(db_path: Path) -> None:
         con.close()
 
 
-def setup(project_dir: Path, mode: str, sf: str) -> None:
+def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
     db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
     if not db_src.exists():
         raise FileNotFoundError(f"Database not found: {db_src}")
@@ -281,7 +281,7 @@ def setup(project_dir: Path, mode: str, sf: str) -> None:
     # ── task description ───────────────────────────────────────────────────────
     # Vanilla and duckloop ship different task.md files; both use a {{target}}
     # placeholder for the mystery table.
-    task_src = (TASK_DIR / "task_vanilla.md") if mode == "vanilla" else (TASK_DIR / "task.md")
+    task_src = (TASK_DIR / f"task_vanilla_{vanilla_prompt}.md") if mode == "vanilla" else (TASK_DIR / "task.md")
     if not task_src.exists():
         raise FileNotFoundError(f"Task file not found: {task_src}")
     text = task_src.read_text().replace("{{target}}", TARGET_TABLE)

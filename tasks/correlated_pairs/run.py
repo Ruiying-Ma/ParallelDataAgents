@@ -24,6 +24,7 @@ The original base_sf{sf}.duckdb is never modified (we mutate the copy).
 
 Usage:
     python run.py --mode <vanilla|duckloop> --sf <sf> --model <model> --run_id <id>
+                  [--vanilla-prompt cmpr|cmpr_eff]
                   [--materialize temp_table|perm_table]
                   [--parallel batched]
                   [--sample multi_ratio|tunable_ratio|direct_ratio]
@@ -360,7 +361,7 @@ def _deidentify(db_path: Path):
 
 # ── Task setup ────────────────────────────────────────────────────────────────
 
-def setup(project_dir: Path, mode: str, sf: str) -> None:
+def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
     db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
     if not db_src.exists():
         raise FileNotFoundError(f"Database not found: {db_src}")
@@ -378,7 +379,7 @@ def setup(project_dir: Path, mode: str, sf: str) -> None:
     (TASK_DIR / "schema_map.json").write_text(json.dumps(schema_map, indent=2))
 
     # ── task description ───────────────────────────────────────────────────────
-    task_src = (TASK_DIR / "task_vanilla.md") if mode == "vanilla" else (TASK_DIR / "task.md")
+    task_src = (TASK_DIR / f"task_vanilla_{vanilla_prompt}.md") if mode == "vanilla" else (TASK_DIR / "task.md")
     if task_src.exists():
         shutil.copy2(task_src, project_dir / "task.md")
     else:

@@ -22,10 +22,12 @@ Public API
 
 setup_fn signature
 ------------------
-    setup_fn(project_dir: Path, mode: str, sf: str) -> None
+    setup_fn(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None
 
     Called after the project directory is created.  The function must
     populate project_dir with whatever the task needs (db, task.md, …).
+    ``vanilla_prompt`` selects which task_vanilla_<type>.md variant to ship
+    as task.md when ``mode == "vanilla"`` (ignored for other modes).
 """
 import argparse
 import json
@@ -492,7 +494,7 @@ def _archive_project_dir(project_dir: Path):
 
 def run_task(
     task_name: str,
-    setup_fn: Callable[[Path, str, str], None],
+    setup_fn: Callable[[Path, str, str, str], None],
     valid_modes: list[str],
     result_files: list[str],
     prompt: str = _PROMPT_DEFAULT,
@@ -505,8 +507,10 @@ def run_task(
     Parameters
     ----------
     task_name    : Used for the project folder name and the results path.
-    setup_fn     : Called as setup_fn(project_dir, mode, sf).  Must populate
-                   project_dir with db.duckdb, task.md, and any other assets.
+    setup_fn     : Called as setup_fn(project_dir, mode, sf, vanilla_prompt).
+                   Must populate project_dir with db.duckdb, task.md, and any
+                   other assets.  ``vanilla_prompt`` is the --vanilla-prompt
+                   choice (selects the task_vanilla_<type>.md variant).
     valid_modes  : Allowed values for --mode.
     result_files : File names (relative to project_dir) to copy into the
                    results directory after the run.
@@ -526,6 +530,18 @@ def run_task(
                         help="Run ID for the output path (required in non-interactive mode)")
     parser.add_argument("--interactive", action="store_true",
                         help="Set up the project and print the launch command; do not run Claude")
+
+    # ── vanilla prompt variant (only relevant when --mode vanilla) ────────────
+    # Selects which task_vanilla_<type>.md the task ships as task.md:
+    #   cmpr      → comprehensive-exploration prompt only
+    #   cmpr_eff  → comprehensive + the "Efficient Sweep Implementation" section
+    # Ignored for non-vanilla modes (which ship their own task.md).
+    parser.add_argument(
+        "--vanilla-prompt", default="cmpr_eff", choices=["cmpr", "cmpr_eff"],
+        help="Vanilla task prompt variant (--mode vanilla only): cmpr "
+             "(comprehensive only) or cmpr_eff (comprehensive + efficient "
+             "sweep section). Default cmpr_eff.",
+    )
 
     # ── Bash timeout / foreground→background threshold ────────────────────────
     # Both are injected into the project's .claude/settings.json ``env``. A
@@ -610,12 +626,17 @@ def run_task(
         )
 
     timestamp   = datetime.now().strftime("%y%m%d_%H%M%S")
-    folder_name = f"{task_name}_{args.mode}_sf{args.sf}_{args.model}_{timestamp}"
+    # For vanilla runs, fold the prompt variant into the mode segment so the
+    # project folder and results path distinguish e.g. vanilla_cmpr from
+    # vanilla_cmpr_eff. Other modes (duckloop) ignore vanilla_prompt entirely,
+    # so their naming is left unchanged.
+    mode_seg    = f"{args.mode}_{args.vanilla_prompt}" if args.mode == "vanilla" else args.mode
+    folder_name = f"{task_name}_{mode_seg}_sf{args.sf}_{args.model}_{timestamp}"
     project_dir = PROJECTS_DIR / folder_name
     project_dir.mkdir(parents=True, exist_ok=False)
     print(f"[setup] {project_dir}")
 
-    setup_fn(project_dir, args.mode, args.sf)
+    setup_fn(project_dir, args.mode, args.sf, args.vanilla_prompt)
 
     prompt = (
         prompt
@@ -714,7 +735,7 @@ def run_task(
 
     # ── save results ───────────────────────────────────────────────────────────
     results_dir   = REPO_ROOT / "results" / task_name
-    trace_dst_dir = results_dir / f"{args.mode}_sf{args.sf}" / args.model / f"run_{args.run_id}"
+    trace_dst_dir = results_dir / f"{mode_seg}_sf{args.sf}" / args.model / f"run_{args.run_id}"
     trace_dst_dir.mkdir(parents=True, exist_ok=True)
 
     for fname in result_files:
@@ -732,6 +753,7 @@ def run_task(
         "task":       task_name,
         "mode":       args.mode,
         "sf":         args.sf,
+        "vanilla_prompt": args.vanilla_prompt,
         "model":      args.model,
         "folder":     str(project_dir.resolve()),
         "prompt":     prompt,

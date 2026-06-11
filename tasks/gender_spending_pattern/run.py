@@ -170,7 +170,7 @@ def _apply_synthesis(con: duckdb.DuckDBPyConnection, stats: pd.DataFrame, T: flo
 
 # ── Task setup ────────────────────────────────────────────────────────────────
 
-def setup(project_dir: Path, mode: str, sf: str) -> None:
+def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
     db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
     if not db_src.exists():
         raise FileNotFoundError(f"Database not found: {db_src}")
@@ -192,7 +192,7 @@ def setup(project_dir: Path, mode: str, sf: str) -> None:
 
     # Copy task description into project directory
     if mode == "vanilla":
-        task_src = TASK_DIR / "task_vanilla.md"
+        task_src = TASK_DIR / f"task_vanilla_{vanilla_prompt}.md"
     else:
         task_src = TASK_DIR / "task.md"   # duckloop version (to be added later)
 
