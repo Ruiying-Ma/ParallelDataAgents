@@ -36,7 +36,11 @@ def ms_to_hms(ms: float) -> str:
         return "??"
 
 def dur_s(ms: float) -> str:
-    return f"{max(0, round(ms / 1000))}s"
+    if ms <= 0:
+        return "0s"
+    if ms < 1000:           # sub-second (fast command / quick generation)
+        return "<1s"
+    return f"{round(ms / 1000)}s"
 
 
 # ── Step Building ─────────────────────────────────────────────────────────────
@@ -140,6 +144,542 @@ def compute_latency(steps: list) -> dict:
     }
 
 
+# ── Codex event traces ─────────────────────────────────────────────────────────
+# run_codex.py emits a different shape than Claude Code: a "metadata" line plus
+# "event" records (each with a "method" like item/completed and an "item" with a
+# "type"). We convert those into the SAME step dicts the renderers/latency use,
+# so everything downstream works unchanged.
+
+def is_codex_trace(records: list) -> bool:
+    if any(r.get('type') in ('user', 'assistant') for r in records):
+        return False  # Claude Code native format
+    if any(r.get('recordType') == 'metadata' and r.get('agent') == 'codex' for r in records):
+        return True
+    return any('method' in r for r in records)
+
+
+def _cx(d: dict, *keys, default=''):
+    """First non-empty value among keys (handles snake_case/camelCase aliases)."""
+    for k in keys:
+        if isinstance(d, dict) and d.get(k) not in (None, ''):
+            return d[k]
+    return default
+
+
+def _codex_llm_blocks(item: dict) -> list:
+    if item.get('type') == 'agentMessage':
+        return [{'type': 'text', 'text': _cx(item, 'text')}]
+    txt = _cx(item, 'text', 'summary')          # reasoning
+    if isinstance(txt, list):
+        txt = '\n'.join(str(x) for x in txt)
+    return [{'type': 'thinking', 'thinking': str(txt)}]
+
+
+def _codex_tool_view(item: dict):
+    """Return (display_name, input_dict, output_str, is_error) for a tool item."""
+    itype = item.get('type', 'tool')
+    if itype == 'commandExecution':
+        out = _cx(item, 'aggregatedOutput', 'aggregated_output', 'output')
+        code = _cx(item, 'exitCode', 'exit_code', default='0')
+        return 'Bash', {'command': _cx(item, 'command')}, out, str(code) not in ('0', '')
+    if itype == 'fileChange':
+        changes = _cx(item, 'changes', default=[])
+        return 'FileChange', {'changes': changes}, json.dumps(changes)[:2000], False
+    if itype == 'mcpToolCall':
+        inp = {'server': _cx(item, 'server'), 'tool': _cx(item, 'tool'),
+               'arguments': _cx(item, 'arguments')}
+        return (f"mcp:{_cx(item, 'tool')}", inp,
+                str(_cx(item, 'result', 'error')), bool(_cx(item, 'error')))
+    if itype in ('webSearch', 'web_search_call'):
+        return 'WebSearch', {'action': _cx(item, 'action')}, '', False
+    if itype == 'error':
+        return 'Error', {}, _cx(item, 'message', 'error'), True
+    return itype, {}, '', False
+
+
+def merge_consecutive_llm_steps(steps: list, max_gap_ms: float = 2000) -> list:
+    """Merge consecutive llm steps that the model emitted as ONE continuous
+    generation (a ``reasoning`` item immediately followed by its ``agentMessage``,
+    whose start equals the reasoning's end) into a single turn-level llm step.
+    This mirrors Claude, which records thinking + text + tool_use of one assistant
+    message as one step.
+
+    Only TEMPORALLY CONTIGUOUS llm steps merge (inter-step gap <= max_gap_ms).
+    A large gap is NOT intra-turn latency — it's the model pausing while a
+    long-running command/query executes (it drips periodic status messages while
+    it waits). That wait must stay in the tool remainder (tool = e2e - llm), so we
+    deliberately do not span it. The reasoning→agentMessage gap is ~0s while
+    between-turn waits are tens of seconds, so the split is unambiguous.
+
+    The merged step spans first.start_ms → last.end_ms, concatenates content
+    blocks, and keeps the last non-empty usage / the first model."""
+    merged: list = []
+    for s in steps:
+        if (s['kind'] == 'llm' and merged and merged[-1]['kind'] == 'llm'
+                and s['start_ms'] - merged[-1]['end_ms'] <= max_gap_ms):
+            prev = merged[-1]
+            prev['end_ms'] = s['end_ms']
+            prev['content'] = prev.get('content', []) + s.get('content', [])
+            prev['records'] = prev.get('records', []) + s.get('records', [])
+            if s.get('usage'):
+                prev['usage'] = s['usage']
+            if s.get('stop_reason'):
+                prev['stop_reason'] = s['stop_reason']
+            if not prev.get('model') and s.get('model'):
+                prev['model'] = s['model']
+        else:
+            merged.append(dict(s))
+    return merged
+
+
+def build_steps_codex(records: list) -> list:
+    meta = next((r for r in records if r.get('recordType') == 'metadata'), {})
+    events = [r for r in records if r.get('recordType') == 'event']
+
+    starts: dict = {}
+    completed: list = []   # (item, start_ms, end_ms)
+    for r in events:
+        method = r.get('method', '')
+        item = r.get('item') or {}
+        iid = item.get('id') or f"seq{r.get('seq')}"
+        if method == 'item/started':
+            starts[iid] = _cx(r, 'startedAtMs', 'started_at_ms', default=None)
+        elif method == 'item/completed':
+            end = _cx(r, 'completedAtMs', 'completed_at_ms', default=None)
+            start = starts.get(iid)
+            if start is None and end is not None:
+                dur = _cx(item, 'durationMs', 'duration_ms', default=0) or 0
+                start = end - dur
+            completed.append((item, start, end))
+
+    ms_vals = [m for (_, s, e) in completed for m in (s, e) if m is not None]
+    first_ms = min(ms_vals) if ms_vals else 0
+
+    steps: list = []
+    if meta.get('prompt') and first_ms:
+        steps.append({'kind': 'user', 'start_ms': first_ms, 'end_ms': first_ms,
+                      'text': meta['prompt'], 'records': []})
+
+    for idx, (item, s, e) in enumerate(completed):
+        if s is None and e is None:
+            continue
+        s = s if s is not None else e
+        e = e if e is not None else s
+        itype = item.get('type')
+        if itype == 'userMessage':
+            steps.append({'kind': 'user', 'start_ms': s, 'end_ms': e,
+                          'text': _cx(item, 'text'), 'records': []})
+        elif itype in ('reasoning', 'agentMessage'):
+            steps.append({'kind': 'llm', 'start_ms': s, 'end_ms': e,
+                          'content': _codex_llm_blocks(item), 'usage': {},
+                          'model': meta.get('model', ''), 'stop_reason': '', 'records': []})
+        else:
+            name, inp, out, err = _codex_tool_view(item)
+            tid = str(idx)
+            steps.append({'kind': 'tool', 'start_ms': s, 'end_ms': e,
+                          'results': [{'tool_use_id': tid, 'content': out, 'is_error': err}],
+                          'uses': {tid: {'name': name, 'input': inp}}, 'records': []})
+
+    # Attach token usage to the last LLM step (for the HTML token boxes). Codex
+    # reports usage as {"last": {...}, "total": {...}}; the "last" request is the
+    # final turn, whose inputTokens is the final context size. inputTokens
+    # INCLUDES the cached portion (OpenAI convention), so split it into new-input
+    # vs cache_read to match the Claude fields (final ctx = new + cache_read).
+    usage = meta.get('usage') or {}
+    last = usage.get('last') if isinstance(usage.get('last'), dict) else usage
+    if last:
+        inp = _cx(last, 'inputTokens', 'input_tokens', default=0)
+        cached = _cx(last, 'cachedInputTokens', 'cached_input_tokens', default=0)
+        norm = {'input_tokens': max(0, inp - cached),
+                'output_tokens': _cx(last, 'outputTokens', 'output_tokens', default=0),
+                'cache_read_input_tokens': cached}
+        for st in reversed(steps):
+            if st['kind'] == 'llm':
+                st['usage'] = norm
+                break
+    return merge_consecutive_llm_steps(steps)
+
+
+def compute_latency_codex(steps: list) -> dict:
+    """e2e from the full span; LLM measured directly (reasoning + agentMessage
+    item durations); tool is the remainder (tool_time = e2e - llm). This mirrors
+    the native Claude computation (compute_latency) so codex and claude traces
+    use the SAME method: measure the model's own steps, attribute everything else
+    (command/file/mcp execution + overhead) to tools.
+
+    Used for the synthesized-event codex trace (now stored as raw_trace.jsonl).
+    The native rollout has its own parser (compute_latency_codex_rollout) because
+    there the LLM steps are point events with no measurable duration."""
+    if not steps:
+        return {'e2e_s': 0, 'llm_s': 0, 'tool_s': 0}
+    e2e_ms = max(s['end_ms'] for s in steps) - min(s['start_ms'] for s in steps)
+    llm_ms = sum(s['end_ms'] - s['start_ms'] for s in steps if s['kind'] == 'llm')
+    tool_ms = max(0, e2e_ms - llm_ms)
+    return {
+        'e2e_s': round(e2e_ms / 1000, 1),
+        'llm_s': round(llm_ms / 1000, 1),
+        'tool_s': round(tool_ms / 1000, 1),
+    }
+
+
+# ── Codex native rollout traces ────────────────────────────────────────────────
+# The Codex runtime writes its own verbatim session file (run_codex.py now copies
+# it in as raw_trace.jsonl). Records are {"timestamp", "type", "payload"} where
+# type is session_meta / turn_context / event_msg / response_item. We map them to
+# the same step dicts as everything else.
+
+def is_codex_rollout(records: list) -> bool:
+    return any(
+        isinstance(r, dict) and 'payload' in r
+        and r.get('type') in ('session_meta', 'turn_context', 'event_msg', 'response_item')
+        for r in records
+    )
+
+
+def _rollout_tool_view(name: str, call_payload: dict):
+    """(display_name, input_dict) for a function_call / custom_tool_call."""
+    if name in ('exec_command', 'shell', 'local_shell'):
+        cmd = ''
+        args = call_payload.get('arguments')
+        if isinstance(args, str):
+            try:
+                cmd = json.loads(args).get('cmd', '')
+            except Exception:
+                cmd = args
+        elif isinstance(args, dict):
+            cmd = args.get('cmd', '')
+        if isinstance(cmd, list):
+            cmd = ' '.join(str(x) for x in cmd)
+        return 'Bash', {'command': cmd}
+    if name == 'apply_patch':
+        return 'apply_patch', {'patch': call_payload.get('input', '')}
+    return (name or 'tool',
+            {'arguments': call_payload.get('arguments') or call_payload.get('input', '')})
+
+
+def _rollout_entry_step(r: dict, calls: dict) -> dict:
+    """Turn ONE rollout record into a renderable step dict (kind + preview +
+    body_html). Timing (start_ms/end_ms) is filled in by the caller.
+
+    Each entry's duration is the interval LEADING UP TO it (prev entry → this
+    entry), i.e. the work that produced this record. `kind` drives both the card
+    color and the latency bucket accordingly:
+      tool — function_call_output: the interval call→output is command execution
+      llm  — reasoning / agent_message / message / function_call / token_count:
+             the model thinking, or generating its next reasoning/call/message
+      user — user_message / user-role message
+      meta — session_meta / turn_context / task_started|complete
+    """
+    t = r.get('type')
+    p = r.get('payload') or {}
+    pt = p.get('type')
+    rtype = f"{t}/{pt}" if pt else str(t)
+
+    def meta(preview, body=None):
+        body_html = body if body is not None else sec_pre(rtype, json.dumps(p, indent=2)[:4000])
+        return {'kind': 'meta', 'preview': preview, 'body_html': body_html}
+
+    if t == 'session_meta':
+        return meta(f"session_meta · {p.get('model_provider', '')} · cli {p.get('cli_version', '')}")
+    if t == 'turn_context':
+        return meta(f"turn_context · model={p.get('model', '')} · approval={p.get('approval_policy', '')}")
+    if t == 'event_msg':
+        if pt == 'user_message':
+            txt = p.get('message', '')
+            return {'kind': 'user', 'preview': txt.replace('\n', ' ')[:120],
+                    'body_html': sec_pre('Message', txt)}
+        if pt == 'agent_message':
+            txt = p.get('message', '')
+            return {'kind': 'llm', 'preview': ('\U0001f4ac ' + txt.replace('\n', ' '))[:120],
+                    'body_html': sec_pre('Response', txt)}
+        if pt == 'token_count':
+            # Logged right after a model response completes; its leading interval
+            # (since the prior entry) is model work. Bucket as llm (≈0 in practice).
+            tot = ((p.get('info') or {}).get('total_token_usage')) or {}
+            return {'kind': 'llm',
+                    'preview': (f"token_count · total={tot.get('total_tokens', 0)} "
+                                f"(in={tot.get('input_tokens', 0)} out={tot.get('output_tokens', 0)})"),
+                    'body_html': sec_pre(rtype, json.dumps(p, indent=2)[:4000])}
+        return meta(rtype)
+    if t == 'response_item':
+        if pt == 'reasoning':
+            summ = p.get('summary') or p.get('text') or ''
+            if isinstance(summ, list):
+                summ = '\n'.join(str(x) for x in summ)
+            summ = str(summ)
+            if summ.strip():
+                return {'kind': 'llm', 'preview': summ.replace('\n', ' ')[:120],
+                        'body_html': sec_pre('Reasoning', summ)}
+            return {'kind': 'llm', 'preview': '[reasoning]',
+                    'body_html': sec('Reasoning', '<div class="diff-empty">(encrypted / no summary)</div>')}
+        if pt in ('function_call', 'custom_tool_call'):
+            # Leading interval = model generated this call → llm.
+            disp, inp = _rollout_tool_view(p.get('name', ''), p)
+            return {'kind': 'llm', 'preview': '→ ' + tool_use_preview(disp, inp),
+                    'body_html': sec(f'Tool Call · {disp}', render_tool_use_html(disp, inp))}
+        if pt in ('function_call_output', 'custom_tool_call_output'):
+            # Leading interval = call→output, i.e. command execution → tool.
+            callp = calls.get(p.get('call_id'), {})
+            out = p.get('output', '')
+            if not isinstance(out, str):
+                out = json.dumps(out)
+            is_err = ('exited with code 0' not in out and 'Exit code: 0' not in out
+                      and 'error' in out.lower()[:80])
+            lbl, cls = ('Error Output', 'code code-err') if is_err else ('Output', 'code')
+            return {'kind': 'tool', 'preview': ('↳ output: ' + out.replace('\n', ' '))[:120],
+                    'body_html': sec(lbl, f'<pre class="{cls}">{h(out)}</pre>')}
+        if pt == 'message':
+            role = p.get('role', '')
+            texts = []
+            for b in (p.get('content') or []):
+                if isinstance(b, dict):
+                    texts.append(b.get('text') or b.get('input_text') or b.get('output_text') or '')
+                else:
+                    texts.append(str(b))
+            txt = '\n'.join(x for x in texts if x)
+            kind = 'user' if role == 'user' else 'llm'
+            lbl = 'Message' if role == 'user' else 'Response'
+            return {'kind': kind, 'preview': (f"{role}: " + txt.replace('\n', ' '))[:120],
+                    'body_html': sec_pre(lbl, txt)}
+    return meta(rtype)
+
+
+def build_steps_codex_rollout(records: list) -> list:
+    """One step PER rollout entry, in file order. Each entry's end is its own
+    timestamp; its start is the PREVIOUS entry's timestamp (the first entry has
+    zero duration). So an entry's duration is the interval that produced it.
+    Durations telescope to cover the whole run with no gaps, so the timeline is
+    fully contiguous (matching Claude traces)."""
+    starts = [ts_to_ms(r.get('timestamp', '')) for r in records]
+    n = len(records)
+
+    # Map call_id -> the function_call payload, so an output card can show its cmd.
+    calls: dict = {}
+    for r in records:
+        if r.get('type') == 'response_item':
+            p = r.get('payload') or {}
+            if p.get('type') in ('function_call', 'custom_tool_call'):
+                calls[p.get('call_id')] = p
+
+    steps: list = []
+    for i, r in enumerate(records):
+        e = starts[i]
+        s = starts[i - 1] if i > 0 else e   # entry i spans prev-entry → this entry
+        if s > e:                # guard against any out-of-order/missing timestamp
+            s = e
+        step = _rollout_entry_step(r, calls)
+        p = r.get('payload') or {}
+        step['rtype'] = f"{r.get('type')}/{p.get('type')}" if p.get('type') else str(r.get('type'))
+        step['start_ms'] = s
+        step['end_ms'] = e
+        step['usage'] = {}
+        steps.append(step)
+
+    steps = _refine_rollout_steps(steps)
+
+    # Final cumulative token usage (last token_count) → last llm step, for the
+    # header token boxes. Codex's input_tokens already includes the cached part,
+    # so split it so final ctx = new-input + cache_read isn't double-counted.
+    tok = None
+    for r in records:
+        if r.get('type') == 'event_msg' and (r.get('payload') or {}).get('type') == 'token_count':
+            tok = (r['payload'].get('info') or {}).get('total_token_usage') or tok
+    if tok:
+        cached = tok.get('cached_input_tokens', 0)
+        norm = {'input_tokens': max(0, tok.get('input_tokens', 0) - cached),
+                'output_tokens': tok.get('output_tokens', 0),
+                'cache_read_input_tokens': cached}
+        for st in reversed(steps):
+            if st['kind'] == 'llm':
+                st['usage'] = norm
+                break
+    return steps
+
+
+def _rollout_block_label(s: dict) -> str:
+    """REASONING / RESPONSE / TOOL CALL for an llm sub-step, derived from rtype."""
+    rt = str(s.get('rtype', ''))
+    if rt.endswith('reasoning'):
+        return 'REASONING'
+    if rt.endswith('agent_message') or rt.endswith('/message'):
+        return 'RESPONSE'
+    if rt.endswith('function_call') or rt.endswith('custom_tool_call'):
+        return 'TOOL CALL'
+    return str(s.get('kind', '')).upper()
+
+
+def _merge_same_content_runs(steps: list, kind: str) -> list:
+    """Merge consecutive steps of ``kind`` whose rendered content is identical
+    into one (span first.start → last.end). Used to collapse a model response
+    that the rollout records twice (event_msg/agent_message + response_item/
+    message) and any equivalent user-message duplication."""
+    out: list = []
+    for s in steps:
+        if (out and out[-1]['kind'] == kind and s['kind'] == kind
+                and out[-1].get('body_html', '') == s.get('body_html', '')):
+            out[-1]['end_ms'] = s['end_ms']
+        else:
+            out.append(dict(s))
+    return out
+
+
+def _validate_rollout_shape(steps: list) -> None:
+    """Warn (never crash) if the refined trace deviates from the expected shape:
+    1 system message, then 2 user messages (env + prompt), then iterations of an
+    LLM run followed by its tool outputs (the final iteration may have no tool
+    calls / outputs).
+
+    Note: an iteration's LLM run may contain MULTIPLE reasoning and response
+    blocks interleaved with tool calls — GPT-5 reasons, posts a status message,
+    reasons again, then calls a tool, all in one turn. That is valid, so we do
+    NOT constrain the per-iteration reasoning/response counts (an earlier
+    "≤1 each" check produced false-positive warnings on real traces)."""
+    def warn(msg):
+        print(f"[parse_trace] rollout shape warning: {msg}", file=sys.stderr)
+
+    kinds = [s['kind'] for s in steps]
+    if kinds[:1] != ['system']:
+        warn(f"expected first step 'system', got {kinds[:1]}")
+    if kinds[1:3] != ['user', 'user']:
+        warn(f"expected 2 user messages after system, got {kinds[1:3]}")
+
+    i = 3
+    while i < len(steps):
+        if steps[i]['kind'] != 'llm':
+            warn(f"step {i}: expected an LLM run to start an iteration, "
+                 f"got '{steps[i]['kind']}'")
+            i += 1
+            continue
+        while i < len(steps) and steps[i]['kind'] == 'llm':    # LLM run
+            i += 1
+        while i < len(steps) and steps[i]['kind'] == 'tool':   # tool outputs
+            i += 1
+
+
+def _make_llm_iteration_card(run: list) -> dict:
+    """Collapse one iteration's run of llm sub-steps (reasoning + response +
+    tool calls) into a single llm step rendered as one card. The card spans
+    first.start → last.end; its preview is the RESPONSE message (falling back to
+    the first tool call, then reasoning); each sub-step becomes a timed block
+    (start, end, duration, label, content) inside the card body."""
+    start_ms = run[0]['start_ms']
+    end_ms = run[-1]['end_ms']
+
+    def first_with(label):
+        return next((s for s in run if _rollout_block_label(s) == label), None)
+    chosen = (first_with('RESPONSE') or first_with('TOOL CALL')
+              or first_with('REASONING') or run[0])
+    preview = chosen.get('preview', '')
+
+    blocks = []
+    for s in run:
+        bs, be = ms_to_hms(s['start_ms']), ms_to_hms(s['end_ms'])
+        bd = dur_s(s['end_ms'] - s['start_ms'])
+        hdr = (f'<div class="blk-hdr">'
+               f'<span class="blk-lbl">{h(_rollout_block_label(s))}</span>'
+               f'<span class="ts">{h(bs)} → {h(be)}</span>'
+               f'<span class="dur">{h(bd)}</span>'
+               f'</div>')
+        blocks.append(f'<div class="blk">{hdr}{s.get("body_html", "")}</div>')
+
+    return {'kind': 'llm', 'rtype': 'llm/iteration', 'usage': {},
+            'start_ms': start_ms, 'end_ms': end_ms,
+            'preview': preview, 'body_html': '\n'.join(blocks)}
+
+
+def _refine_rollout_steps(steps: list) -> list:
+    """Post-process the raw per-entry steps into a cleaner trace before timing.
+
+    First pass (drop noise):
+      1. deduplicate — drop an entry whose (start, end, content) exactly matches
+         one already kept;
+      2. drop token_count entries;
+      3. drop everything in the META bucket (session_meta / turn_context / task_*).
+
+    Then refine the survivors into the conversation's real shape:
+      0. label the first message (the developer prompt) as a 'system' step;
+      1. merge consecutive llm steps with identical content into one (collapses
+         the agent_message/response-message duplication);
+      2. merge consecutive user steps with identical content into one (collapses
+         the prompt that appears as both response_item/message and
+         event_msg/user_message);
+      3. validate the expected shape and WARN (never crash) on deviation:
+         1 system, 2 user (env + prompt), then iterations of an LLM run followed
+         by its tool outputs;
+      4. collapse each iteration's LLM run (reasoning + response + tool calls)
+         into ONE card whose body lists each message as a timed block; tool
+         outputs are left as separate cards (one per result).
+
+    After this, one card == one step: LLM steps == iteration cards (sum their
+    durations for LLM time), tool steps == tool-output cards, and
+    tool time = e2e − LLM time."""
+    kept: list = []
+    seen: set = set()
+    for s in steps:
+        if s['kind'] == 'meta':
+            continue
+        if str(s.get('rtype', '')).endswith('token_count'):
+            continue
+        key = (round(s['start_ms']), round(s['end_ms']), s.get('body_html', ''))
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(s)
+
+    if not kept:
+        return kept
+
+    # 0. first surviving message is the developer/system prompt.
+    kept[0] = dict(kept[0], kind='system')
+
+    # 1 + 2. collapse content-identical consecutive duplicates.
+    kept = _merge_same_content_runs(kept, 'llm')
+    kept = _merge_same_content_runs(kept, 'user')
+
+    # 3. sanity-check the resulting shape (warn only).
+    _validate_rollout_shape(kept)
+
+    # 4. fold each iteration's LLM run into one card.
+    refined: list = []
+    i = 0
+    while i < len(kept):
+        if kept[i]['kind'] != 'llm':
+            refined.append(kept[i])
+            i += 1
+            continue
+        run = []
+        while i < len(kept) and kept[i]['kind'] == 'llm':
+            run.append(kept[i])
+            i += 1
+        refined.append(_make_llm_iteration_card(run))
+    return refined
+
+
+def compute_latency_codex_rollout(records: list, steps: list) -> dict:
+    """Timing on the REFINED trace (token_count + META dropped, deduped):
+      e2e  = max(end) − min(start) over the surviving entries
+      llm  = sum of the llm entries' durations
+      tool = e2e − llm  (the remainder: command execution + any leftover gap)
+    `steps` is already the refined list returned by build_steps_codex_rollout.
+
+    e2e starts at the FIRST LLM message, not the trace's first record: the system
+    + user setup steps precede the model's first turn, and their leading interval
+    (session/prompt setup) is not agent work, so it must not inflate the tool
+    remainder (tool = e2e − llm)."""
+    if not steps:
+        return {'e2e_s': 0, 'llm_s': 0, 'tool_s': 0}
+    first_llm = next((s for s in steps if s['kind'] == 'llm'), None)
+    start_ms = first_llm['start_ms'] if first_llm else min(s['start_ms'] for s in steps)
+    e2e_ms = max(s['end_ms'] for s in steps) - start_ms
+    llm_ms = sum(s['end_ms'] - s['start_ms'] for s in steps if s['kind'] == 'llm')
+    tool_ms = max(0, e2e_ms - llm_ms)
+    return {
+        'e2e_s': round(e2e_ms / 1000, 1),
+        'llm_s': round(llm_ms / 1000, 1),
+        'tool_s': round(tool_ms / 1000, 1),
+    }
+
+
 # ── Tool Rendering ────────────────────────────────────────────────────────────
 
 def tool_use_preview(name: str, inp: dict) -> str:
@@ -234,7 +774,8 @@ def sec_pre(label: str, text: str, extra_class: str = '') -> str:
 
 def make_card(kind: str, idx: int, start_ms: float, end_ms: float,
               preview: str, badge2: str, body_html: str) -> str:
-    label = {'user': 'USER', 'llm': 'LLM', 'tool': 'TOOL'}.get(kind, kind.upper())
+    label = {'user': 'USER', 'llm': 'LLM', 'tool': 'TOOL', 'meta': 'META',
+             'system': 'SYSTEM'}.get(kind, kind.upper())
     s = ms_to_hms(start_ms)
     e = ms_to_hms(end_ms)
     d = dur_s(end_ms - start_ms)
@@ -284,6 +825,13 @@ def render_llm(step: dict, idx: int) -> str:
     elif tool_uses:
         names = ', '.join(b.get('name', '?') for b in tool_uses)
         preview = f"[{len(tool_uses)} tool call(s): {names}]"
+    elif thinking_text.strip():
+        preview = thinking_text.replace('\n', ' ')[:120]
+    elif any(b.get('type') == 'thinking' for b in content):
+        # codex reasoning items carry no visible content (the chain-of-thought is
+        # not exposed), so there's nothing to expand — label it rather than the
+        # confusing empty "stop=" fallback.
+        preview = '[reasoning]'
     else:
         preview = f"stop={step.get('stop_reason', '?')}"
 
@@ -393,6 +941,8 @@ body{font-family:'JetBrains Mono','Fira Code','Cascadia Code',monospace;
 .c-user{border-left:3px solid #388e3c}
 .c-llm {border-left:3px solid #3949ab}
 .c-tool{border-left:3px solid #e65100}
+.c-meta{border-left:3px solid #455a64}
+.c-system{border-left:3px solid #8e6f00}
 
 .chdr{display:flex;align-items:center;gap:10px;padding:8px 12px;
       list-style:none;user-select:none;cursor:pointer}
@@ -413,6 +963,14 @@ details[open]>.chdr>.arr{transform:rotate(90deg)}
 .b-user{background:#0a1a0a;color:#4caf50}
 .b-llm {background:#0c0d1e;color:#7986cb}
 .b-tool{background:#1c0a00;color:#ff9800}
+.b-meta{background:#11181c;color:#78909c}
+.b-system{background:#1c1600;color:#c8a040}
+
+/* ── LLM iteration sub-blocks ── */
+.blk{margin:10px 0;padding-left:10px;border-left:2px solid #222}
+.blk-hdr{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+.blk-lbl{font-size:10px;font-weight:700;color:#7986cb;
+         text-transform:uppercase;letter-spacing:.06em}
 
 .snum{color:#2a2a2a;font-size:11px;min-width:30px;flex-shrink:0}
 .ts  {color:#3a3a3a;font-size:11px;white-space:nowrap;flex-shrink:0}
@@ -460,13 +1018,13 @@ HTML_TPL = """\
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Trace — %%SESSION_ID%%</title>
+<title>%%TITLE%% — %%SESSION_ID%%</title>
 <style>%%CSS%%</style>
 </head>
 <body>
 
 <div class="phdr">
-  <h1>Claude Code Trace</h1>
+  <h1>%%TITLE%%</h1>
   <div class="meta">
     <span>Session: <strong>%%SESSION_ID%%</strong></span>
     <span>Model: <strong>%%MODEL%%</strong></span>
@@ -509,9 +1067,18 @@ HTML_TPL = """\
 """
 
 
-def render_page(records: list, steps: list, lat: dict) -> str:
-    session_id = next((r.get('sessionId', '') for r in records if r.get('sessionId')), '?')
-    model = next((s.get('model', '?') for s in steps if s['kind'] == 'llm'), '?')
+def render_page(records: list, steps: list, lat: dict, title: str = 'Claude Code Trace') -> str:
+    session_id = next((r.get('sessionId') or r.get('session_id')
+                       for r in records if r.get('sessionId') or r.get('session_id')), '?')
+    model = next((s.get('model', '?') for s in steps if s['kind'] == 'llm' and s.get('model')), '?')
+    for r in records:                              # codex rollout: id/model live in payloads
+        p = r.get('payload') if isinstance(r, dict) else None
+        if not isinstance(p, dict):
+            continue
+        if r.get('type') == 'session_meta' and p.get('id'):
+            session_id = p['id']
+        if r.get('type') == 'turn_context' and p.get('model'):
+            model = p['model']
     started = ms_to_hms(steps[0]['start_ms']) if steps else '?'
 
     n_llm = sum(1 for s in steps if s['kind'] == 'llm')
@@ -520,7 +1087,7 @@ def render_page(records: list, steps: list, lat: dict) -> str:
     llm_s = lat.get('llm_s', 0)
     tool_s = lat.get('tool_s', 0)
     llm_pct = round(100 * llm_s / e2e) if e2e > 0 else 0
-    tool_pct = 100 - llm_pct
+    tool_pct = round(100 * tool_s / e2e) if e2e > 0 else 0
 
     total_in = sum(s.get('usage', {}).get('input_tokens', 0) for s in steps if s['kind'] == 'llm')
     total_out = sum(s.get('usage', {}).get('output_tokens', 0) for s in steps if s['kind'] == 'llm')
@@ -538,7 +1105,11 @@ def render_page(records: list, steps: list, lat: dict) -> str:
     cards = []
     for idx, step in enumerate(steps, 1):
         kind = step['kind']
-        if kind == 'user':
+        if 'body_html' in step:        # codex rollout: one pre-rendered card per entry
+            cards.append(make_card(kind, idx, step['start_ms'], step['end_ms'],
+                                   step.get('preview', ''), step.get('badge2', ''),
+                                   step['body_html']))
+        elif kind == 'user':
             cards.append(render_user(step, idx))
         elif kind == 'llm':
             cards.append(render_llm(step, idx))
@@ -548,6 +1119,7 @@ def render_page(records: list, steps: list, lat: dict) -> str:
     page = HTML_TPL
     subs = {
         '%%CSS%%': CSS,
+        '%%TITLE%%': h(title),
         '%%SESSION_ID%%': h(session_id),
         '%%MODEL%%': h(model),
         '%%STARTED%%': h(started),
@@ -587,8 +1159,18 @@ def main():
     records = [json.loads(l)
                for l in args.trace_file.read_text().splitlines() if l.strip()]
 
-    steps = build_steps(records)
-    lat = compute_latency(steps)
+    if is_codex_rollout(records):
+        steps = build_steps_codex_rollout(records)
+        lat = compute_latency_codex_rollout(records, steps)
+        title = 'Codex Trace'
+    elif is_codex_trace(records):
+        steps = build_steps_codex(records)
+        lat = compute_latency_codex(steps)
+        title = 'Codex Trace'
+    else:
+        steps = build_steps(records)
+        lat = compute_latency(steps)
+        title = 'Claude Code Trace'
 
     # Print latency breakdown to stdout
     n_llm = sum(1 for s in steps if s['kind'] == 'llm')
@@ -597,7 +1179,7 @@ def main():
     llm_s = lat['llm_s']
     tool_s = lat['tool_s']
     llm_pct = round(100 * llm_s / e2e) if e2e > 0 else 0
-    tool_pct = 100 - llm_pct
+    tool_pct = round(100 * tool_s / e2e) if e2e > 0 else 0
 
     print(f"{'─' * 40}")
     print(f"  LLM steps : {n_llm}")
@@ -608,7 +1190,7 @@ def main():
     print(f"  Tool Execution : {tool_s}s  ({tool_pct}%)")
     print(f"{'─' * 40}")
 
-    page = render_page(records, steps, lat)
+    page = render_page(records, steps, lat, title=title)
 
     out_dir = Path(__file__).parent / 'traces'
     out_dir.mkdir(exist_ok=True)
