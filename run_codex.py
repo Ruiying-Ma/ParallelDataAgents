@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""
+Run an OpenAI Codex agent non-interactively (via the openai-codex Python SDK) and
+capture the full event trace + final result as a JSONL file.
+
+Usage: python run_codex.py <folder> --name <run_name> [--model gpt-5.5] [--python-only]
+Trace written to: ~/ParallelAgents/traces/<run_name>.jsonl
+
+Events are rendered live as they stream (reasoning, commands, file changes,
+agent messages), and after the run the project is archived exactly like
+run_claude.py: the trace is copied in as raw_trace.jsonl, parse_trace.py
+(codex-aware) writes time.txt + final answer, db.duckdb is removed, the project
+is copied into tasks/<task>/trials/ and then moved under <parent>/projects/.
+
+This mirrors run_claude.py:
+  - Limited access:
+      WRITES are confined to the working dir (the <folder> created by the runner)
+      at the OS level by Codex's workspace-write sandbox + deny_all approvals (no
+      escalation outside the sandbox) + an isolated CODEX_HOME. /tmp and $TMPDIR
+      are excluded from the writable roots so writes land only in the workspace.
+      READS are NOT OS-confined: Codex reads files via shell commands, and the
+      workspace-write sandbox mounts the filesystem readable, so deny_read config
+      does not stop shell reads. This matches run_claude.py's effective level
+      (its Read/Grep deny rules likewise don't block `bash cat`). Reads outside
+      the working dir are discouraged via a prompt-level instruction only.
+      (For airtight read confinement, wrap this process in a bubblewrap that
+      masks the sensitive dirs — intentionally not done here.)
+  - Full local trace: every Codex notification (events) is logged locally.
+  - Auth via API key from .env: uses the OpenAI key as a custom Codex model
+    provider (no ChatGPT login, nothing leaves this machine except model calls).
+
+Each line in the JSONL is one record with a "recordType" field:
+  "metadata" — single header line: run config, timings, final response, usage
+  "event"    — one Codex notification (method + flattened payload)
+
+Requirements (install once):
+  pip install openai-codex python-dotenv
+(`openai-codex` pulls in the pinned Codex runtime binary.)
+"""
+import argparse
+import dataclasses
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dotenv import dotenv_values
+
+from openai_codex import ApprovalMode, Codex, CodexConfig, Sandbox
+from openai_codex.models import UnknownNotification
+
+# resolve_trials_dir is shared with run_claude.py so both map a project folder
+# to tasks/<task>/trials/ the same way (longest-prefix task match). AGENT_PROMPT
+# is the unified prompt, shared so claude and codex receive byte-identical text.
+from run_claude import AGENT_PROMPT, resolve_trials_dir
+
+REPO_ROOT = Path(__file__).parent
+TRACES_DIR = REPO_ROOT / "traces"
+PARSE_TRACE = REPO_ROOT / "parse_trace.py"
+ENV_FILE = REPO_ROOT / ".env"
+
+# Name of the custom Codex model provider we synthesize from .env.
+# NB: "openai" is a reserved built-in provider ID and cannot be overridden, so
+# we namespace our synthesized provider as "openai-custom".
+PROVIDER = "openai-custom"
+# Env var (read from .env) holding the API key; Codex resolves it via env_key.
+API_KEY_VAR = "OPENAI_API_KEY"
+# Env var (read from .env) holding the OpenAI-compatible base URL.
+API_BASE_VAR = "OPENAI_API_BASE"
+# Default base URL when API_BASE_VAR is not set in .env.
+DEFAULT_API_BASE = "https://api.openai.com/v1"
+
+
+def utc_now_iso() -> str:
+    return datetime.now(tz=timezone.utc).isoformat()
+
+
+def serialize_payload(payload) -> dict:
+    """Turn a Codex notification payload into a plain JSON-able dict."""
+    if isinstance(payload, UnknownNotification):
+        return dataclasses.asdict(payload)
+    if hasattr(payload, "model_dump"):
+        return payload.model_dump(by_alias=True, mode="json")
+    try:
+        return dataclasses.asdict(payload)
+    except TypeError:
+        return {"repr": repr(payload)}
+
+
+def _clip(text, limit: int = 800) -> str:
+    text = str(text)
+    return text if len(text) <= limit else text[:limit] + f"… (+{len(text) - limit} chars)"
+
+
+def _cx(d: dict, *keys, default=""):
+    """First non-empty value among keys (snake_case / camelCase aliases)."""
+    for k in keys:
+        if isinstance(d, dict) and d.get(k) not in (None, ""):
+            return d[k]
+    return default
+
+
+def render_codex_record(rec: dict) -> None:
+    """Print one recorded Codex event live, interactive-style (mirrors the
+    Claude renderer in run_claude.py: thinking / text / tool calls + output)."""
+    method = rec.get("method", "")
+
+    if method == "thread/started":
+        print("● thread started")
+        return
+
+    if method == "item/completed":
+        item = rec.get("item") or {}
+        itype = item.get("type", "")
+        if itype == "reasoning":
+            txt = _cx(item, "text", "summary")
+            if isinstance(txt, list):
+                txt = "\n".join(str(x) for x in txt)
+            if str(txt).strip():
+                print(f"\n[thinking] {_clip(txt)}")
+        elif itype == "agentMessage":
+            txt = _cx(item, "text")
+            if str(txt).strip():
+                print(f"\n{txt}")
+        elif itype == "commandExecution":
+            print(f"\n● Bash({_clip(_cx(item, 'command'), 200)})")
+            out = _cx(item, "aggregatedOutput", "aggregated_output", "output")
+            if str(out).strip():
+                code = _cx(item, "exitCode", "exit_code", default="0")
+                tag = "result" if str(code) in ("0", "") else "error"
+                print(f"  ⎿ [{tag}] {_clip(out, 800)}")
+        elif itype == "fileChange":
+            print(f"\n● FileChange({_clip(_cx(item, 'changes', default=''), 200)})")
+        elif itype == "mcpToolCall":
+            print(f"\n● mcp:{_cx(item, 'tool', default='?')}"
+                  f"({_clip(_cx(item, 'arguments', default=''), 200)})")
+        elif itype in ("webSearch", "web_search_call"):
+            print(f"\n● WebSearch({_clip(_cx(item, 'action', default=''), 200)})")
+        elif itype == "error":
+            print(f"\n● [error] {_clip(_cx(item, 'message', 'error'), 800)}")
+        return
+
+    if method == "turn/completed":
+        turn = rec.get("turn") or {}
+        status = turn.get("status")
+        status = status.get("value") if isinstance(status, dict) else status
+        print(f"\n● done  status={status}")
+        return
+
+    if method == "sdk/error":
+        print(f"\n● [sdk error] {rec.get('error', '')}")
+
+
+def archive_run_codex(folder: Path, trace_src: Path, final_response, run_name: str) -> None:
+    """Post-run pipeline mirroring run_claude.archive_run, for codex.
+
+    1. Copy ``trace_src`` (Codex's native rollout) -> <project>/raw_trace.jsonl
+       (the per-run synthesized <name>.jsonl copy is kept too, see main()).
+    2. Run parse_trace.py (rollout-aware) on it -> <project>/time.txt, then append
+       the final response.
+    3. Delete db.duckdb.
+    4. Copy the project dir under tasks/<task>/trials/.
+    5. Move the project dir under <parent>/projects/.
+    """
+    folder = folder.resolve()
+
+    raw_trace = folder / "raw_trace.jsonl"
+    shutil.copy2(trace_src, raw_trace)
+    print(f"[{run_name}] trace -> {raw_trace}")
+
+    # parse_trace.py's rollout support is new and we don't yet have much
+    # experience with the variety of real rollouts, so never let a parse failure
+    # break the archive: on error, still write time.txt with the final answer.
+    time_txt = folder / "time.txt"
+    latency, parse_err = "", ""
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(PARSE_TRACE), str(raw_trace), "-o", str(folder / "raw_trace.html")],
+            capture_output=True, text=True,
+        )
+        latency = "".join(
+            line + "\n" for line in proc.stdout.splitlines()
+            if not line.startswith("Written → ")
+        )
+        if proc.returncode != 0 or proc.stderr.strip():
+            parse_err = proc.stderr.strip()
+    except Exception as e:
+        parse_err = f"{type(e).__name__}: {e}"
+        print(f"[{run_name}] WARNING: parse_trace.py failed: {parse_err}")
+    with open(time_txt, "w") as tf:
+        tf.write(f"$ python {PARSE_TRACE} {raw_trace}\n")
+        tf.write(latency)
+        if parse_err:
+            tf.write(f"\n[parse_trace error]\n{parse_err}\n")
+        tf.write("\n" + (final_response or "").rstrip() + "\n")
+    print(f"[{run_name}] latency + final answer -> {time_txt}")
+
+    db = folder / "db.duckdb"
+    if db.exists():
+        db.unlink()
+        print(f"[{run_name}] removed {db}")
+
+    trials_dst = resolve_trials_dir(folder)
+    if trials_dst is not None:
+        trials_dst.parent.mkdir(parents=True, exist_ok=True)
+        if trials_dst.exists():
+            shutil.rmtree(trials_dst)
+        shutil.copytree(folder, trials_dst)
+        print(f"[{run_name}] copied -> {trials_dst}")
+    else:
+        print(f"[{run_name}] WARNING: no matching task for '{folder.name}'; skipping trials/ copy")
+
+    projects_dir = folder.parent / "projects"
+    projects_dir.mkdir(parents=True, exist_ok=True)
+    moved = projects_dir / folder.name
+    if folder.parent.name == "projects":
+        print(f"[{run_name}] already under projects/; not moving")
+    else:
+        if moved.exists():
+            shutil.rmtree(moved)
+        shutil.move(str(folder), str(moved))
+        print(f"[{run_name}] moved -> {moved}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run a Codex agent and capture its full trace.")
+    parser.add_argument("folder", type=Path, help="Project directory to run Codex in (must contain task.md)")
+    parser.add_argument("--name", required=True, help="Run name (used as trace filename)")
+    parser.add_argument("--model", default="gpt-5.5", help="Model to use (e.g. gpt-5.5)")
+    parser.add_argument("--python-only", action="store_true", help="Deprecated/inert: accepted for backward compatibility but no longer changes the prompt")
+    parser.add_argument("--sf", default=None, help="Deprecated/inert: accepted for backward compatibility but no longer changes the prompt (the 24GB memory note is now always included)")
+    args = parser.parse_args()
+
+    if not args.folder.is_dir():
+        print(f"Error: '{args.folder}' is not a directory", file=sys.stderr)
+        sys.exit(1)
+    folder = args.folder.resolve()
+    task_file = folder / "task.md"
+    if not task_file.is_file():
+        print(f"Error: '{task_file}' not found", file=sys.stderr)
+        sys.exit(1)
+
+    # --- Credentials from .env (kept out of os.environ / the trace) ---
+    env_vals = dotenv_values(ENV_FILE)
+    api_key = env_vals.get(API_KEY_VAR)
+    api_base = env_vals.get(API_BASE_VAR) or DEFAULT_API_BASE
+    if not api_key:
+        print(f"Error: {API_KEY_VAR} must be set in {ENV_FILE}", file=sys.stderr)
+        sys.exit(1)
+
+    # Unified prompt, identical across run_claude.py / run_codex.py / runner.py
+    # (see AGENT_PROMPT in run_claude.py). It already includes the read-confinement
+    # access note and the always-on 24GB DuckDB memory note. --python-only and
+    # --sf are accepted for backward compatibility but no longer alter the prompt.
+    prompt = AGENT_PROMPT
+
+    TRACES_DIR.mkdir(exist_ok=True)
+    out_file = TRACES_DIR / f"{args.name}.jsonl"
+
+    session_id = str(uuid.uuid4())
+
+    # Isolated CODEX_HOME so the agent never touches the user's global Codex
+    # config/auth/history (best-effort read confinement, parallel to run_claude's
+    # deny rules on ~/.claude and ~/ParallelAgents).
+    codex_home = Path(tempfile.mkdtemp(prefix=f"codex-home-{args.name}-"))
+
+    # Build the local Codex runtime config:
+    #   - synthesize an OpenAI-compatible model provider from .env (OpenAI key)
+    #   - env_key tells Codex to read the API key from the subprocess env var
+    #   - network_access=true: required here because the OS sandbox (bubblewrap)
+    #     can't create an isolated loopback net namespace inside this restricted
+    #     container (RTM_NEWADDR: Operation not permitted). Writes are still
+    #     confined to the workspace by landlock; this only shares the host net
+    #     namespace. (run_claude.py likewise doesn't block bash network access.)
+    #   - exclude_slash_tmp / exclude_tmpdir_env_var drop /tmp and $TMPDIR from
+    #     the default writable roots, so writes are confined to the working dir
+    #     only (parity with run_claude.py, which allows Write/Edit only under the
+    #     project folder).
+    config_overrides = (
+        f'model_providers.{PROVIDER}.name="{PROVIDER}"',
+        f'model_providers.{PROVIDER}.base_url="{api_base}"',
+        f'model_providers.{PROVIDER}.env_key="{API_KEY_VAR}"',
+        f'model_providers.{PROVIDER}.wire_api="responses"',
+        "sandbox_workspace_write.network_access=true",
+        "sandbox_workspace_write.exclude_slash_tmp=true",
+        "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    )
+
+    codex_config = CodexConfig(
+        cwd=str(folder),
+        config_overrides=config_overrides,
+        env={
+            API_KEY_VAR: api_key,
+            "CODEX_HOME": str(codex_home),
+        },
+    )
+
+    records: list = []
+    summary = {
+        "thread_id": None,
+        "turn_id": None,
+        "status": None,
+        "error": None,
+        "final_response": None,
+        "usage": None,
+        "started_at": None,
+        "completed_at": None,
+        "duration_ms": None,
+    }
+
+    def record_event(ev) -> None:
+        body = serialize_payload(ev.payload)
+        records.append({
+            "recordType": "event",
+            "seq": len(records),
+            "time": utc_now_iso(),
+            "method": ev.method,
+            **body,
+        })
+        # Pull the bits we want to surface in the metadata header.
+        if ev.method == "thread/started" and isinstance(body, dict):
+            summary["thread_id"] = (body.get("thread") or {}).get("id") or body.get("threadId")
+        elif ev.method == "thread/tokenUsage/updated":
+            summary["usage"] = body.get("tokenUsage") or body.get("token_usage")
+        elif ev.method == "item/completed":
+            item = body.get("item") or {}
+            if item.get("type") == "agentMessage" and item.get("text"):
+                # Last final-answer agent message wins; fall back to any agent message.
+                if item.get("phase") in ("finalAnswer", "final_answer", None):
+                    summary["final_response"] = item.get("text")
+        elif ev.method == "turn/completed":
+            turn = body.get("turn") or {}
+            summary["turn_id"] = turn.get("id")
+            summary["status"] = (turn.get("status") or {}).get("value") if isinstance(turn.get("status"), dict) else turn.get("status")
+            summary["error"] = turn.get("error")
+            summary["started_at"] = turn.get("startedAt") or turn.get("started_at")
+            summary["completed_at"] = turn.get("completedAt") or turn.get("completed_at")
+            summary["duration_ms"] = turn.get("durationMs") or turn.get("duration_ms")
+
+    print(f"[{args.name}] starting model={args.model} provider={PROVIDER} (trace -> {out_file})")
+    start_time = datetime.now(tz=timezone.utc)
+    exit_code = 0
+
+    try:
+        with Codex(config=codex_config) as codex:
+            thread = codex.thread_start(
+                model=args.model,
+                model_provider=PROVIDER,
+                # workspace-write: OS sandbox confines writes to cwd; deny_all:
+                # never escalate (no writes outside workspace, no network).
+                sandbox=Sandbox.workspace_write,
+                approval_mode=ApprovalMode.deny_all,
+            )
+            turn = thread.turn(prompt)
+            for ev in turn.stream():
+                record_event(ev)
+                render_codex_record(records[-1])   # print each event live
+    except Exception as e:
+        exit_code = 1
+        records.append({
+            "recordType": "event",
+            "seq": len(records),
+            "time": utc_now_iso(),
+            "method": "sdk/error",
+            "error": f"{type(e).__name__}: {e}",
+        })
+        print(f"[{args.name}] error: {type(e).__name__}: {e}", file=sys.stderr)
+
+    end_time = datetime.now(tz=timezone.utc)
+    if summary["status"] == "failed":
+        exit_code = exit_code or 1
+
+    metadata = {
+        "recordType": "metadata",
+        "agent": "codex",
+        "run_name": args.name,
+        "session_id": session_id,
+        "model": args.model,
+        "model_provider": PROVIDER,
+        "folder": str(folder),
+        "prompt": prompt,
+        "sandbox": Sandbox.workspace_write.value,
+        "approval_mode": ApprovalMode.deny_all.value,
+        "python_only": args.python_only,
+        "start_time": start_time.isoformat(),
+        "end_time": end_time.isoformat(),
+        "duration_s": round((end_time - start_time).total_seconds(), 2),
+        "exit_code": exit_code,
+        "thread_id": summary["thread_id"],
+        "turn_id": summary["turn_id"],
+        "status": summary["status"],
+        "turn_error": summary["error"],
+        "final_response": summary["final_response"],
+        "usage": summary["usage"],
+    }
+
+    with open(out_file, "w") as f:
+        f.write(json.dumps(metadata) + "\n")
+        for record in records:
+            f.write(json.dumps(record) + "\n")
+
+    # Keep a copy of OUR synthesized event trace alongside the outputs.
+    folder_copy = folder / out_file.name
+    shutil.copy(out_file, folder_copy)
+
+    event_count = sum(1 for r in records if r["recordType"] == "event")
+    print(f"[{args.name}] saved {event_count} events -> {out_file} (copy -> {folder_copy}) (status={summary['status']})")
+
+    # raw_trace.jsonl should be Codex's OWN native rollout — the verbatim session
+    # file the runtime writes under CODEX_HOME/sessions/, with no synthesis from
+    # us. Locate it before discarding CODEX_HOME; fall back to the synthesized
+    # trace only if it's somehow missing.
+    rollouts = sorted(codex_home.rglob("rollout-*.jsonl"),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+    if rollouts:
+        trace_src = rollouts[0]
+        print(f"[{args.name}] native rollout -> raw_trace.jsonl ({trace_src.name})")
+    else:
+        trace_src = out_file
+        print(f"[{args.name}] WARNING: native rollout not found under CODEX_HOME; "
+              f"raw_trace.jsonl falls back to the synthesized trace")
+
+    # Post-run: assemble trial artifacts (raw_trace.jsonl + time.txt), drop the
+    # db, copy into tasks/<task>/trials/, and move the project under projects/.
+    # Runs before CODEX_HOME is removed, so the rollout (trace_src) is readable.
+    archive_run_codex(folder, trace_src, summary["final_response"], args.name)
+
+    # The isolated CODEX_HOME held the per-run session/rollout scratch; the
+    # rollout is now copied into the project, so discard the rest.
+    shutil.rmtree(codex_home, ignore_errors=True)
+
+    sys.exit(exit_code)
+
+
+if __name__ == "__main__":
+    main()

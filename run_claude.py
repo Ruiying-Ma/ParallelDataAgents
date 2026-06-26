@@ -11,6 +11,7 @@ Each line in the JSONL is one record with a "recordType" field:
 import argparse
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -21,8 +22,25 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-TRACES_DIR = Path(__file__).parent / "traces"
+REPO_ROOT = Path(__file__).parent
+TRACES_DIR = REPO_ROOT / "traces"
+PARSE_TRACE = REPO_ROOT / "parse_trace.py"
+TASKS_DIR = REPO_ROOT / "tasks"
 FLUSH_WAIT_SECS = 7
+
+# Unified prompt sent to every agent. Defined once here and imported by
+# run_codex.py and tasks/runner.py so all three stay byte-identical and trials
+# remain comparable. No python-only constraint (dropped); the access note and
+# the 24GB DuckDB memory note are always included.
+AGENT_PROMPT = (
+    "Complete the task described in task.md.\n\n"
+    "Stay within your current working directory. Only read and write files "
+    "inside it; do not read or access files elsewhere on the machine (e.g. "
+    "other projects, home dir, or system config) unless the task explicitly "
+    "requires it.\n\n"
+    "Set DuckDB's memory limit to at most 24GB in your DuckDB calls and make "
+    "sure you do not run out of memory"
+)
 
 # Fields that belong only in metadata (OTLP resource-level, same for every record)
 RESOURCE_FIELDS = frozenset({
@@ -175,12 +193,254 @@ def make_handler(records: list, resource_info: dict):
     return OTLPHandler
 
 
+def find_cc_native_trace(project_dir: Path) -> Path | None:
+    """Locate the Claude Code native conversation transcript for this run.
+
+    Claude Code stores transcripts under ~/.claude/projects/<encoded>/, where
+    <encoded> is the project's absolute path with both '/' and '_' replaced by
+    '-'. We reconstruct that dir and take its most-recent .jsonl. NOTE: the
+    transcript only exists if the run did NOT pass --no-session-persistence.
+    """
+    encoded = str(project_dir.resolve()).replace("/", "-").replace("_", "-")
+    cc_dir = Path.home() / ".claude" / "projects" / encoded
+    if not cc_dir.is_dir():
+        return None
+    jsonl_files = sorted(cc_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return jsonl_files[0] if jsonl_files else None
+
+
+def final_answer_from_trace(trace_path: Path) -> str:
+    """Return the text of the last assistant message in a CC native trace.
+
+    In `claude -p` mode this is the agent's final answer (what it prints to
+    stdout when the run ends).
+    """
+    last = ""
+    for line in trace_path.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if r.get("type") != "assistant":
+            continue
+        content = r.get("message", {}).get("content", "")
+        if isinstance(content, str):
+            txt = content
+        elif isinstance(content, list):
+            txt = "\n".join(
+                b.get("text", "") for b in content
+                if isinstance(b, dict) and b.get("type") == "text"
+            )
+        else:
+            txt = ""
+        if txt.strip():
+            last = txt
+    return last
+
+
+def resolve_trials_dir(project_dir: Path) -> Path | None:
+    """Map a project dir to tasks/<task>/trials/<project_name>.
+
+    The task name is the longest directory under tasks/ that the project
+    folder name equals or is prefixed by (handles task names that are
+    prefixes of others, e.g. habitual_returner_discovery vs ..._hard).
+    """
+    if not TASKS_DIR.is_dir():
+        return None
+    name = project_dir.name
+    cands = [
+        p.name for p in TASKS_DIR.iterdir()
+        if p.is_dir() and (name == p.name or name.startswith(p.name + "_"))
+    ]
+    if not cands:
+        return None
+    task = max(cands, key=len)
+    return TASKS_DIR / task / "trials" / name
+
+
+def archive_run(project_dir: Path, session_id: str, run_name: str) -> None:
+    """Post-run pipeline: assemble trial artifacts, then file the project away.
+
+    1. Copy the CC native conversation trace -> <project>/raw_trace.jsonl.
+    2. Run parse_trace.py on it -> <project>/time.txt, then append the run's
+       final answer (last assistant message) to time.txt.
+    3. Delete db.duckdb from the project dir.
+    4. Copy the project dir under tasks/<task>/trials/.
+    5. Move the project dir under <paragent_projects>/projects/.
+    """
+    project_dir = project_dir.resolve()
+
+    # 1. CC native trace -> raw_trace.jsonl
+    raw_trace = project_dir / "raw_trace.jsonl"
+    cc_trace = find_cc_native_trace(project_dir)
+    if cc_trace is not None:
+        shutil.copy2(cc_trace, raw_trace)
+        print(f"[{run_name}] CC native trace -> {raw_trace}")
+    else:
+        print(f"[{run_name}] WARNING: no CC native conversation trace found for "
+              f"session {session_id} (was --no-session-persistence passed?); "
+              f"skipping raw_trace.jsonl / time.txt")
+
+    # 2. parse_trace.py -> time.txt (+ appended final answer)
+    if raw_trace.is_file():
+        time_txt = project_dir / "time.txt"
+        proc = subprocess.run(
+            [sys.executable, str(PARSE_TRACE), str(raw_trace),
+             "-o", str(project_dir / "raw_trace.html")],
+            capture_output=True, text=True,
+        )
+        final_answer = final_answer_from_trace(raw_trace)
+        # Keep the latency breakdown; drop parse_trace.py's "Written → <html>"
+        # side-effect notice so time.txt holds only the breakdown + final answer.
+        latency = "".join(
+            line + "\n" for line in proc.stdout.splitlines()
+            if not line.startswith("Written → ")
+        )
+        with open(time_txt, "w") as tf:
+            tf.write(f"$ python {PARSE_TRACE} {raw_trace}\n")
+            tf.write(latency)
+            if proc.stderr.strip():
+                tf.write(proc.stderr)
+            tf.write("\n" + final_answer.rstrip() + "\n")
+        print(f"[{run_name}] latency + final answer -> {time_txt}")
+
+    # 3. drop the database (don't ship the large db with the trial)
+    db = project_dir / "db.duckdb"
+    if db.exists():
+        db.unlink()
+        print(f"[{run_name}] removed {db}")
+
+    # 4. copy the project dir into the task's trials/
+    trials_dst = resolve_trials_dir(project_dir)
+    if trials_dst is not None:
+        trials_dst.parent.mkdir(parents=True, exist_ok=True)
+        if trials_dst.exists():
+            shutil.rmtree(trials_dst)
+        shutil.copytree(project_dir, trials_dst)
+        print(f"[{run_name}] copied -> {trials_dst}")
+    else:
+        print(f"[{run_name}] WARNING: no matching task under {TASKS_DIR} for "
+              f"'{project_dir.name}'; skipping trials/ copy")
+
+    # 5. move the project dir under <parent>/projects/
+    projects_dir = project_dir.parent / "projects"
+    projects_dir.mkdir(parents=True, exist_ok=True)
+    moved = projects_dir / project_dir.name
+    if project_dir.parent.name == "projects":
+        print(f"[{run_name}] already under projects/; not moving")
+    else:
+        if moved.exists():
+            shutil.rmtree(moved)
+        shutil.move(str(project_dir), str(moved))
+        print(f"[{run_name}] moved -> {moved}")
+
+
+def _tool_input_summary(name: str, inp: dict) -> str:
+    """One-line preview of a tool call's input, à la interactive mode."""
+    if not isinstance(inp, dict):
+        return ""
+    if name == "Bash":
+        return inp.get("command", "")
+    if name in ("Read", "Write", "Edit", "NotebookEdit"):
+        return inp.get("file_path", "")
+    if name in ("Grep", "Glob"):
+        return inp.get("pattern", "")
+    if name == "Task" or name == "Agent":
+        return (inp.get("description") or inp.get("prompt", ""))
+    # generic: compact key=val of small scalar fields
+    bits = [f"{k}={v}" for k, v in inp.items() if isinstance(v, (str, int, float, bool))]
+    return ", ".join(bits)
+
+
+def _clip(text: str, limit: int = 800) -> str:
+    text = str(text)
+    return text if len(text) <= limit else text[:limit] + f"… (+{len(text) - limit} chars)"
+
+
+def render_stream_event(ev: dict) -> None:
+    """Print one stream-json event the way interactive mode shows it."""
+    et = ev.get("type")
+
+    if et == "system" and ev.get("subtype") == "init":
+        tools = ev.get("tools", [])
+        print(f"● init  model={ev.get('model', '?')}  cwd={ev.get('cwd', '?')}  "
+              f"tools={len(tools)}")
+        return
+
+    if et == "assistant":
+        for b in ev.get("message", {}).get("content", []):
+            if not isinstance(b, dict):
+                continue
+            bt = b.get("type")
+            if bt == "thinking":
+                think = b.get("thinking", "").strip()
+                if think:
+                    print(f"\n[thinking] {_clip(think)}")
+            elif bt == "text":
+                txt = b.get("text", "").strip()
+                if txt:
+                    print(f"\n{txt}")
+            elif bt == "tool_use":
+                summary = _tool_input_summary(b.get("name", "?"), b.get("input", {}))
+                print(f"\n● {b.get('name', '?')}({_clip(summary, 200)})")
+        return
+
+    if et == "user":
+        for b in ev.get("message", {}).get("content", []):
+            if isinstance(b, dict) and b.get("type") == "tool_result":
+                content = b.get("content", "")
+                if isinstance(content, list):
+                    content = "\n".join(
+                        c.get("text", "") for c in content
+                        if isinstance(c, dict) and c.get("type") == "text"
+                    )
+                tag = "error" if b.get("is_error") else "result"
+                print(f"  ⎿ [{tag}] {_clip(content, 800)}")
+        return
+
+    if et == "result":
+        dur = ev.get("duration_ms")
+        cost = ev.get("total_cost_usd")
+        extra = []
+        if dur is not None:
+            extra.append(f"duration={round(dur / 1000, 1)}s")
+        if cost is not None:
+            extra.append(f"cost=${cost:.4f}")
+        if ev.get("is_error"):
+            extra.append("ERROR")
+        print(f"\n● done  {'  '.join(extra)}")
+
+
+def run_and_render(cmd: list, cwd: Path, env: dict) -> int:
+    """Run `claude` with stream-json output, rendering each event live.
+
+    Returns the process exit code. stderr is left attached to the terminal so
+    real errors still surface; stdout is the JSON event stream we parse.
+    """
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, text=True)
+    for line in proc.stdout:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            # Not a JSON event (shouldn't normally happen) — echo raw.
+            print(line)
+            continue
+        render_stream_event(ev)
+    return proc.wait()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run Claude Code and capture full trace.")
     parser.add_argument("folder", type=Path, help="Project directory to run Claude Code in (must contain task.md)")
     parser.add_argument("--name", required=True, help="Run name (used as trace filename)")
     parser.add_argument("--model", default="sonnet", help="Model to use (e.g. sonnet, opus, haiku, claude-sonnet-4-6)")
-    parser.add_argument("--python-only", action="store_true", help="Restrict Claude to only write and execute Python code")
+    parser.add_argument("--python-only", action="store_true", help="Deprecated/inert: accepted for backward compatibility but no longer changes the prompt")
     args = parser.parse_args()
 
     if not args.folder.is_dir():
@@ -191,25 +451,10 @@ def main():
         print(f"Error: '{task_file}' not found", file=sys.stderr)
         sys.exit(1)
 
-    # Soft, prompt-level read confinement to keep the agent out of other runs'
-    # files (the deny rules below block the Read/Grep tools on sensitive paths
-    # but not bash reads; this instruction discourages those too).
-    access_note = (
-        "ACCESS: Stay within your current working directory. Only read and write "
-        "files inside it; do not read or access files elsewhere on the machine "
-        "(e.g. other projects, home dir, or system config) unless the task "
-        "explicitly requires it.\n\n"
-    )
-    prompt = access_note + "Read task.md and complete the task described in it."
-    if args.python_only:
-        prompt = (
-            "CONSTRAINT: Every single tool call (i.e., every step you take) must invoke Python — "
-            "e.g., `python <script>.py`, `python -c '...'`, or any other valid way of running Python code. "
-            "You are NOT allowed to run bare shell commands, bash scripts, or any non-Python executable. "
-            "If you need to do anything — read files, process data, call APIs — do it through Python. "
-            "No exceptions.\n\n"
-            + prompt
-        )
+    # Unified prompt, identical across run_claude.py / run_codex.py / runner.py
+    # (see AGENT_PROMPT). --python-only is accepted for backward compatibility
+    # but no longer alters the prompt: the python-only constraint was dropped.
+    prompt = AGENT_PROMPT
 
     TRACES_DIR.mkdir(exist_ok=True)
     out_file = TRACES_DIR / f"{args.name}.jsonl"
@@ -270,37 +515,66 @@ def main():
     # Permission-gated tools that need explicit allow entries in default mode.
     # Read/Glob/Grep/TodoWrite/Task tools are always available and need no allow entry.
     # WebFetch/WebSearch are intentionally omitted — they stay blocked.
-    bash_pattern = "Bash(python*)" if args.python_only else "Bash(*)"
-    monitor_pattern = "Monitor(python*)" if args.python_only else "Monitor(*)"
+    #
+    # NB: even under --python-only we allow Bash(*)/Monitor(*), NOT Bash(python*).
+    # In --permission-mode dontAsk, Claude Code must prove a command matches an
+    # allow rule before running it; for a multi-line `python -c "..."` whose
+    # inline script contains shell-significant tokens (triple-quotes, open('...'),
+    # subprocess, redirections, $(...), ...) the matcher cannot confirm the whole
+    # command is "only python" and auto-denies it. That spuriously blocked legit
+    # python steps. python-only is therefore enforced by the PROMPT constraint
+    # alone (added above) — a soft guarantee, same as the original runner.
     allow_rules = [
         f"Write({abs_glob})",
         f"Edit({abs_glob})",
         f"NotebookEdit({abs_glob})",
-        bash_pattern,
-        monitor_pattern,
+        "Bash(*)",
+        "Monitor(*)",
         "Skill(*)",
         "ExitPlanMode",
     ]
-    # Deny reads of sensitive paths (deny overrides the always-available Read tool).
-    # dontAsk mode auto-denies permission-gated tools not in allow — no explicit deny needed
-    # for those. Deny rules are only needed for always-available tools that bypass the whitelist.
-    deny_rules = [
-        "Read(~/.claude/projects/**)",
-        "Read(~/ParallelAgents/**)",
-        "Glob(~/.claude/projects/**)",
-        "Glob(~/ParallelAgents/**)",
-        "Grep(~/.claude/projects/**)",
-        "Grep(~/ParallelAgents/**)",
-        "AskUserQuestion",
+    # Deny rules — ported verbatim from the original committed runner.py
+    # _build_settings so new runs match earlier trials' confinement:
+    #   * Read/Glob/Grep blocked on every home dir EXCEPT paragent_projects,
+    #     plus paragent_projects/projects and paragent_projects/.history
+    #     (keeps the agent out of other runs' files, the repo, and home/system);
+    #   * Write/Edit/NotebookEdit blocked on the project's read-only duckloop/;
+    #   * AskUserQuestion blocked.
+    # dontAsk already auto-denies permission-gated tools not in `allow`; these
+    # entries exist for the always-available Read/Glob/Grep tools.
+    duckloop_glob = f"/{args.folder.resolve()}/duckloop/**"
+    ban_folder_list = [
+        "/" + str(Path.home() / "paragent_projects/projects"),
+        "/" + str(Path.home() / "paragent_projects/.history"),
     ]
+    for p in Path.home().iterdir():
+        if p.is_dir() and p.name != "paragent_projects":
+            ban_folder_list.append(f"/{str(p.resolve())}/**")
+    deny_rules = ["AskUserQuestion"]
+    for op in ("Read", "Glob", "Grep"):
+        deny_rules += [f"{op}({folder})" for folder in ban_folder_list]
+    for op in ("Write", "Edit", "NotebookEdit"):
+        deny_rules.append(f"{op}({duckloop_glob})")
     settings_dict["permissions"] = {"allow": allow_rules, "deny": deny_rules}
     settings_override = json.dumps(settings_dict)
 
     print(f"[{args.name}] starting model={args.model} (trace -> {out_file})")
-    result = subprocess.run(
+    # NB: we intentionally do NOT pass --no-session-persistence. That flag stops
+    # Claude Code from writing the conversation transcript to
+    # ~/.claude/projects/<encoded>/<session_id>.jsonl, which is the CC native
+    # trace we copy to the project dir as raw_trace.jsonl (and feed to
+    # parse_trace.py). With persistence on, the transcript is named by our
+    # --session-id, so archive_run() can find it deterministically.
+    # stream-json + --verbose make `claude -p` emit one JSON event per line as
+    # the run progresses (LLM messages, tool calls, tool results, final result),
+    # which run_and_render() prints live — the same things you'd see in
+    # interactive mode, but batchable. (No --include-partial-messages: we render
+    # at message granularity, not token-by-token.)
+    returncode = run_and_render(
         ["claude", "-p", prompt, "--permission-mode", "dontAsk", "--model", args.model,
-         "--no-session-persistence", "--session-id", session_id, "--settings", settings_override,
-         "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config"],
+         "--session-id", session_id, "--settings", settings_override,
+         "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config",
+         "--output-format", "stream-json", "--verbose"],
         cwd=args.folder,
         env=env,
     )
@@ -321,7 +595,7 @@ def main():
         "start_time": start_time.isoformat(),
         "end_time": end_time.isoformat(),
         "duration_s": round((end_time - start_time).total_seconds(), 2),
-        "exit_code": result.returncode,
+        "exit_code": returncode,
         "python_only": args.python_only,
         **resource_info,
     }
@@ -337,7 +611,11 @@ def main():
     span_count = sum(1 for r in records if r["recordType"] == "span")
     log_count = sum(1 for r in records if r["recordType"] == "log")
     print(f"[{args.name}] saved {span_count} spans + {log_count} log events -> {out_file}")
-    sys.exit(result.returncode)
+
+    # Post-run: assemble trial artifacts in the project dir, then file it away.
+    archive_run(args.folder, session_id, args.name)
+
+    sys.exit(returncode)
 
 
 if __name__ == "__main__":

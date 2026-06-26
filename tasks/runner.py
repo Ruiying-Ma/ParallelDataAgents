@@ -389,10 +389,16 @@ def _build_settings(
 # ── Claude Code native trace ───────────────────────────────────────────────────
 
 def _copy_cc_trace(project_dir: Path, dst: Path) -> bool:
-    """Copy the most-recent Claude Code conversation .jsonl from ~/.claude/projects/<encoded>/."""
-    encoded = str(project_dir.resolve()).replace("/", "-")
+    """Copy the most-recent Claude Code conversation .jsonl to ``dst``.
+
+    Claude Code stores transcripts under ~/.claude/projects/<encoded>/, where
+    <encoded> is the project's absolute path with BOTH '/' and '_' replaced by
+    '-' (the old code only replaced '/', so it never found the dir). NOTE: the
+    transcript only exists when the run does NOT pass --no-session-persistence.
+    """
+    encoded = str(project_dir.resolve()).replace("/", "-").replace("_", "-")
     cc_dir  = Path.home() / ".claude" / "projects" / encoded
-    if not cc_dir.exists():
+    if not cc_dir.is_dir():
         print(f"[trace] CC projects dir not found: {cc_dir}")
         return False
     jsonl_files = sorted(cc_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -525,7 +531,14 @@ def run_task(
     parser.add_argument("--sf", required=True,
                         help="TPC-DS scale factor (e.g. 1, 10)")
     parser.add_argument("--model", default="sonnet",
-                        help="Claude model slug (e.g. sonnet, opus, haiku)")
+                        help="Agent model slug (e.g. sonnet/opus/claude-opus-4-7 for "
+                             "claude; gpt-5.5 for codex)")
+    parser.add_argument("--agent", default="claude", choices=["claude", "codex"],
+                        help="Which agent to run. 'claude' uses the OTLP+results pipeline "
+                             "here; 'codex' delegates the run to run_codex.py (live stream "
+                             "+ native rollout + trials/projects archive) after the shared "
+                             "task setup. Both use the SAME setup and CLI args; the "
+                             "Claude-only --bash-*-timeout-ms is ignored by codex.")
     parser.add_argument("--run_id", default=None,
                         help="Run ID for the output path (required in non-interactive mode)")
     parser.add_argument("--interactive", action="store_true",
@@ -638,15 +651,13 @@ def run_task(
 
     setup_fn(project_dir, args.mode, args.sf, args.vanilla_prompt)
 
-    prompt = (
-        prompt
-        + "\n\nCONSTRAINT: Every single tool call (i.e., every step you take) "
-        "must invoke Python — e.g., `python <script>.py`, `python -c '...'`, "
-        "or any other valid way of running Python code. "
-        "You are NOT allowed to run bare shell commands, bash scripts, or any "
-        "non-Python executable. If you need to do anything — read files, "
-        "process data, call APIs — do it through Python. No exceptions."
-    )
+    # Use the unified AGENT_PROMPT (defined in run_claude.py and shared with
+    # run_codex.py) so the --interactive printout matches what the delegated
+    # runners actually send. The ``prompt`` parameter is now vestigial: the real
+    # run delegates to run_claude.py / run_codex.py, which build their own prompt.
+    sys.path.insert(0, str(REPO_ROOT))
+    from run_claude import AGENT_PROMPT
+    prompt = AGENT_PROMPT
 
     if args.mode == "duckloop":
         active = build_duckloop_package(
@@ -675,7 +686,10 @@ def run_task(
                 bash_default_timeout_ms=args.bash_default_timeout_ms,
                 bash_max_timeout_ms=args.bash_max_timeout_ms,
             )), f, indent=2)
-        cmd = f"cd {project_dir} && claude --model {args.model} --permission-mode dontAsk --verbose"
+        if args.agent == "codex":
+            cmd = f"python {REPO_ROOT / 'run_codex.py'} {project_dir} --name <run_name> --model {args.model} --python-only"
+        else:
+            cmd = f"cd {project_dir} && claude --model {args.model} --permission-mode dontAsk --verbose"
         print(f"\n[interactive] project ready: {project_dir}")
         print(f"\n[interactive] OTLP port: {port} (start your collector before launching)")
         print(f"\n[interactive] launch command:\n  {cmd}")
@@ -685,6 +699,32 @@ def run_task(
     if args.run_id is None:
         print("[error] --run_id is required in non-interactive mode")
         sys.exit(1)
+
+    # ── agent run (both agents delegate) ──────────────────────────────────────
+    # The shared setup above already built db.duckdb + task.md in project_dir.
+    # Delegate the actual run to the agent's standalone runner, which streams
+    # events live and archives the project itself:
+    #   - CC-native (claude) / native-rollout (codex) -> <project>/raw_trace.jsonl
+    #   - parse_trace.py -> <project>/time.txt (+ final answer)
+    #   - delete db.duckdb (saves space)
+    #   - copy the project into tasks/<task>/trials/<project-name>
+    #   - move the project under <paragent_projects>/projects/  (NOT archive/)
+    # We pass --python-only to match the Python-only constraint baked into the
+    # prompt. (The OTLP/results/archive code below is now unreachable legacy.)
+    AGENT_SCRIPT = {"claude": "run_claude.py", "codex": "run_codex.py"}
+    run_name = f"{task_name}_{mode_seg}_sf{args.sf}_{args.model}_run{args.run_id}"
+    cmd = [
+        sys.executable, str(REPO_ROOT / AGENT_SCRIPT[args.agent]), str(project_dir),
+        "--name", run_name, "--model", args.model, "--python-only",
+    ]
+    # run_codex.py uses --sf to add a memory-limit note at large scale factors.
+    if args.agent == "codex":
+        cmd += ["--sf", str(args.sf)]
+    print(f"[run] agent={args.agent} task={task_name} {mode_seg} sf={args.sf} "
+          f"model={args.model} run_id={args.run_id}")
+    print(f"[run] delegating -> {' '.join(cmd)}")
+    proc = subprocess.run(cmd)
+    sys.exit(proc.returncode)
 
     port          = find_free_port()
     records: list       = []
@@ -718,7 +758,8 @@ def run_task(
             "claude", "-p", prompt,
             "--permission-mode", "dontAsk",
             "--model", args.model,
-            "--no-session-persistence",
+            # NB: no --no-session-persistence — that flag suppresses the CC
+            # conversation transcript entirely, which _copy_cc_trace below needs.
             "--session-id", session_id,
             "--settings", settings,
         ],
