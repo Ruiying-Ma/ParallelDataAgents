@@ -156,29 +156,29 @@ def _drop_correlated_columns(db_path: Path) -> None:
 # Planted pair:  item.<SIGNAL_COL>  ~  income_band.ib_upper_bound
 #   The signal is a product's WARRANTY LENGTH in months — a normal product spec
 #   that blends with item's other attributes. It is generated from the
-#   SALES-WEIGHTED AVERAGE household income of each item's buyers, reached by
-#       item → store_sales → customer → household_demographics → income_band
-#   (4 join conditions, 5 tables): premium/durable goods carry longer warranties
+#   SALES-WEIGHTED AVERAGE household income recorded ON EACH SALE of the item,
+#   reached by
+#       item → store_sales → household_demographics → income_band
+#   (3 join conditions, 4 tables): premium/durable goods carry longer warranties
 #   and are bought more by higher-income households. The link is reasonable in
 #   hindsight yet NOT inferable from the name, and warranty length carries no
 #   strong prior about what it "should" correlate with, so a single dominant
-#   correlation is unsurprising. Because we use the customer's CURRENT household
-#   (c_current_hdemo_sk), the shallow shortcut through the sale-time ss_hdemo_sk
-#   lands on a different income and shows ~0 correlation — only the full path
-#   reveals the pair. Relationship is linear + Gaussian noise tuned to
-#   Spearman ≈ TARGET_SPEARMAN (realistic scatter, not an identity).
+#   correlation is unsurprising. Because we use the SALE-TIME household
+#   (ss_hdemo_sk), the alternate path through the customer's CURRENT household
+#   (c_current_hdemo_sk) lands on a different income and shows ~0 correlation —
+#   only the sale-time path reveals the pair. Relationship is linear + Gaussian
+#   noise tuned to Spearman ≈ TARGET_SPEARMAN (realistic scatter, not an identity).
 
 SEED            = 20240608
 SIGNAL_COL      = "i_warranty_months"     # re-prefixed in de-identification
 TARGET_SPEARMAN = 0.90   # planted pair must dominate (≥0.85, vs ~0.72 next-highest)
 
-# Per-item sales-weighted average buyer income — the 4-join / 5-table path.
+# Per-item sales-weighted average buyer income — the 3-join / 4-table sale-time path.
 _AVG_INCOME_SQL = """
     SELECT i.i_item_sk AS item_sk, AVG(ib.ib_upper_bound) AS avg_inc
     FROM item i
     JOIN store_sales ss             ON i.i_item_sk         = ss.ss_item_sk
-    JOIN customer c                 ON ss.ss_customer_sk   = c.c_customer_sk
-    JOIN household_demographics hd  ON c.c_current_hdemo_sk = hd.hd_demo_sk
+    JOIN household_demographics hd  ON ss.ss_hdemo_sk      = hd.hd_demo_sk
     JOIN income_band ib             ON hd.hd_income_band_sk = ib.ib_income_band_sk
     GROUP BY i.i_item_sk
 """
@@ -220,22 +220,23 @@ def _inject_synthetic_correlation(db_path: Path) -> None:
         con.execute("DROP TABLE _xmap")
         print("  Added 1 signal column (the only injected column).")
 
-        # 3. verify: planted pair strength + shortcut is dead
+        # 3. verify: planted pair strength + alternate path is dead
         full = con.execute(
             f"SELECT corr(i.{SIGNAL_COL}, t.avg_inc) "
             f"FROM item i JOIN ({_AVG_INCOME_SQL}) t ON i.i_item_sk = t.item_sk"
         ).fetchone()[0]
-        short = con.execute(f"""
+        alt = con.execute(f"""
             SELECT corr(i.{SIGNAL_COL}, s.avg_inc) FROM item i JOIN (
                 SELECT ss.ss_item_sk AS item_sk, AVG(ib.ib_upper_bound) AS avg_inc
                 FROM store_sales ss
-                JOIN household_demographics hd ON ss.ss_hdemo_sk = hd.hd_demo_sk
+                JOIN customer c                ON ss.ss_customer_sk    = c.c_customer_sk
+                JOIN household_demographics hd ON c.c_current_hdemo_sk = hd.hd_demo_sk
                 JOIN income_band ib            ON hd.hd_income_band_sk = ib.ib_income_band_sk
                 GROUP BY ss.ss_item_sk
             ) s ON i.i_item_sk = s.item_sk
         """).fetchone()[0]
-        print(f"  planted corr (4-join, current-hdemo path) = {full:+.3f}")
-        print(f"  shortcut corr (sale-time ss_hdemo path)   = {short:+.3f}")
+        print(f"  planted corr (3-join, sale-time ss_hdemo path) = {full:+.3f}")
+        print(f"  alternate corr (customer current-hdemo path)   = {alt:+.3f}")
     finally:
         con.close()
 
@@ -340,10 +341,8 @@ def _deidentify(db_path: Path):
               SELECT x.{n('store_sales','ss_item_sk')} AS item_id,
                      AVG(ib.{n('income_band','ib_upper_bound')}) AS avg_inc
               FROM {TABLE_MAP['store_sales']} x
-              JOIN {TABLE_MAP['customer']} c
-                ON x.{n('store_sales','ss_customer_sk')} = c.{n('customer','c_customer_sk')}
               JOIN {TABLE_MAP['household_demographics']} h
-                ON c.{n('customer','c_current_hdemo_sk')} = h.{n('household_demographics','hd_demo_sk')}
+                ON x.{n('store_sales','ss_hdemo_sk')} = h.{n('household_demographics','hd_demo_sk')}
               JOIN {TABLE_MAP['income_band']} ib
                 ON h.{n('household_demographics','hd_income_band_sk')} = ib.{n('income_band','ib_income_band_sk')}
               GROUP BY x.{n('store_sales','ss_item_sk')}
