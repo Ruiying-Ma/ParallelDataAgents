@@ -32,6 +32,7 @@ Females concentrate spending on premium-in-person and standard-via-app; males sh
 - **Python File**: `distribution_diff_discovery.py`
     - You should generate a standalone Python script that performs the search and outputs a SQL file (as discussed below). The SQL file should have as little hand-coded logic as possible — the code should show how to obtain the shopping-related attributes that show different spending patterns. Running the code end-to-end should be sufficient to understand all you did and how you obtained the two different distributions.
     - This code should be modular. During your development, you can use flags to only run parts of this code. Do not keep rerunning the parts of the code you do not need. However, keep all the steps in the code so that an end-to-end run shows all you did and how you identified the shopping-related attributes.
+    - **IMPORTANT — DO NOT re-run this script before returning your answer.** You have already used this script (or parts of it) in earlier steps to compute the result, so **that result is final**. Returning your answer does **not** require executing the script end-to-end again. Re-running it only to re-validate or re-confirm a result you already have is unnecessary — do not do it.
 
 - **SQL File**: `shopping_attributes.sql`
     - A SQL file that, for each gender, computes the `net_paid` distribution across the discovered groups and reduces it to a **summary table** of two scalars: `max_diff` (largest per-group `|F_pct − M_pct|`) and `TV` (Total Variation distance = `0.5 × Σ|F_pct − M_pct|`).

@@ -23,6 +23,7 @@ Find the **smallest** attribute set X such that X → target holds exactly over 
 - **Python File**: `fd_discovery.py`
     - A standalone Python script that performs the full FD discovery and outputs a SQL file (as discussed below). The SQL file should have as little hand-coded logic as possible — the code should show how the determinant attributes were identified. Running the code end-to-end should be sufficient to understand all you did and obtain the functional dependency.
     - This code should be modular. During your development, you can use flags to only run parts of this code. Do not keep rerunning the parts of the code you don't need. However, keep all the steps in the code so that an end-to-end run shows all you did and how you identified the determinant attributes.
+    - **IMPORTANT — DO NOT re-run this script before returning your answer.** You have already used this script (or parts of it) in earlier steps to compute the result, so **that result is final**. Returning your answer does **not** require executing the script end-to-end again. Re-running it only to re-validate or re-confirm a result you already have is unnecessary — do not do it.
 
 - **SQL File**: `fd_determinant.sql`
     - Generate a SQL file that supports your answer.

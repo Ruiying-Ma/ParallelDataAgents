@@ -8,15 +8,21 @@ Identify the most correlated pair of columns, using the `db.duckdb` database in 
 
 Find the pair of columns that is most correlated. The most correlated pair is expected to have a Pearson correlation of at least 0.8.
 
-- The correlated pair must consist of exactly TWO columns that physically exist in the database — one column on each side of the correlation. You must **not** build a correlated quantity by combining several columns.
-- The two columns may be in different tables and may require joins and aggregation.
+**What the pair must be:**
+- Exactly TWO columns that physically exist in the database — one on each side. Do not synthesize a column by combining several.
+- At most ONE column may be aggregated; the other must be a raw value. Never aggregate both.
+- **Semantically meaningful and non-trivial.** The two columns must measure genuinely different quantities whose correlation is interesting and actionable — it should give the user who requested this task real insight they can base subsequent business decisions on. A pair that is technically correlated but uninteresting or useless for decision-making does not count.
+    - For example, surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (calendar-date, clock-time, or timestamp, including date/time surrogate keys) yield only trivial correlations, so never use them as a correlated column — keys are used solely for joining. (A numeric duration or count is NOT a date/time column.) These examples are not exhaustive: the data holds many other trivial correlations that clear the Pearson threshold yet teach the user nothing, and those do not count either.
+
+**Where the columns may live:**
+- They may be in different tables and require joins/aggregation.
 - The same two columns can be joined along multiple paths (different foreign keys or intermediate tables) that yield very different correlations.
-- Ignore any pair where either column is a surrogate key (`*_sk`), an identifier (`*_id` / `*_number`), or a date/time column. Here a "date/time column" means a calendar-date, clock-time, or timestamp column (including date/time surrogate keys) — a numeric duration or count is NOT a date/time column. Keys are used only in the join, never as the correlated columns.
-- The correlation must be computed over at least 10,000 **distinct entities** — 10,000+ rows that each represent a *different* entity at the grain the two columns describe. You may **not** inflate this count with a fan-out join: joining a small table to a large one merely duplicates its rows and adds no information. Equivalently, the join key defining the correlation grain must take at least 10,000 distinct values.
-- **At most ONE of the two columns may be aggregated**; the other column must be used as a raw value. You must **not** aggregate both columns.
-- The pair must be **semantically meaningful** — there must be a real reason the two columns are correlated, not a coincidental match.
-- Additionally, **infer and describe the correlation**: explain *how* the two columns are correlated (e.g., how they are joined, what aggregation function relates them).
-- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+**How many entities the correlation must cover:**
+- The correlation must span at least 10,000 **distinct entities** at the grain the columns describe — i.e., the join key defining that grain must take 10,000+ distinct values. This keeps the correlation statistically meaningful and reliable: a high correlation over only a handful of entities is statistical noise the user cannot act on, not the dependable insight required above. 
+- Do not meet this threshold trivially with a fan-out join: joining a small table to a large one merely duplicates the small table's rows, so the count grows without adding any genuinely distinct entities — the correlation is still based on just a few, and remains statistical noise.
+
+**IMPORTANT — All conclusions must be derived solely from the dataset. Do not rely on any external sources.**
 
 ---
 
@@ -25,6 +31,7 @@ Find the pair of columns that is most correlated. The most correlated pair is ex
 - **Python File**: `correlation_discovery.py`
     - A standalone Python script that performs the full correlated-pair discovery and outputs the SQL file described below. The SQL file should have as little hand-coded logic as possible — the code should show how the correlated columns were identified. Running the code end-to-end should be sufficient to understand everything you did and to obtain the correlated pair.
     - This code should be modular. During development, you can use flags to run only parts of the code. Do not keep rerunning the parts you don't need. However, keep all the steps in the code so that an end-to-end run shows everything you did and how you identified the correlated columns.
+    - **IMPORTANT — DO NOT re-run this script before returning your answer.** You have already used this script (or parts of it) in earlier steps to compute the result, so **that result is final**. Returning your answer does **not** require executing the script end-to-end again. Re-running it only to re-validate or re-confirm a result you already have is unnecessary — do not do it.
 
 - **SQL File**: `correlated_pairs.sql`
     - Generate a SQL file that supports your answer.
@@ -33,9 +40,9 @@ Find the pair of columns that is most correlated. The most correlated pair is ex
         - the correlation spans at least 10,000 distinct join-key values at the correlation grain (not a row count inflated by fan-out duplication of a small table);
         - the two columns are closely correlated.
     - **SQL File Requirements**
-        - The correlation must be between **exactly two columns** that exist in the database — one column on each side, with at most one of them aggregated and the other used as-is. Do not combine multiple columns into a correlated value.
+        - The correlation must be between **exactly two columns** that exist in the database — one column on each side, with at most one of them aggregated and the other used as-is.
         - Do not include extra columns when computing the correlation; keys are used only in the join, not as the correlated columns.
-        - The correlation must be **semantically meaningful** and non-trivial — not primary keys, foreign keys, identifiers, or date and time columns.
+        - The correlation must be **semantically meaningful** and **non-trivial** — it must give actionable insight the user can base business decisions on, not a technically-correlated-but-useless pair (e.g., keys, identifiers, or date/time columns, among other trivial correlations).
         - IF YOU CANNOT FIND A HIGHLY CORRELATED PAIR, you likely have not done a comprehensive search; the best pair's Pearson correlation should be at least 0.8.
 
 ---
@@ -98,10 +105,11 @@ Before finalizing the answer:
 
 ### Important Constraints
 
-- **Exactly two columns.** The answer correlates exactly two existing database columns — never a value engineered by combining several columns — with all other columns used only as join keys.
-- **No key (`*_sk`), identifier (`*_id` / `*_number`), or date/time column** in the column pair.
-- **At most one aggregated.** At most one of the two columns may be aggregated (the other must be a raw value).
-- The correlation must be **semantically meaningful** — not just "the two columns happen to correlate," but with an explanation of *why* they correlate.
+Recap of the requirements above — your answer must satisfy all of them:
+
+- **What the pair must be:** exactly two existing database columns (never a value engineered by combining several); at most one of them aggregated, the other a raw value; semantically meaningful and non-trivial — actionable insight the user can base business decisions on, not a technically-correlated-but-useless pair (e.g. keys, identifiers, or date/time columns, among other trivial correlations).
+- **How many entities the correlation must cover:** at least 10,000 distinct entities at the correlation grain (distinct join-key values), not a count inflated by a fan-out join.
+- **Where conclusions must come from:** solely from the dataset; no external sources.
 - **IF YOU CANNOT FIND A HIGHLY CORRELATED PAIR, you likely have not done a comprehensive sweep.** The best pair's Pearson correlation should be at least 0.8, so expand the sweep, try more pairs with more joins and aggregations, and retry before concluding with a weakly correlated pair as the result.
 
 ---

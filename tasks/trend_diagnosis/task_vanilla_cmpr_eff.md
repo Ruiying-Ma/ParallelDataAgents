@@ -16,6 +16,7 @@ When identifying the cause of an event, dig deep into the data to find a **seman
 - **Python File**: trend_discovery.py
     - You should generate a standalone python code that performs diagnosis and outputs a SQL file (as discussed below). The SQL file should have as little hand coded logic possilbe---the code should show how to obtain the anomoly. Running the code end-to-end should be sufficient to understand all you did and obtain the anomolous trend.
     - This code should be modular. During your developement, you can use flags to only run parts of this code. Do not keep reruning the parts of the code you don't need. However, keep all the steps in the code so that an end-to-end run shows all you did and how you identified the anomoly.
+    - **IMPORTANT — DO NOT re-run this script before returning your answer.** You have already used this script (or parts of it) in earlier steps to compute the result, so **that result is final**. Returning your answer does **not** require executing the script end-to-end again. Re-running it only to re-validate or re-confirm a result you already have is unnecessary — do not do it.
 
 - **SQL File**: trend_subgroup.sql
    - Generate a SQL file that supports your explanation.
