@@ -26,7 +26,7 @@ tpcds/databases/
 .claude/
 tasks/fd/duckloop
 tasks/fd/report.md
-tasks/*/trials
+tasks/*/trials*/
 tasks/*/test*
 tasks/test*
 test*/
@@ -35,9 +35,32 @@ environment.yaml
 duckloop_events.jsonl
 duckloop_readmes/test*
 duckloop_readmes/*.md
+duckloop_variants/*/*/test*
+duckloop/test*
 tasks/sale_contribution_exceptions
 tasks/item_temporal_gap_similarity
 tasks/brainstorm*
+tasks/*/task_old.md
+tasks/gender_spending_pattern_hard
+tasks/habitual_returner_discovery_hard
+test_run_claude.py
+run_*.sh
+tasks/smoketest
+tasks/correlated_pairs_hard
+tasks/*/report*
+tasks/correlated_pairs/sweep_analysis.md
+*.png
+*.jsonl
+tasks/mv_staleness
+*.txt
+plot*.py
+test*.py
+*trace*.py
+*run*.sh
+move_claude_to_trials.py
+parse_steps.py
+*trial*.sh
+task_vanilla_*_old.md
 
 
 # Byte-compiled / optimized / DLL files
