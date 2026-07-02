@@ -7,15 +7,14 @@ Creates a project folder containing:
                           habitual_returner_labels table injected from the
                           ground-truth labelling query
     task.md             — task description (vanilla or duckloop variant)
-    coverage_purity.sql — template showing how coverage and purity are scored
-                          against the ground-truth labels
+    pattern_template.sql — template the agent builds its answer from; also shows
+                          how coverage and purity are scored against the
+                          ground-truth labels
 
 When ``--mode duckloop`` is selected, ``runner.run_task`` additionally
 assembles a ``duckloop/`` package and ``duckloop_readme.md`` into the
 project directory based on the ``--materialize`` / ``--parallel`` /
 ``--sample`` / ``--trim`` / ``--primitives`` flags. See ``tasks/runner.py``.
-The duckloop ``task.md`` carries the variant-conditional hint ``{{trim_hint}}``,
-which is filled when ``--trim topk`` is set and dropped otherwise.
 
 The original base_sf{sf}.duckdb is never modified.
 
@@ -26,7 +25,6 @@ Usage:
                   [--trim topk] [--primitives fd]
                   [--interactive]
 """
-import argparse
 import shutil
 import sys
 import duckdb
@@ -39,30 +37,7 @@ TASK_NAME  = "habitual_returner_discovery"
 TASK_DIR   = Path(__file__).parent
 
 LABEL_SQL = TASK_DIR / "habitual_returner_label.sql"
-COVERAGE_PURITY_SQL = TASK_DIR / "coverage_purity.sql"
-
-# Task-specific hint shown only when the trim variant is built (top_k /
-# order_by exist). Injected into the duckloop task.md at the {{trim_hint}}
-# placeholder. Frames trim as a cheap filter: rank candidates by the
-# metric(s) that define what you want and keep top_k, instead of sweeping
-# every candidate and filtering the results afterward.
-_TRIM_HINT = (
-    "Use trimming (`order_by` + a small `top_k`) to **filter** a sweep cheaply: "
-    "rank candidates by the metric you care about and keep the top few, instead "
-    "of running all and filtering afterward — e.g. `order_by coverage DESC` for "
-    "full-coverage patterns, or `order_by purity DESC` for full-purity ones. "
-    "If none of the top-`k` clears your bar, nothing in the sweep does — proven "
-    "without the full sweep, saving a lot of time."
-)
-
-
-def _trim_enabled() -> bool:
-    """Peek at argv for ``--trim topk`` so the task hint can be conditional.
-    ``run_task`` does the authoritative parse; this only reads the flag."""
-    p = argparse.ArgumentParser(add_help=False)
-    p.add_argument("--trim", default=None)
-    known, _ = p.parse_known_args()
-    return known.trim == "topk"
+PATTERN_TEMPLATE_SQL = TASK_DIR / "pattern_template.sql"
 
 
 def _inject_labels(db_path: Path) -> None:
@@ -91,7 +66,30 @@ def _inject_labels(db_path: Path) -> None:
         con.close()
 
 
-def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
+# duckloop task prompts, keyed by the (materialize, parallel, sample, trim) axis
+# selection. Only combinations wired below have a calibrated prompt; any other
+# combination is unsupported until its task_duckloop_*.md is written and
+# registered here.
+_DUCKLOOP_PROMPTS: dict = {
+}
+
+
+def _resolve_duckloop_prompt(duckloop_cfg: dict | None) -> str:
+    """Pick the duckloop task.md from the chosen axes; raise if unsupported."""
+    cfg = duckloop_cfg or {}
+    key = (cfg.get("materialize"), cfg.get("parallel"), cfg.get("sample"), cfg.get("trim"))
+    md = _DUCKLOOP_PROMPTS.get(key)
+    if md is None:
+        supported = ", ".join(str(k) for k in _DUCKLOOP_PROMPTS) or "(none)"
+        raise ValueError(
+            f"duckloop prompt unsupported for (materialize, parallel, sample, trim)={key}. "
+            f"Supported: {supported}. Add a task_duckloop_*.md and register it in _DUCKLOOP_PROMPTS."
+        )
+    return md
+
+
+def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
+          time_limit: str | None = None, duckloop_cfg: dict | None = None) -> None:
     # ── database ───────────────────────────────────────────────────────────────
     db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
     if not db_src.exists():
@@ -101,27 +99,30 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
     shutil.copy2(db_src, db_dst)          # copy; original stays untouched
     _inject_labels(db_dst)                # add labels to the copy only
 
-    # ── coverage/purity scoring template ─────────────────────────────────────────
-    if not COVERAGE_PURITY_SQL.exists():
-        raise FileNotFoundError(f"Scoring template not found: {COVERAGE_PURITY_SQL}")
-    shutil.copy2(COVERAGE_PURITY_SQL, project_dir / "coverage_purity.sql")
-
     # ── task description ───────────────────────────────────────────────────────
     if mode == "vanilla":
         task_src = TASK_DIR / f"task_vanilla_{vanilla_prompt}.md"
-        if not task_src.exists():
-            raise FileNotFoundError(f"Task file not found: {task_src}")
-        shutil.copy2(task_src, project_dir / "task.md")
     else:
-        task_src = TASK_DIR / "task.md"   # duckloop version (with {{trim_hint}})
-        if not task_src.exists():
-            raise FileNotFoundError(f"Task file not found: {task_src}")
-        text = task_src.read_text()
-        # Each hint is dropped (placeholder + its line removed) unless the
-        # matching variant is built.
-        trim_block = (_TRIM_HINT + "\n\n") if _trim_enabled() else ""
-        text = text.replace("{{trim_hint}}\n", trim_block)
-        (project_dir / "task.md").write_text(text)
+        # duckloop: the prompt is chosen by the materialize / parallel / sample
+        # / trim axes.
+        task_src = TASK_DIR / _resolve_duckloop_prompt(duckloop_cfg)
+
+    if not task_src.exists():
+        raise FileNotFoundError(f"Task file not found: {task_src}")
+    text = task_src.read_text()
+    # cmpr_budg ships a hard wall-clock budget: fill the {{time_limit}}
+    # placeholder with the value resolved by runner from (task, sf, agent).
+    if vanilla_prompt == "cmpr_budg":
+        if not time_limit:
+            raise ValueError("cmpr_budg requires a time_limit to fill in {{time_limit}}")
+        text = text.replace("{{time_limit}}", time_limit)
+    (project_dir / "task.md").write_text(text)
+
+    # Copy the pattern SQL template (referenced by task.md as the artifact the
+    # agent builds its answer from; also defines coverage & purity scoring).
+    if not PATTERN_TEMPLATE_SQL.exists():
+        raise FileNotFoundError(f"Pattern template not found: {PATTERN_TEMPLATE_SQL}")
+    shutil.copy2(PATTERN_TEMPLATE_SQL, project_dir / "pattern_template.sql")
 
 
 if __name__ == "__main__":

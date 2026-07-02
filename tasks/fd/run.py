@@ -11,8 +11,10 @@ Creates a project folder containing:
                          customer_demographics.cd_credit_rating,
                          household_demographics.hd_buy_potential, item.i_size
     task.md          — task description (vanilla or duckloop variant), with the
-                       target attribute filled in
-    target.txt       — the target attribute (read by the vanilla task.md)
+                       target attribute embedded directly
+    fd_determinant_template.sql
+                     — SQL template referenced by task.md that the agent builds
+                       its determinant answer from
 
 When ``--mode duckloop`` is selected, ``runner.run_task`` additionally
 assembles a ``duckloop/`` package and ``duckloop_readme.md`` into the
@@ -37,7 +39,6 @@ Usage:
                   [--bash-default-timeout-ms MS] [--bash-max-timeout-ms MS]
                   [--interactive]
 """
-import argparse
 import shutil
 import sys
 import duckdb
@@ -48,28 +49,6 @@ from runner import REPO_ROOT, run_task
 
 TASK_NAME = "fd"
 TASK_DIR  = Path(__file__).parent
-
-# Target attribute the agent must find a functional dependency for.
-TARGET_ATTR = "ss_visit_segment"
-
-# FD-specific hint shown only when the trim variant is built (top_k / order_by
-# exist). Injected into the duckloop task.md at the {{trim_hint}} placeholder.
-_TRIM_HINT = (
-    "If you only care about the **zero-violation** candidates (the exact FDs) in "
-    "a sweep, don't sweep all and filter — trim: `order_by` violations "
-    "**ascending** with a small `top_k` (your guess at how many FDs exist). If "
-    "even the top-`k` has none, the whole sweep has no FD — proven without the "
-    "full sweep, saving a lot of time."
-)
-
-
-def _trim_enabled() -> bool:
-    """Peek at argv for ``--trim topk`` so the task hint can be conditional.
-    ``run_task`` does the authoritative parse; this only reads the flag."""
-    p = argparse.ArgumentParser(add_help=False)
-    p.add_argument("--trim", default=None)
-    known, _ = p.parse_known_args()
-    return known.trim == "topk"
 
 
 # ── Synthesis ─────────────────────────────────────────────────────────────────
@@ -184,7 +163,30 @@ def _inject_visit_segment(db_path: Path) -> None:
 
 # ── Task setup ────────────────────────────────────────────────────────────────
 
-def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
+# duckloop task prompts, keyed by the (materialize, parallel, sample, trim) axis
+# selection. Only combinations wired below have a calibrated prompt; any other
+# combination is unsupported until its task_duckloop_*.md is written and
+# registered here.
+_DUCKLOOP_PROMPTS: dict = {
+}
+
+
+def _resolve_duckloop_prompt(duckloop_cfg: dict | None) -> str:
+    """Pick the duckloop task.md from the chosen axes; raise if unsupported."""
+    cfg = duckloop_cfg or {}
+    key = (cfg.get("materialize"), cfg.get("parallel"), cfg.get("sample"), cfg.get("trim"))
+    md = _DUCKLOOP_PROMPTS.get(key)
+    if md is None:
+        supported = ", ".join(str(k) for k in _DUCKLOOP_PROMPTS) or "(none)"
+        raise ValueError(
+            f"duckloop prompt unsupported for (materialize, parallel, sample, trim)={key}. "
+            f"Supported: {supported}. Add a task_duckloop_*.md and register it in _DUCKLOOP_PROMPTS."
+        )
+    return md
+
+
+def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
+          time_limit: str | None = None, duckloop_cfg: dict | None = None) -> None:
     # ── database ───────────────────────────────────────────────────────────────
     db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
     if not db_src.exists():
@@ -195,27 +197,33 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
     shutil.copy2(db_src, db_dst)          # copy; original stays untouched
     _inject_visit_segment(db_dst)         # inject synthetic FD signal into the copy
 
-    # ── target attribute ─────────────────────────────────────────────────────
-    # The vanilla task.md reads the target from target.txt; the duckloop task.md
-    # uses a {{target}} placeholder. Provide both so either variant works.
-    (project_dir / "target.txt").write_text(TARGET_ATTR + "\n")
-
     # ── task description ───────────────────────────────────────────────────────
+    # The target attribute is embedded directly in the task markdowns, so no
+    # separate target.txt is written.
     if mode == "vanilla":
         task_src = TASK_DIR / f"task_vanilla_{vanilla_prompt}.md"
-        if not task_src.exists():
-            raise FileNotFoundError(f"Task file not found: {task_src}")
-        shutil.copy2(task_src, project_dir / "task.md")
     else:
-        task_src = TASK_DIR / "task.md"   # duckloop version (with {{target}})
-        if not task_src.exists():
-            raise FileNotFoundError(f"Task file not found: {task_src}")
-        text = task_src.read_text().replace("{{target}}", TARGET_ATTR)
-        # The trimming hint only applies when the trim variant is built; drop
-        # the placeholder (and its blank line) otherwise.
-        trim_block = (_TRIM_HINT + "\n\n") if _trim_enabled() else ""
-        text = text.replace("{{trim_hint}}\n", trim_block)
-        (project_dir / "task.md").write_text(text)
+        # duckloop: the prompt is chosen by the materialize / parallel / sample
+        # / trim axes.
+        task_src = TASK_DIR / _resolve_duckloop_prompt(duckloop_cfg)
+
+    if not task_src.exists():
+        raise FileNotFoundError(f"Task file not found: {task_src}")
+    text = task_src.read_text()
+    # cmpr_budg ships a hard wall-clock budget: fill the {{time_limit}}
+    # placeholder with the value resolved by runner from (task, sf, agent).
+    if vanilla_prompt == "cmpr_budg":
+        if not time_limit:
+            raise ValueError("cmpr_budg requires a time_limit to fill in {{time_limit}}")
+        text = text.replace("{{time_limit}}", time_limit)
+    (project_dir / "task.md").write_text(text)
+
+    # Copy the FD determinant SQL template (referenced by task.md as the artifact
+    # the agent must build from).
+    template_src = TASK_DIR / "fd_determinant_template.sql"
+    if not template_src.exists():
+        raise FileNotFoundError(f"Determinant template not found: {template_src}")
+    shutil.copy2(template_src, project_dir / "fd_determinant_template.sql")
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

@@ -80,7 +80,30 @@ def _inject_trend_spike(db_path: Path) -> None:
 
 # ── Task setup ────────────────────────────────────────────────────────────────
 
-def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
+# duckloop task prompts, keyed by the (materialize, parallel, sample, trim) axis
+# selection. Only combinations wired below have a calibrated prompt; any other
+# combination is unsupported until its task_duckloop_*.md is written and
+# registered here.
+_DUCKLOOP_PROMPTS: dict = {
+}
+
+
+def _resolve_duckloop_prompt(duckloop_cfg: dict | None) -> str:
+    """Pick the duckloop task.md from the chosen axes; raise if unsupported."""
+    cfg = duckloop_cfg or {}
+    key = (cfg.get("materialize"), cfg.get("parallel"), cfg.get("sample"), cfg.get("trim"))
+    md = _DUCKLOOP_PROMPTS.get(key)
+    if md is None:
+        supported = ", ".join(str(k) for k in _DUCKLOOP_PROMPTS) or "(none)"
+        raise ValueError(
+            f"duckloop prompt unsupported for (materialize, parallel, sample, trim)={key}. "
+            f"Supported: {supported}. Add a task_duckloop_*.md and register it in _DUCKLOOP_PROMPTS."
+        )
+    return md
+
+
+def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
+          time_limit: str | None = None, duckloop_cfg: dict | None = None) -> None:
     # ── database ───────────────────────────────────────────────────────────────
     db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
     if not db_src.exists():
@@ -101,10 +124,20 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None:
     if mode == "vanilla":
         task_src = TASK_DIR / f"task_vanilla_{vanilla_prompt}.md"
     else:
-        task_src = TASK_DIR / "task.md"   # duckloop version
+        # duckloop: the prompt is chosen by the materialize / parallel / sample
+        # / trim axes.
+        task_src = TASK_DIR / _resolve_duckloop_prompt(duckloop_cfg)
+
     if not task_src.exists():
         raise FileNotFoundError(f"Task file not found: {task_src}")
-    shutil.copy2(task_src, project_dir / "task.md")
+    text = task_src.read_text()
+    # cmpr_budg ships a hard wall-clock budget: fill the {{time_limit}}
+    # placeholder with the value resolved by runner from (task, sf, agent).
+    if vanilla_prompt == "cmpr_budg":
+        if not time_limit:
+            raise ValueError("cmpr_budg requires a time_limit to fill in {{time_limit}}")
+        text = text.replace("{{time_limit}}", time_limit)
+    (project_dir / "task.md").write_text(text)
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
