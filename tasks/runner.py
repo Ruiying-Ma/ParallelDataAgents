@@ -22,14 +22,19 @@ Public API
 
 setup_fn signature
 ------------------
-    setup_fn(project_dir: Path, mode: str, sf: str, vanilla_prompt: str) -> None
+    setup_fn(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
+             time_limit: str | None = None) -> None
 
     Called after the project directory is created.  The function must
     populate project_dir with whatever the task needs (db, task.md, …).
     ``vanilla_prompt`` selects which task_vanilla_<type>.md variant to ship
     as task.md when ``mode == "vanilla"`` (ignored for other modes).
+    ``time_limit`` is the cmpr_budg budget string (e.g. "1 hour") to fill into
+    the {{time_limit}} placeholder; None for every other variant. The 5th
+    parameter is optional — runner only passes it to setups that declare it.
 """
 import argparse
+import inspect
 import json
 import os
 import shutil
@@ -496,11 +501,30 @@ def _archive_project_dir(project_dir: Path):
     print(f"[archive] {project_dir.name} -> {dst}")
 
 
+# ── cmpr_budg time limits ──────────────────────────────────────────────────────
+# For the ``cmpr_budg`` vanilla prompt, the task.md carries a ``{{time_limit}}``
+# placeholder that must be filled with a hard wall-clock budget. The budget
+# depends on the task, the scale factor, and the agent. Keyed by
+# (task_name, sf, agent); any combination NOT listed here is unsupported and
+# the run aborts. Add entries as more (task, sf, agent) budgets are calibrated.
+_CMPR_BUDG_TIME_LIMITS = {
+    ("correlated_pairs", "100", "claude"): "1 hour",
+    ("correlated_pairs", "100", "codex"):  "15 minutes",
+    ("gender_spending_pattern", "100", "claude"): "30 minutes",
+    ("gender_spending_pattern", "10",  "codex"):  "30 minutes",
+}
+
+
+def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str):
+    """Look up the cmpr_budg time limit, or None if the combo is unsupported."""
+    return _CMPR_BUDG_TIME_LIMITS.get((task_name, str(sf), agent))
+
+
 # ── public entry point ─────────────────────────────────────────────────────────
 
 def run_task(
     task_name: str,
-    setup_fn: Callable[[Path, str, str, str], None],
+    setup_fn: Callable[..., None],
     valid_modes: list[str],
     result_files: list[str],
     prompt: str = _PROMPT_DEFAULT,
@@ -513,10 +537,15 @@ def run_task(
     Parameters
     ----------
     task_name    : Used for the project folder name and the results path.
-    setup_fn     : Called as setup_fn(project_dir, mode, sf, vanilla_prompt).
+    setup_fn     : Called as setup_fn(project_dir, mode, sf, vanilla_prompt)
+                   or, if the function accepts a 5th parameter,
+                   setup_fn(project_dir, mode, sf, vanilla_prompt, time_limit).
                    Must populate project_dir with db.duckdb, task.md, and any
                    other assets.  ``vanilla_prompt`` is the --vanilla-prompt
                    choice (selects the task_vanilla_<type>.md variant).
+                   ``time_limit`` is the resolved cmpr_budg budget string (e.g.
+                   "1 hour") to fill into task.md's {{time_limit}} placeholder;
+                   it is None for every variant other than cmpr_budg.
     valid_modes  : Allowed values for --mode.
     result_files : File names (relative to project_dir) to copy into the
                    results directory after the run.
@@ -546,14 +575,31 @@ def run_task(
 
     # ── vanilla prompt variant (only relevant when --mode vanilla) ────────────
     # Selects which task_vanilla_<type>.md the task ships as task.md:
-    #   cmpr      → comprehensive-exploration prompt only
-    #   cmpr_eff  → comprehensive + the "Efficient Sweep Implementation" section
+    #   cmpr       → comprehensive-exploration prompt only
+    #   cmpr_eff   → comprehensive + the "Efficient Sweep Implementation" section
+    #   cmpr_budg  → cmpr_eff but with a hard {{time_limit}} budget filled in
+    #                from _CMPR_BUDG_TIME_LIMITS[(task, sf, agent)]
     # Ignored for non-vanilla modes (which ship their own task.md).
     parser.add_argument(
-        "--vanilla-prompt", default="cmpr_eff", choices=["cmpr", "cmpr_eff"],
+        "--vanilla-prompt", default="cmpr_eff",
+        choices=["cmpr", "cmpr_eff", "cmpr_budg"],
         help="Vanilla task prompt variant (--mode vanilla only): cmpr "
-             "(comprehensive only) or cmpr_eff (comprehensive + efficient "
-             "sweep section). Default cmpr_eff.",
+             "(comprehensive only), cmpr_eff (comprehensive + efficient "
+             "sweep section), or cmpr_budg (cmpr_eff with a hard time-limit "
+             "budget). Default cmpr_eff. cmpr_budg needs a time budget from "
+             "--time-limit, or a (task, sf, agent) entry in _CMPR_BUDG_TIME_LIMITS.",
+    )
+
+    # ── cmpr_budg time budget ─────────────────────────────────────────────────
+    # Filled into task.md's {{time_limit}} placeholder. When given it OVERRIDES
+    # the per-(task, sf, agent) default in _CMPR_BUDG_TIME_LIMITS, so the budget
+    # can be set per run on the CLI (e.g. run_experiments_all.sh). Only
+    # meaningful with --vanilla-prompt cmpr_budg.
+    parser.add_argument(
+        "--time-limit", default=None, choices=["1 hour", "30 minutes"],
+        help="cmpr_budg time budget ('1 hour' or '30 minutes'), filled into "
+             "task.md's {{time_limit}}. Overrides the _CMPR_BUDG_TIME_LIMITS "
+             "default; omit to use that default. --vanilla-prompt cmpr_budg only.",
     )
 
     # ── Bash timeout / foreground→background threshold ────────────────────────
@@ -619,6 +665,12 @@ def run_task(
             "only valid with --mode duckloop"
         )
 
+    # Sanity: --time-limit only applies to the cmpr_budg vanilla prompt.
+    if args.time_limit is not None and not (
+        args.mode == "vanilla" and args.vanilla_prompt == "cmpr_budg"
+    ):
+        parser.error("--time-limit is only valid with --mode vanilla --vanilla-prompt cmpr_budg")
+
     # Sanity: reject non-positive timeouts and warn on an ineffective ceiling.
     # Claude Code computes the effective max as max(BASH_MAX, BASH_DEFAULT), so
     # a MAX below DEFAULT is silently raised to DEFAULT — flag it rather than
@@ -638,6 +690,26 @@ def run_task(
             f"Code will raise the effective max to the default."
         )
 
+    # Resolve the cmpr_budg time budget (filled into task.md's {{time_limit}}).
+    # Only for --mode vanilla --vanilla-prompt cmpr_budg. The --time-limit CLI
+    # choice wins; otherwise fall back to the per-(task, sf, agent) default.
+    time_limit = None
+    if args.mode == "vanilla" and args.vanilla_prompt == "cmpr_budg":
+        time_limit = args.time_limit or _resolve_cmpr_budg_time_limit(
+            task_name, args.sf, args.agent
+        )
+        if time_limit is None:
+            supported = ", ".join(
+                f"{t}/sf{s}/{a}" for (t, s, a) in sorted(_CMPR_BUDG_TIME_LIMITS)
+            )
+            parser.error(
+                f"--vanilla-prompt cmpr_budg needs a time budget for "
+                f"task={task_name} sf={args.sf} agent={args.agent}: pass "
+                f"--time-limit ('1 hour' or '30 minutes'), or add a "
+                f"(task, sf, agent) entry to _CMPR_BUDG_TIME_LIMITS "
+                f"(have: {supported})."
+            )
+
     timestamp   = datetime.now().strftime("%y%m%d_%H%M%S")
     # For vanilla runs, fold the prompt variant into the mode segment so the
     # project folder and results path distinguish e.g. vanilla_cmpr from
@@ -649,7 +721,28 @@ def run_task(
     project_dir.mkdir(parents=True, exist_ok=False)
     print(f"[setup] {project_dir}")
 
-    setup_fn(project_dir, args.mode, args.sf, args.vanilla_prompt)
+    # The chosen duckloop axes (None outside duckloop mode) — lets a setup_fn
+    # pick its task prompt from the materialize / parallel / sample / trim
+    # selection.
+    duckloop_cfg = None
+    if args.mode == "duckloop":
+        duckloop_cfg = {
+            "materialize": args.materialize,
+            "parallel":    args.parallel,
+            "sample":      args.sample,
+            "trim":        args.trim,
+        }
+
+    # Pass extra context only to setups that declare the matching parameters, so
+    # legacy setups keep working unchanged: a 6th parameter receives the
+    # duckloop config, a 5th receives the cmpr_budg time_limit.
+    _n_setup_params = len(inspect.signature(setup_fn).parameters)
+    if _n_setup_params >= 6:
+        setup_fn(project_dir, args.mode, args.sf, args.vanilla_prompt, time_limit, duckloop_cfg)
+    elif _n_setup_params >= 5:
+        setup_fn(project_dir, args.mode, args.sf, args.vanilla_prompt, time_limit)
+    else:
+        setup_fn(project_dir, args.mode, args.sf, args.vanilla_prompt)
 
     # Use the unified AGENT_PROMPT (defined in run_claude.py and shared with
     # run_codex.py) so the --interactive printout matches what the delegated
@@ -720,6 +813,14 @@ def run_task(
     # run_codex.py uses --sf to add a memory-limit note at large scale factors.
     if args.agent == "codex":
         cmd += ["--sf", str(args.sf)]
+    # Forward the Bash timeout knobs to run_claude.py (Claude-only — run_codex.py
+    # has no such setting, matching the docstring). run_claude.py injects them
+    # into the run's settings.json env so they actually reach Claude Code.
+    if args.agent == "claude":
+        if args.bash_default_timeout_ms is not None:
+            cmd += ["--bash-default-timeout-ms", str(args.bash_default_timeout_ms)]
+        if args.bash_max_timeout_ms is not None:
+            cmd += ["--bash-max-timeout-ms", str(args.bash_max_timeout_ms)]
     print(f"[run] agent={args.agent} task={task_name} {mode_seg} sf={args.sf} "
           f"model={args.model} run_id={args.run_id}")
     print(f"[run] delegating -> {' '.join(cmd)}")

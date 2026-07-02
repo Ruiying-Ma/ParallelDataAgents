@@ -38,8 +38,12 @@ AGENT_PROMPT = (
     "inside it; do not read or access files elsewhere on the machine (e.g. "
     "other projects, home dir, or system config) unless the task explicitly "
     "requires it.\n\n"
-    "Set DuckDB's memory limit to at most 24GB in your DuckDB calls and make "
-    "sure you do not run out of memory"
+    "Keep the total memory used by everything you run under 24GB — leaving at "
+    "least 8GB of the machine's 32GB RAM free — so it never crashes. Treat this "
+    "as a hard limit to stay beneath, not something to optimize: set DuckDB's "
+    "memory_limit in your DuckDB calls, avoid loading large results or tables "
+    "into memory at once, and account for concurrent connections, subprocesses, "
+    "intermediate files, Python objects, and so on."
 )
 
 # Fields that belong only in metadata (OTLP resource-level, same for every record)
@@ -441,6 +445,14 @@ def main():
     parser.add_argument("--name", required=True, help="Run name (used as trace filename)")
     parser.add_argument("--model", default="sonnet", help="Model to use (e.g. sonnet, opus, haiku, claude-sonnet-4-6)")
     parser.add_argument("--python-only", action="store_true", help="Deprecated/inert: accepted for backward compatibility but no longer changes the prompt")
+    parser.add_argument("--bash-default-timeout-ms", type=int, default=None,
+                        help="BASH_DEFAULT_TIMEOUT_MS injected into the run's settings env: "
+                             "default per-command Bash timeout / fg->bg push threshold in ms "
+                             "(Claude Code default 120000). Omit to leave unset.")
+    parser.add_argument("--bash-max-timeout-ms", type=int, default=None,
+                        help="BASH_MAX_TIMEOUT_MS injected into the run's settings env: "
+                             "ceiling on a model-requested per-command Bash timeout in ms "
+                             "(Claude Code default 600000). Omit to leave unset.")
     args = parser.parse_args()
 
     if not args.folder.is_dir():
@@ -507,6 +519,18 @@ def main():
         "OTEL_LOG_TOOL_CONTENT": "1",
         "OTEL_LOG_RAW_API_BODIES": "1",
     }}
+    # Per-command Bash timeout knobs. `--settings` overrides the project's
+    # settings.json, so these MUST be injected into settings_dict["env"] to take
+    # effect (also mirror them into the process env). BASH_DEFAULT_TIMEOUT_MS is
+    # the deadline used when the model requests no timeout (and the fg->bg push
+    # threshold); BASH_MAX_TIMEOUT_MS caps a model-requested timeout. Omit to
+    # leave Claude Code at its defaults (120000 / 600000).
+    if args.bash_default_timeout_ms is not None:
+        settings_dict["env"]["BASH_DEFAULT_TIMEOUT_MS"] = str(args.bash_default_timeout_ms)
+        env["BASH_DEFAULT_TIMEOUT_MS"] = str(args.bash_default_timeout_ms)
+    if args.bash_max_timeout_ms is not None:
+        settings_dict["env"]["BASH_MAX_TIMEOUT_MS"] = str(args.bash_max_timeout_ms)
+        env["BASH_MAX_TIMEOUT_MS"] = str(args.bash_max_timeout_ms)
     # Absolute-path glob for the project folder.
     # Docs: single '/' = project-relative, '//' = absolute filesystem root.
     # folder_abs already starts with '/', so prepending '/' gives the required '//' prefix.
