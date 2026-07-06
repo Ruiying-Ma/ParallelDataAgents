@@ -508,15 +508,84 @@ def _archive_project_dir(project_dir: Path):
 # (task_name, sf, agent); any combination NOT listed here is unsupported and
 # the run aborts. Add entries as more (task, sf, agent) budgets are calibrated.
 _CMPR_BUDG_TIME_LIMITS = {
-    ("correlated_pairs", "100", "claude"): "1 hour",
-    ("correlated_pairs", "100", "codex"):  "15 minutes",
-    ("gender_spending_pattern", "100", "claude"): "30 minutes",
-    ("gender_spending_pattern", "10",  "codex"):  "30 minutes",
+}
+
+# correlated_pairs and trend_diagnosis are calibrated per (agent, model, sf):
+# only the codex gpt-5.5 agent is supported, with a per-scale-factor budget. Any
+# other agent/model — or an sf not listed here — is unsupported and the run aborts.
+_CORRELATED_PAIRS_CODEX_GPT55_LIMITS = {
+    "1":   "5 minutes",
+    "10":  "10 minutes",
+    "100": "15 minutes",
+}
+
+_TREND_DIAGNOSIS_CODEX_GPT55_LIMITS = {
+    "1":   "3 minutes",
+    "10":  "8 minutes",
+    "100": "20 minutes",
+}
+
+_VIEW_REVERSE_ENGINEERING_CODEX_GPT55_LIMITS = {
+    "1":   "12 minutes",
+    "10":  "12 minutes",
+    "100": "25 minutes",
+}
+
+_FD_HARD_CODEX_GPT55_LIMITS = {
+    "1":   "20 minutes",
+    "10":  "25 minutes",
+    "100": "1 hour",
+}
+
+_GENDER_SPENDING_PATTERN_3_CODEX_GPT55_LIMITS = {
+    "1":   "7 minutes",
+    "10":  "20 minutes",
+    "100": "1 hour",
+}
+
+_HABITUAL_RETURNER_DISCOVERY_CODEX_GPT55_LIMITS = {
+    "1":   "10 minutes",
+    "10":  "18 minutes",
+    "100": "30 minutes",
+}
+
+_GENDER_SPENDING_PATTERN_CODEX_GPT55_LIMITS = {
+    "1":   "9 minutes",
+    "10":  "17 minutes",
+    "100": "28 minutes",
 }
 
 
-def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str):
+def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: str):
     """Look up the cmpr_budg time limit, or None if the combo is unsupported."""
+    if task_name == "correlated_pairs":
+        if agent == "codex" and model == "gpt-5.5":
+            return _CORRELATED_PAIRS_CODEX_GPT55_LIMITS.get(str(sf))
+        return None
+    if task_name == "trend_diagnosis":
+        if agent == "codex" and model == "gpt-5.5":
+            return _TREND_DIAGNOSIS_CODEX_GPT55_LIMITS.get(str(sf))
+        return None
+    if task_name == "view_reverse_engineering":
+        if agent == "codex" and model == "gpt-5.5":
+            return _VIEW_REVERSE_ENGINEERING_CODEX_GPT55_LIMITS.get(str(sf))
+        return None
+    if task_name == "fd_hard":
+        if agent == "codex" and model == "gpt-5.5":
+            return _FD_HARD_CODEX_GPT55_LIMITS.get(str(sf))
+        return None
+    if task_name == "gender_spending_pattern_3":
+        if agent == "codex" and model == "gpt-5.5":
+            return _GENDER_SPENDING_PATTERN_3_CODEX_GPT55_LIMITS.get(str(sf))
+        return None
+    if task_name == "habitual_returner_discovery":
+        if agent == "codex" and model == "gpt-5.5":
+            return _HABITUAL_RETURNER_DISCOVERY_CODEX_GPT55_LIMITS.get(str(sf))
+        return None
+    if task_name == "gender_spending_pattern":
+        if agent == "codex" and model == "gpt-5.5":
+            return _GENDER_SPENDING_PATTERN_CODEX_GPT55_LIMITS.get(str(sf))
+        return None
     return _CMPR_BUDG_TIME_LIMITS.get((task_name, str(sf), agent))
 
 
@@ -696,18 +765,46 @@ def run_task(
     time_limit = None
     if args.mode == "vanilla" and args.vanilla_prompt == "cmpr_budg":
         time_limit = args.time_limit or _resolve_cmpr_budg_time_limit(
-            task_name, args.sf, args.agent
+            task_name, args.sf, args.agent, args.model
         )
         if time_limit is None:
             supported = ", ".join(
                 f"{t}/sf{s}/{a}" for (t, s, a) in sorted(_CMPR_BUDG_TIME_LIMITS)
             )
+            cp_supported = ", ".join(
+                f"correlated_pairs/sf{s}/codex/gpt-5.5"
+                for s in sorted(_CORRELATED_PAIRS_CODEX_GPT55_LIMITS)
+            )
+            td_supported = ", ".join(
+                f"trend_diagnosis/sf{s}/codex/gpt-5.5"
+                for s in sorted(_TREND_DIAGNOSIS_CODEX_GPT55_LIMITS)
+            )
+            vre_supported = ", ".join(
+                f"view_reverse_engineering/sf{s}/codex/gpt-5.5"
+                for s in sorted(_VIEW_REVERSE_ENGINEERING_CODEX_GPT55_LIMITS)
+            )
+            fd_supported = ", ".join(
+                f"fd_hard/sf{s}/codex/gpt-5.5"
+                for s in sorted(_FD_HARD_CODEX_GPT55_LIMITS)
+            )
+            gsp3_supported = ", ".join(
+                f"gender_spending_pattern_3/sf{s}/codex/gpt-5.5"
+                for s in sorted(_GENDER_SPENDING_PATTERN_3_CODEX_GPT55_LIMITS)
+            )
+            hrd_supported = ", ".join(
+                f"habitual_returner_discovery/sf{s}/codex/gpt-5.5"
+                for s in sorted(_HABITUAL_RETURNER_DISCOVERY_CODEX_GPT55_LIMITS)
+            )
+            gsp_supported = ", ".join(
+                f"gender_spending_pattern/sf{s}/codex/gpt-5.5"
+                for s in sorted(_GENDER_SPENDING_PATTERN_CODEX_GPT55_LIMITS)
+            )
             parser.error(
                 f"--vanilla-prompt cmpr_budg needs a time budget for "
-                f"task={task_name} sf={args.sf} agent={args.agent}: pass "
-                f"--time-limit ('1 hour' or '30 minutes'), or add a "
-                f"(task, sf, agent) entry to _CMPR_BUDG_TIME_LIMITS "
-                f"(have: {supported})."
+                f"task={task_name} sf={args.sf} agent={args.agent} model={args.model}: "
+                f"pass --time-limit ('1 hour' or '30 minutes'), or add a budget entry "
+                f"(have: {supported}, {cp_supported}, {td_supported}, {vre_supported}, "
+                f"{fd_supported}, {gsp3_supported}, {hrd_supported}, {gsp_supported})."
             )
 
     timestamp   = datetime.now().strftime("%y%m%d_%H%M%S")
