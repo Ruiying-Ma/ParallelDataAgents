@@ -301,6 +301,16 @@ def main():
     )
 
     records: list = []
+    # Incremental run-file: each event is appended + flushed live to the project
+    # folder (co-located with the future raw_trace.jsonl) so that a HARD kill —
+    # e.g. the memory monitor SIGKILLing the tree for exceeding the budget — still
+    # leaves a usable <name>.jsonl sibling. parse_trace.py reads it for accurate
+    # item/started↔item/completed timing (it cannot get that from the rollout).
+    # On a clean finish this file is overwritten by the canonical, metadata-first
+    # copy written at the end of main(), so successful runs are byte-identical to
+    # before.
+    run_file = folder / f"{args.name}.jsonl"
+    run_fh = open(run_file, "w")
     summary = {
         "thread_id": None,
         "turn_id": None,
@@ -315,13 +325,17 @@ def main():
 
     def record_event(ev) -> None:
         body = serialize_payload(ev.payload)
-        records.append({
+        rec = {
             "recordType": "event",
             "seq": len(records),
             "time": utc_now_iso(),
             "method": ev.method,
             **body,
-        })
+        }
+        records.append(rec)
+        # Persist immediately so the trace survives a hard kill (see run_file above).
+        run_fh.write(json.dumps(rec) + "\n")
+        run_fh.flush()
         # Pull the bits we want to surface in the metadata header.
         if ev.method == "thread/started" and isinstance(body, dict):
             summary["thread_id"] = (body.get("thread") or {}).get("id") or body.get("threadId")
@@ -370,6 +384,11 @@ def main():
             "error": f"{type(e).__name__}: {e}",
         })
         print(f"[{args.name}] error: {type(e).__name__}: {e}", file=sys.stderr)
+    finally:
+        # Flush + close the incremental run-file. (On a hard SIGKILL this never
+        # runs, but every record was already flushed as it streamed, so the
+        # on-disk file is intact up to the kill point.)
+        run_fh.close()
 
     end_time = datetime.now(tz=timezone.utc)
     if summary["status"] == "failed":
