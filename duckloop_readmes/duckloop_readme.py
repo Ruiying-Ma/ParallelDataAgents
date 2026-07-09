@@ -32,8 +32,6 @@ when the matching variant is active:
                        knobs. ``loop`` returns a single DataFrame, so trim
                        suppresses the sampling/streaming docs when both axes
                        are selected (it overrides ``run_passes`` / ``loop``).
-  * ``primitives``  — ``fd`` adds the ``search_attributes`` section and the
-                       cross-table ``source`` example.
 
 When any lever is active, a config-aware "Using duckloop efficiently"
 recap section lists the matching tips.
@@ -80,7 +78,6 @@ _NUM_WORDS = {1: "one", 2: "two", 3: "three", 4: "four"}
 
 def _flags(active: dict) -> dict:
     """Decode an ``active`` dict into convenient booleans."""
-    primitives = [p for p in (active.get("primitives") or []) if p != "none"]
     materialize = active.get("materialize", "dumb")
     sample = active.get("sample", "dumb")
     # The ``trim`` axis replaces ``run_passes`` / ``loop`` outright, and is
@@ -90,7 +87,10 @@ def _flags(active: dict) -> dict:
     has_trim = active.get("trim", "dumb") == "topk"
     has_sample = (not has_trim) and sample in ("multi_ratio", "tunable_ratio", "direct_ratio")
     return {
-        "has_fd":      "fd" in primitives,
+        # The functional-dependency ``search_attributes`` primitive is retired;
+        # ``has_fd`` stays defined (always off) so any remaining reference is a
+        # no-op.
+        "has_fd":      False,
         "has_batched": active.get("parallel", "dumb") == "batched",
         "is_temp":     materialize == "temp_table",
         "is_perm":     materialize == "perm_table",
@@ -153,8 +153,6 @@ def _loop_call(has_sample: bool, args_block: str) -> str:
 # ── section: header (intro + levers + method table + forwarding) ────────────────
 
 def _header(f: dict, optimized: bool, levers: list[str]) -> str:
-    has_fd = f["has_fd"]
-
     intro = (
         "A drop-in wrapper around [`duckdb`](https://duckdb.org/) for the\n"
         "\"run the same query shape many times\" pattern. Whenever you would otherwise write a\n"
@@ -169,11 +167,6 @@ def _header(f: dict, optimized: bool, levers: list[str]) -> str:
         intro += f", with {word} efficiency {plural} built\nin."
     else:
         intro += "."
-    if has_fd:
-        intro += (
-            " It also adds `search_attributes`, a functional-dependency\n"
-            "sweep builder for exploratory schema analysis."
-        )
 
     # ── levers headline + bullets ──
     levers_block = ""
@@ -249,16 +242,7 @@ def _header(f: dict, optimized: bool, levers: list[str]) -> str:
         "| --- | --- |",
         f"| `con.loop(template, ...)` | {loop_cell} |",
     ]
-    if has_fd:
-        rows.append(
-            "| `con.search_attributes(source, target, cols)` | Sweep candidate "
-            "column sets and measure whether each set functionally determines "
-            "`target`. Optional binning, extra metrics, and sampling. |"
-        )
-    if has_fd:
-        method_line = "The methods duckloop adds are:"
-    else:
-        method_line = "The one method you call is **`con.loop`**:"
+    method_line = "The one method you call is **`con.loop`**:"
     method_block = method_line + "\n\n" + "\n".join(rows)
 
     forwarding = (
@@ -278,25 +262,6 @@ def _header(f: dict, optimized: bool, levers: list[str]) -> str:
         levers_block,
         method_block,
         forwarding,
-    )
-
-
-def _source_section_fd() -> str:
-    return (
-        "`search_attributes` accepts a `source` argument that is **either a plain\n"
-        "table name or an arbitrary `SELECT`** (auto-wrapped as a CTE). That single\n"
-        "ergonomic lets the caller restrict / label / pre-aggregate rows inline,\n"
-        "without needing to materialise a temp view first:\n\n"
-        "```python\n"
-        "con.search_attributes(\n"
-        "    source=\"\"\"\n"
-        "        SELECT * FROM orders\n"
-        "        WHERE status = 'shipped' AND order_year = 2024\n"
-        "    \"\"\",\n"
-        "    target=\"region\",\n"
-        "    cols=[\"customer_id\", \"warehouse_id\"],\n"
-        ")\n"
-        "```"
     )
 
 
@@ -873,151 +838,9 @@ def _efficient_usage_section(f: dict) -> str:
     return "## Using duckloop efficiently\n\n" + "\n\n".join(tips)
 
 
-# ── section: search_attributes (only with fd primitive) ─────────────────────────
-
-def _search_attributes_section() -> str:
-    return (
-        "## The `search_attributes` method\n\n"
-        "```python\n"
-        "con.search_attributes(\n"
-        "    source,\n"
-        "    target,\n"
-        "    *,\n"
-        "    cols,\n"
-        "    depth=1,\n"
-        "    bin_cols=None,\n"
-        "    inner_metrics=\"\",\n"
-        "    extra_metrics=\"\",\n"
-        "    suffix=\"\",\n"
-        "    sample=None,\n"
-        ") -> pandas.DataFrame\n"
-        "```\n\n"
-        "For each candidate column set C in `cols`, groups `source` by C and\n"
-        "counts the number of distinct values of `target` per group. A group\n"
-        "with more than one distinct target value is a *violation* of the\n"
-        "functional dependency `C → target`. Returns one row per candidate.\n\n"
-        "### Parameters\n\n"
-        "| Parameter | Meaning |\n"
-        "| --- | --- |\n"
-        "| `source` | Table name or inline `SELECT`. |\n"
-        "| `target` | Column whose functional determination is being tested. |\n"
-        "| `cols` | Flat list of column names (auto mode) or list of lists/tuples (explicit mode). |\n"
-        "| `depth` | Auto mode only. `1` tests every single column; `2` tests every unordered pair (upper triangle). Default `1`. |\n"
-        "| `bin_cols` | `{col: k}` map. Columns listed here are replaced by `NTILE(k)` buckets before grouping — useful for continuous numeric columns that should not be grouped on their exact values. |\n"
-        "| `inner_metrics` | Extra SQL expressions added to the inner `GROUP BY` SELECT alongside `ndv` (e.g. `\"COUNT(*) AS group_size\"`). |\n"
-        "| `extra_metrics` | Extra SQL expressions added to the outer per-C SELECT; may reference `ndv` and any `inner_metrics` columns (e.g. `\"MAX(ndv) AS max_ndv, AVG(group_size) AS avg_group_size\"`). |\n"
-        "| `suffix` | SQL applied to the combined result of all per-C queries after they are `UNION ALL`-ed together (e.g. `ORDER BY`, `LIMIT`, `WHERE violates_fd = FALSE`). |\n"
-        "| `sample` | Fraction of source rows to use (0 < sample ≤ 1). Run the FD sweep on a Bernoulli sample of the source for faster, approximate results on large tables. `sample=1` is treated as `sample=None` (full table, no sampling). Default `None`. |\n\n"
-        "### `cols` shapes\n\n"
-        "**Auto mode** — pass a flat list of column name strings:\n\n"
-        "```python\n"
-        "# depth=1: test each column individually\n"
-        "cols=[\"customer_id\", \"region\", \"product_id\"]\n\n"
-        "# depth=2: test every unordered pair\n"
-        "cols=[\"customer_id\", \"region\", \"product_id\"]  # + depth=2\n"
-        "```\n\n"
-        "**Explicit mode** — pass a list of lists (or tuples). `depth` is ignored:\n\n"
-        "```python\n"
-        "cols=[\n"
-        "    [\"customer_id\"],\n"
-        "    [\"customer_id\", \"region\"],\n"
-        "    [\"product_id\", \"warehouse_id\"],\n"
-        "]\n"
-        "```\n\n"
-        "### Output\n\n"
-        "One row per candidate column set:\n\n"
-        "| Column | Meaning |\n"
-        "| --- | --- |\n"
-        "| `determinant_cols` | Comma-joined names of the candidate column set C. |\n"
-        "| `violates_fd` | `True` if any C-group has more than one distinct target value; `False` if the FD holds exactly. |\n"
-        "| *(extra columns)* | Any columns produced by `extra_metrics`. |\n\n"
-        "Use `suffix=` to filter and rank directly in SQL:\n\n"
-        "```python\n"
-        "# Only exact FD candidates\n"
-        "con.search_attributes(..., suffix=\"WHERE violates_fd = FALSE\")\n\n"
-        "# Top-10 by worst-case NDV\n"
-        "con.search_attributes(..., extra_metrics=\"MAX(ndv) AS max_ndv\",\n"
-        "                      suffix=\"ORDER BY max_ndv ASC LIMIT 10\")\n"
-        "```\n\n"
-        "### Sampling\n\n"
-        "Use `sample` to trade accuracy for speed on large tables: the FD sweep\n"
-        "runs on a fraction of the rows and returns approximate results faster\n"
-        "than a full scan.\n\n"
-        "```python\n"
-        "# Use 20 % of the table for a quick scan\n"
-        "con.search_attributes(source=\"large_table\", target=\"region\",\n"
-        "                      cols=COLS, sample=0.2)\n"
-        "```\n\n"
-        "### Examples\n\n"
-        "**Auto depth=1**: which single column already determines `region`?\n\n"
-        "```python\n"
-        "df = con.search_attributes(\n"
-        "    source=\"orders\",\n"
-        "    target=\"region\",\n"
-        "    cols=[\"customer_id\", \"warehouse_id\", \"product_id\", \"promo_id\"],\n"
-        "    depth=1,\n"
-        ")\n"
-        "df[df[\"violates_fd\"] == False]\n"
-        "```\n\n"
-        "**Auto depth=2**: which column pair fully determines `region`?\n\n"
-        "```python\n"
-        "con.search_attributes(\n"
-        "    source=\"orders\",\n"
-        "    target=\"region\",\n"
-        "    cols=[\"customer_id\", \"warehouse_id\", \"product_id\", \"promo_id\"],\n"
-        "    depth=2,\n"
-        ")\n"
-        "```\n\n"
-        "**Explicit mode**: test specific sets of any size:\n\n"
-        "```python\n"
-        "con.search_attributes(\n"
-        "    source=\"\"\"\n"
-        "        SELECT o.*, d.d_year\n"
-        "        FROM orders o JOIN date_dim d ON o.date_sk = d.d_date_sk\n"
-        "    \"\"\",\n"
-        "    target=\"net_profit\",\n"
-        "    cols=[\n"
-        "        [\"ticket_number\"],\n"
-        "        [\"store_id\", \"d_year\"],\n"
-        "        [\"item_id\", \"promo_id\"],\n"
-        "    ],\n"
-        ")\n"
-        "```\n\n"
-        "**Continuous columns**: bin `amount` into 20 quantile buckets before grouping:\n\n"
-        "```python\n"
-        "con.search_attributes(\n"
-        "    source=\"orders\",\n"
-        "    target=\"region\",\n"
-        "    cols=[\"customer_id\", \"amount\"],\n"
-        "    bin_cols={\"amount\": 20},\n"
-        ")\n"
-        "```\n\n"
-        "**Extra metrics**: expose the worst-case NDV per candidate:\n\n"
-        "```python\n"
-        "con.search_attributes(\n"
-        "    source=\"orders\",\n"
-        "    target=\"net_profit\",\n"
-        "    cols=[\"store_id\", \"item_id\", \"promo_id\"],\n"
-        "    inner_metrics=\"COUNT(*) AS group_size\",\n"
-        "    extra_metrics=\"MAX(ndv) AS max_ndv, AVG(group_size) AS avg_group_size\",\n"
-        "    suffix=\"ORDER BY max_ndv ASC\",\n"
-        ")\n"
-        "```\n\n"
-        "**Common use cases:**\n\n"
-        "* Find which single attribute (or minimal set) uniquely determines a\n"
-        "  derived column — i.e., discover functional dependencies in the data.\n"
-        "* Quantify how \"close\" a near-FD is: `extra_metrics=\"MAX(ndv) AS max_ndv\"`\n"
-        "  tells you the worst-case disambiguation cost even when `violates_fd = True`.\n"
-        "* Sweep cross-table attribute combinations when the determinant may span\n"
-        "  multiple joined tables — pass the join as `source`.\n"
-        "* Use `suffix=\"WHERE violates_fd = FALSE ORDER BY determinant_cols\"` to\n"
-        "  enumerate all exact FDs in a single call."
-    )
-
-
 # ── section: what it does not do ────────────────────────────────────────────────
 
-def _what_it_does_not_do(has_fd: bool) -> str:
+def _what_it_does_not_do() -> str:
     bullets = [
         "* **No string interpolation of SQL parameters.** Anything passed via\n"
         "  `$name` goes through DuckDB's prepared-statement binding, the same\n"
@@ -1033,12 +856,6 @@ def _what_it_does_not_do(has_fd: bool) -> str:
         "  idiom; it doesn't decide *what* to ask. You compose it into your\n"
         "  workflow.",
     ]
-    if has_fd:
-        bullets.append(
-            "* **No FD repair or schema modification.** `search_attributes` is\n"
-            "  read-only: it reports violations but does not deduplicate, normalise,\n"
-            "  or alter any data."
-        )
     return "## What it does *not* do\n\n" + "\n\n".join(bullets)
 
 
@@ -1103,21 +920,6 @@ def _why_this_exists(f: dict, levers: list[str]) -> str:
             "combined result, so the loop, the string-building, and the "
             "result-stitching all go away."
         )
-    if f["has_fd"]:
-        text += (
-            "\n\nAnd the same idiom, repeated for functional-dependency sweeps over\n"
-            "dozens of column combinations, becomes:\n\n"
-            "```python\n"
-            "df = con.search_attributes(\n"
-            "    source=\"base\",\n"
-            "    target=\"label\",\n"
-            "    cols=cols, depth=2,\n"
-            "    suffix=\"WHERE violates_fd = FALSE ORDER BY determinant_cols\",\n"
-            ")\n"
-            "```\n\n"
-            "instead of hand-rolling nested GROUP BY / COUNT DISTINCT queries for\n"
-            "every candidate, managing batching, and assembling the result manually."
-        )
     return text
 
 
@@ -1133,7 +935,7 @@ def generate_readme(active: dict) -> str:
             "parallel":    "dumb" | "batched",
             "sample":      "dumb" | "multi_ratio" | "tunable_ratio" | "direct_ratio",
             "trim":        "dumb" | "topk",
-            "primitives":  ["none"] | ["fd", ...],
+            "primitives":  ["none"],
         }
 
     ``trim`` ("topk") replaces ``run_passes`` / ``loop`` outright and is
@@ -1146,18 +948,13 @@ def generate_readme(active: dict) -> str:
     optimized = bool(levers)
 
     sections: list[str] = [_header(f, optimized, levers)]
-    if f["has_fd"]:
-        sections.append(_source_section_fd())
     sections.append("---")
     sections.append(_loop_section(f, levers))
     if optimized:
         sections.append("---")
         sections.append(_efficient_usage_section(f))
-    if f["has_fd"]:
-        sections.append("---")
-        sections.append(_search_attributes_section())
     sections.append("---")
-    sections.append(_what_it_does_not_do(has_fd=f["has_fd"]))
+    sections.append(_what_it_does_not_do())
     sections.append("---")
     sections.append(_why_this_exists(f, levers))
     return _join(*sections) + "\n"

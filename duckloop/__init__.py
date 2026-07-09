@@ -1,16 +1,12 @@
-"""``duckdb`` with templated-sweep helpers on top of the standard
+"""``duckdb`` with efficient templated-sweep helpers on top of the standard
 connection.
 
 Standard duckdb usage works unchanged via star-import. The wrapper
 adds the following methods on the connection:
 
-* ``con.loop(...)`` / ``con.loop_sql(...)`` — render a SQL template
+* ``con.loop(...)`` — render a SQL template
   once per element of a list (or cartesian product of lists) and
-  return the combined result.
-* ``con.search_attributes(...)`` — sweep over column sets and check
-  functional dependencies against a target column.
-
-See ``duckloop_readme.md`` for the full API and return shapes.
+  return the combined result efficiently.
 """
 
 from __future__ import annotations
@@ -53,26 +49,6 @@ class LoopConnection:
     def __repr__(self) -> str:
         return f"LoopConnection({self._conn!r})"
 
-    def loop_sql(
-        self,
-        template: str,
-        *,
-        prefix: str = "",
-        where: Callable[..., bool] | None = None,
-        distinct: bool = False,
-        **kwargs: Any,
-    ) -> tuple[str, dict]:
-        """Render the looped SQL without executing it.
-
-        Returns ``(sql, sql_params)``. ``sql_params`` contains only the
-        scalar kwargs that were *not* loop variables.
-        """
-        parts, sql_params = _render_parts(
-            template, where=where, distinct=distinct, **kwargs
-        )
-        sql = prefix + "\nUNION ALL\n".join(parts)
-        return sql, sql_params
-
     def loop(self, *args, **kwargs):
         """Execute a templated query that loops over a list (or cartesian
         product of lists) of substitutions.
@@ -92,9 +68,6 @@ class LoopConnection:
         ``where`` is an optional ``callable(**loop_vars) -> bool`` that
         filters combinations. ``distinct=True`` dedupes combinations
         whose multisets of values are equal.
-
-        See ``duckloop_readme.md`` for the exact accepted keyword
-        arguments and the return shape.
         """
         return _loop.loop(self, *args, **kwargs)
 
@@ -112,20 +85,3 @@ def connect(
     if threads is not None:
         conn.execute(f"PRAGMA threads={int(threads)}")
     return LoopConnection(conn)
-
-
-# ---- optional high-level helpers ----------------------------------------------
-# Optional helper subpackages are imported when present; a missing
-# subpackage is silently skipped so the package works without it.
-
-try:  # functional dependency helpers
-    from .functional_dependency import (  # noqa: E402
-        _build_fd_fragment,
-        _VFD_FALSE_RE, _LIMIT_RE, _LIMIT_STRIP_RE, _HAS_ORDER_BY_RE,
-        _detect_vfd_false, _parse_order_limit, _make_src_cte,
-        _run_fd_sweep, search_attributes,
-    )
-    LoopConnection._run_fd_sweep = _run_fd_sweep
-    LoopConnection.search_attributes = search_attributes
-except ImportError:
-    pass
