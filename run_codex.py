@@ -57,7 +57,15 @@ from openai_codex.models import UnknownNotification
 # resolve_trials_dir is shared with run_claude.py so both map a project folder
 # to tasks/<task>/trials/ the same way (longest-prefix task match). AGENT_PROMPT
 # is the unified prompt, shared so claude and codex receive byte-identical text.
-from run_claude import AGENT_PROMPT, resolve_trials_dir
+# add_duckloop_args / setup_duckloop_variant are defined in tasks/runner.py and
+# re-exported by run_claude.py, so all three entry points share identical
+# opt-in --duckloop variant wiring.
+from run_claude import (
+    AGENT_PROMPT,
+    add_duckloop_args,
+    resolve_trials_dir,
+    setup_duckloop_variant,
+)
 
 REPO_ROOT = Path(__file__).parent
 TRACES_DIR = REPO_ROOT / "traces"
@@ -234,6 +242,7 @@ def main():
     parser.add_argument("--model", default="gpt-5.5", help="Model to use (e.g. gpt-5.5)")
     parser.add_argument("--python-only", action="store_true", help="Deprecated/inert: accepted for backward compatibility but no longer changes the prompt")
     parser.add_argument("--sf", default=None, help="Deprecated/inert: accepted for backward compatibility but no longer changes the prompt (the 24GB memory note is now always included)")
+    add_duckloop_args(parser)
     args = parser.parse_args()
 
     if not args.folder.is_dir():
@@ -244,6 +253,16 @@ def main():
     if not task_file.is_file():
         print(f"Error: '{task_file}' not found", file=sys.stderr)
         sys.exit(1)
+
+    # Opt-in: set up a duckloop variant in the project dir before the run
+    # (assemble duckloop/, build the sample DB, append the README to task.md).
+    if args.duckloop:
+        setup_duckloop_variant(
+            folder, args.duckloop,
+            sample_ratio=args.sample_ratio,
+            min_rows=args.sample_min_rows,
+            max_rows=args.sample_max_rows,
+        )
 
     # --- Credentials from .env (kept out of os.environ / the trace) ---
     env_vals = dotenv_values(ENV_FILE)

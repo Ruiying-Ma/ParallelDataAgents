@@ -58,6 +58,14 @@ UNSAFE_FIELDS = frozenset({
 })
 
 
+# ── duckloop variant wiring (opt-in, --duckloop) ────────────────────────────────
+# The setup detail lives in tasks/runner.py (next to build_duckloop_package);
+# run_claude.py and run_codex.py just reuse it so all three prepare the project
+# folder identically. ``tasks/`` is not a package, so import ``runner`` directly.
+sys.path.insert(0, str(REPO_ROOT / "tasks"))
+from runner import add_duckloop_args, setup_duckloop_variant  # noqa: E402
+
+
 def find_free_port() -> int:
     with socket.socket() as s:
         s.bind(("localhost", 0))
@@ -453,6 +461,7 @@ def main():
                         help="BASH_MAX_TIMEOUT_MS injected into the run's settings env: "
                              "ceiling on a model-requested per-command Bash timeout in ms "
                              "(Claude Code default 600000). Omit to leave unset.")
+    add_duckloop_args(parser)
     args = parser.parse_args()
 
     if not args.folder.is_dir():
@@ -462,6 +471,16 @@ def main():
     if not task_file.is_file():
         print(f"Error: '{task_file}' not found", file=sys.stderr)
         sys.exit(1)
+
+    # Opt-in: set up a duckloop variant in the project dir before the run
+    # (assemble duckloop/, build the sample DB, append the README to task.md).
+    if args.duckloop:
+        setup_duckloop_variant(
+            args.folder, args.duckloop,
+            sample_ratio=args.sample_ratio,
+            min_rows=args.sample_min_rows,
+            max_rows=args.sample_max_rows,
+        )
 
     # Unified prompt, identical across run_claude.py / run_codex.py / runner.py
     # (see AGENT_PROMPT). --python-only is accepted for backward compatibility
