@@ -155,12 +155,35 @@ _DUCKLOOP_AXIS_ORDER = ("materialize", "parallel", "sample", "trim")
 _DUCKLOOP_ALWAYS_FILES = ("__init__.py", "_render.py", "_util.py", "_log.py")
 
 # High-level primitives: name → subpackage directory inside ``duckloop/``.
-# Selected via ``--primitives``. Default is no primitives (low-level
-# ``loop`` / ``loop_sql`` only). ``duckloop/__init__.py`` tolerates a
-# missing subpackage, so omitting all primitives is a valid build.
-_DUCKLOOP_PRIMITIVES = {
-    "fd": REPO_ROOT / "duckloop" / "functional_dependency",
-}
+# Currently none. The functional-dependency ``search_attributes`` primitive
+# was retired (``duckloop/__init__.py`` no longer wires it onto the
+# connection), so there is nothing to ship here. The ``functional_dependency``
+# subpackage still lives under ``duckloop/`` for its low-level
+# ``_build_fd_fragment`` helper, but it is no longer copied in as a wired
+# primitive.
+_DUCKLOOP_PRIMITIVES: dict[str, Path] = {}
+
+# ── standalone duckloop variant wiring (opt-in, --duckloop) ─────────────────────
+# Separate from the axis-based ``build_duckloop_package`` above: a self-contained
+# variant is assembled into the project dir BEFORE the agent runs (so it can
+# ``import duckloop``), its up-front sample database is built from db.duckdb, and
+# its README is appended to task.md. Shared by run_claude.py / run_codex.py so
+# all three entry points prepare the folder identically. Currently only
+# ``mat_para_sample_trim``.
+DUCKLOOP_VARIANTS = ("mat_para_sample_trim",)
+
+# The variant-specific files that override / extend the base ``duckloop/``
+# skeleton (``_DUCKLOOP_ALWAYS_FILES`` above), plus its README.
+_MAT_PARA_SAMPLE_TRIM_DIR = (
+    REPO_ROOT / "duckloop_variants" / "loop_sample_db" / "mat_para_sample_trim"
+)
+_MAT_PARA_SAMPLE_TRIM_FILES = (
+    "_chunker.py", "_loop.py", "_materialize.py", "_sample.py", "_sample_db.py",
+)
+_MAT_PARA_SAMPLE_TRIM_README = REPO_ROOT / "duckloop_readmes" / "mat_para_sample_trim.md"
+
+# One sentence tying the task to the appended duckloop manual.
+_DUCKLOOP_CONNECTOR = "To be efficient, use duckloop, as described below."
 
 _RESOURCE_FIELDS = frozenset({
     "host.arch", "os.type", "os.version", "service.name", "service.version",
@@ -433,11 +456,10 @@ def build_duckloop_package(
     contains EXACTLY ONE file per axis — variants that were not picked
     do not appear.
 
-    ``primitives`` is a list of high-level primitive names to include
-    (e.g. ``["fd"]``). Each named primitive's subpackage is copied into
-    ``duckloop/``. Omitting a primitive means its subpackage is NOT
-    shipped — ``duckloop/__init__.py`` is written so an absent primitive
-    silently skips its method attachments.
+    ``primitives`` is a list of high-level primitive names to include;
+    each named primitive's subpackage is copied into ``duckloop/``. No
+    primitives are currently available (``_DUCKLOOP_PRIMITIVES`` is empty),
+    so this is normally left empty.
 
     Returns a dict describing the active configuration (for logging).
     """
@@ -491,6 +513,94 @@ def build_duckloop_package(
     (dest_dir / "duckloop_readme.md").write_text(generate_readme(active))
 
     return active
+
+
+# ── standalone duckloop variant setup (opt-in --duckloop) ───────────────────────
+
+def add_duckloop_args(parser: argparse.ArgumentParser) -> None:
+    """Register the opt-in ``--duckloop`` variant flag and its sampling knobs on
+    ``parser``. Shared so runner.py / run_claude.py / run_codex.py expose the
+    same CLI."""
+    parser.add_argument(
+        "--duckloop", default=None, choices=list(DUCKLOOP_VARIANTS),
+        help="Set up a standalone duckloop variant in the project dir before the "
+             "run: ship the duckloop/ package, build its up-front sample "
+             "database, and append its README to task.md. Omit to leave the "
+             "project untouched.",
+    )
+    parser.add_argument(
+        "--sample-ratio", type=float, default=0.1,
+        help="mat_para_sample_trim: Bernoulli sample fraction for the up-front "
+             "sample database (default 0.1). Only used with --duckloop.",
+    )
+    parser.add_argument(
+        "--sample-min-rows", type=int, default=2_000_000,
+        help="mat_para_sample_trim: tables with <= this many rows are copied "
+             "whole into the sample database (default 2000000). Only used with "
+             "--duckloop.",
+    )
+    parser.add_argument(
+        "--sample-max-rows", type=int, default=1_000_000,
+        help="mat_para_sample_trim: cap on any table's sampled row count in the "
+             "sample database (default 1000000). Only used with --duckloop.",
+    )
+
+
+def setup_duckloop_variant(folder: Path, variant: str, *,
+                           sample_ratio: float, min_rows: int, max_rows: int,
+                           connector: str = _DUCKLOOP_CONNECTOR) -> None:
+    """Prepare a project dir for a standalone duckloop variant, in three steps:
+
+    1. Assemble the ``duckloop/`` package (base skeleton + variant files) into
+       ``folder`` so the agent can ``import duckloop``.
+    2. Build the up-front stratified sample database (``db.sample.duckdb``) from
+       ``folder/db.duckdb`` — the variant's ``loop`` REQUIRES it to exist, and
+       building it is the harness's job, never the agent's.
+    3. Append the variant README to ``folder/task.md``, preceded by ``connector``
+       — a one-line sentence tying the task to the manual (defaults to the
+       "be efficient" phrasing; the caller can override, e.g. a time-budget
+       phrasing for cmpr_budg).
+    """
+    folder = Path(folder).resolve()
+    if variant != "mat_para_sample_trim":
+        raise ValueError(f"unknown duckloop variant: {variant!r}")
+
+    # 1. assemble duckloop/ (base always-files + variant files) --------------
+    src_root = REPO_ROOT / "duckloop"
+    dst = folder / "duckloop"
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True)
+    for name in _DUCKLOOP_ALWAYS_FILES:
+        shutil.copy2(src_root / name, dst / name)
+    for name in _MAT_PARA_SAMPLE_TRIM_FILES:
+        shutil.copy2(_MAT_PARA_SAMPLE_TRIM_DIR / name, dst / name)
+    print(f"[duckloop] assembled {variant} package -> {dst}")
+
+    # 2. build the up-front sample database ----------------------------------
+    db = folder / "db.duckdb"
+    if not db.is_file():
+        raise FileNotFoundError(f"{db} not found; cannot build the sample database")
+    # Call the shipped builder (cwd=folder puts the just-assembled duckloop/ on
+    # sys.path) so it logs to the project's duckloop_events.jsonl. A direct
+    # import + call avoids the runpy "-m" double-import warning.
+    build_code = (
+        "from duckloop._sample_db import build_sample_db; "
+        f"build_sample_db('db.duckdb', min_rows={int(min_rows)}, "
+        f"max_rows={int(max_rows)}, sample_ratio={float(sample_ratio)!r})"
+    )
+    subprocess.run([sys.executable, "-c", build_code], cwd=str(folder), check=True)
+    print(f"[duckloop] built sample database "
+          f"(ratio={sample_ratio}, min_rows={min_rows}, max_rows={max_rows})")
+
+    # 3. append the README to task.md ----------------------------------------
+    task_md = folder / "task.md"
+    if not task_md.is_file():
+        raise FileNotFoundError(f"{task_md} not found; cannot append the duckloop README")
+    readme = _MAT_PARA_SAMPLE_TRIM_README.read_text()
+    with open(task_md, "a") as f:
+        f.write(f"\n\n---\n\n{connector}\n\n{readme}")
+    print(f"[duckloop] appended {variant} README -> {task_md}")
 
 
 def _archive_project_dir(project_dir: Path):
@@ -716,10 +826,14 @@ def run_task(
         choices=list(_DUCKLOOP_PRIMITIVES.keys()),
         metavar="PRIMITIVE",
         help=("High-level primitive subpackages to ship (--mode duckloop "
-              "only). Omit for low-level loop/loop_sql only. Repeat "
-              "values to include multiple primitives, e.g. "
-              "``--primitives fd``."),
+              "only). None are currently available; low-level ``loop`` is "
+              "the default."),
     )
+
+    # Standalone duckloop variant (--duckloop mat_para_sample_trim) + its
+    # sampling knobs. Orthogonal to the --mode duckloop axis flags: it ships a
+    # self-contained variant package and builds its up-front sample database.
+    add_duckloop_args(parser)
 
     args = parser.parse_args()
 
@@ -732,6 +846,15 @@ def run_task(
         parser.error(
             "--materialize / --parallel / --sample / --trim / --primitives are "
             "only valid with --mode duckloop"
+        )
+
+    # Sanity: the standalone --duckloop variant ships its own duckloop/ package,
+    # so it must not be combined with the axis-based --mode duckloop builder
+    # (they would both write duckloop/). Use --mode vanilla with --duckloop.
+    if args.duckloop and args.mode == "duckloop":
+        parser.error(
+            "--duckloop <variant> (standalone) cannot be combined with "
+            "--mode duckloop (the axis builder); use --mode vanilla."
         )
 
     # Sanity: --time-limit only applies to the cmpr_budg vanilla prompt.
@@ -813,6 +936,13 @@ def run_task(
     # vanilla_cmpr_eff. Other modes (duckloop) ignore vanilla_prompt entirely,
     # so their naming is left unchanged.
     mode_seg    = f"{args.mode}_{args.vanilla_prompt}" if args.mode == "vanilla" else args.mode
+    # A standalone --duckloop variant layers on top of a vanilla run without
+    # changing --mode, so its project folder / run jsonl / results path would
+    # otherwise be identical to a plain vanilla run. Fold the variant name into
+    # the segment (e.g. vanilla_cmpr_eff_duckloop_mat_para_sample_trim) so the
+    # two are always distinguishable.
+    if getattr(args, "duckloop", None):
+        mode_seg += f"_duckloop_{args.duckloop}"
     folder_name = f"{task_name}_{mode_seg}_sf{args.sf}_{args.model}_{timestamp}"
     project_dir = PROJECTS_DIR / folder_name
     project_dir.mkdir(parents=True, exist_ok=False)
@@ -866,6 +996,28 @@ def run_task(
             "any files inside it."
         )
 
+    # Standalone duckloop variant: assemble duckloop/, build the up-front sample
+    # database from db.duckdb, and append the variant README to task.md — so the
+    # folder is fully prepared here (the delegated run_* is launched WITHOUT
+    # --duckloop, avoiding a double setup).
+    if args.duckloop:
+        # cmpr_budg gets a time-budget connector (task.md's {{time_limit}} is
+        # already filled with ``time_limit`` by setup_fn); every other prompt
+        # gets the default "be efficient" connector.
+        connector = _DUCKLOOP_CONNECTOR
+        if args.vanilla_prompt == "cmpr_budg" and time_limit:
+            connector = (
+                f"To successfully complete within {time_limit}, use duckloop, "
+                f"as described below."
+            )
+        setup_duckloop_variant(
+            project_dir, args.duckloop,
+            sample_ratio=args.sample_ratio,
+            min_rows=args.sample_min_rows,
+            max_rows=args.sample_max_rows,
+            connector=connector,
+        )
+
     if args.interactive:
         port = find_free_port()
         settings_path = project_dir / ".claude" / "settings.json"
@@ -876,11 +1028,20 @@ def run_task(
                 bash_default_timeout_ms=args.bash_default_timeout_ms,
                 bash_max_timeout_ms=args.bash_max_timeout_ms,
             )), f, indent=2)
+        # Ready-to-paste launch command: a concrete --name (the folder name) and
+        # NO --duckloop (the folder is already prepared above).
         if args.agent == "codex":
-            cmd = f"python {REPO_ROOT / 'run_codex.py'} {project_dir} --name <run_name> --model {args.model} --python-only"
+            cmd = (
+                f"python {REPO_ROOT / 'run_codex.py'} {project_dir} "
+                f"--name {folder_name} --model {args.model} --python-only"
+            )
         else:
             cmd = f"cd {project_dir} && claude --model {args.model} --permission-mode dontAsk --verbose"
         print(f"\n[interactive] project ready: {project_dir}")
+        if args.duckloop:
+            print(f"\n[interactive] duckloop variant '{args.duckloop}' prepared "
+                  f"(duckloop/, db.sample.duckdb, task.md updated) — the launch "
+                  f"command needs no --duckloop.")
         print(f"\n[interactive] OTLP port: {port} (start your collector before launching)")
         print(f"\n[interactive] launch command:\n  {cmd}")
         print(f"\n[interactive] initial prompt:\n  {prompt}")
