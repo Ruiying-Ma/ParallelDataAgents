@@ -14,7 +14,7 @@ Creates a project folder containing:
 When ``--mode duckloop`` is selected, ``runner.run_task`` additionally
 assembles a ``duckloop/`` package and ``duckloop_readme.md`` into the
 project directory based on the ``--materialize`` / ``--parallel`` /
-``--sample`` / ``--trim`` / ``--primitives`` flags. See ``tasks/runner.py``.
+``--sample`` / ``--trim`` flags. See ``tasks/runner.py``.
 
 The original base_sf{sf}.duckdb is never modified.
 
@@ -22,7 +22,7 @@ Usage:
     python run.py --mode <vanilla|duckloop> --sf <sf> --model <model> --run_id <id>
                   [--materialize temp_table|perm_table]
                   [--parallel batched] [--sample multi_ratio]
-                  [--trim topk] [--primitives fd]
+                  [--trim topk]
                   [--interactive]
 """
 import shutil

@@ -19,7 +19,7 @@ Creates a project folder containing:
 When ``--mode duckloop`` is selected, ``runner.run_task`` additionally
 assembles a ``duckloop/`` package and ``duckloop_readme.md`` into the
 project directory based on the ``--materialize`` / ``--parallel`` /
-``--sample`` / ``--trim`` / ``--primitives`` flags. See ``tasks/runner.py``.
+``--sample`` / ``--trim`` flags. See ``tasks/runner.py``.
 
 The ``--bash-default-timeout-ms`` / ``--bash-max-timeout-ms`` flags are
 forwarded by ``runner`` into the project's ``.claude/settings.json``
@@ -35,7 +35,6 @@ Usage:
                   [--parallel batched]
                   [--sample multi_ratio|tunable_ratio|direct_ratio]
                   [--trim topk]
-                  [--primitives fd]
                   [--bash-default-timeout-ms MS] [--bash-max-timeout-ms MS]
                   [--interactive]
 """
