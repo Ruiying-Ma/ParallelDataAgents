@@ -7,8 +7,8 @@ This variant combines all four levers in one ``run_passes``:
 * **parallelism** — rendered queries are executed in ``UNION ALL`` batches
   (``_chunker`` groups them);
 * **sampling** — the sweep runs over a *stratified sample database* built
-  up front by ``_sample_db.build_sample_db`` (``<stem>.sample<suffix>``),
-  never over the full data during the loop;
+  up front by the harness (``<stem>.sample<suffix>``), never over the full
+  data during the loop;
 * **trimming** — with ``top_k`` and/or ``top_p`` the sweep keeps only the
   best-ranking queries and re-runs *those* over the full data.
 
@@ -77,11 +77,25 @@ import duckdb
 import pandas as _pd
 
 from . import _chunker, _materialize
-from ._sample_db import sample_db_path
 
 
 # Parts within a chunk are fused with this fixed set operator.
 _SEPARATOR = "\nUNION ALL\n"
+
+# The suffix inserted before the file extension to name the sample db. Kept in
+# sync with the harness-side builder (tasks/_sample_db_common.py).
+_SAMPLE_MARKER = ".sample"
+
+
+def sample_db_path(original_db):
+    """Derive the sample database path for ``original_db``: ``db.duckdb`` ->
+    ``db.sample.duckdb``. If ``original_db`` already carries the ``.sample``
+    marker it is returned unchanged. (Building the sample is the harness's job;
+    the loop only needs to locate the sibling file.)"""
+    p = Path(original_db)
+    if p.stem.endswith(_SAMPLE_MARKER):
+        return p
+    return p.with_name(p.stem + _SAMPLE_MARKER + p.suffix)
 
 # A ``WITH name AS ( body )`` prefix — the only prefix shape that truly
 # materializes (mirrors ``_materialize``'s own pattern; kept local so this

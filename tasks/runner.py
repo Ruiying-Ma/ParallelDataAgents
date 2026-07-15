@@ -173,12 +173,17 @@ _DUCKLOOP_PRIMITIVES: dict[str, Path] = {}
 DUCKLOOP_VARIANTS = ("mat_para_sample_trim",)
 
 # The variant-specific files that override / extend the base ``duckloop/``
-# skeleton (``_DUCKLOOP_ALWAYS_FILES`` above), plus its README.
+# skeleton (``_DUCKLOOP_ALWAYS_FILES`` above), plus its README. NOTE: the sample
+# database BUILDER is NOT bundled here — it is a harness-only, per-task module
+# (``tasks/<task>/_sample_db.py`` + the shared ``tasks/_sample_db_common.py``)
+# dispatched by ``setup_duckloop_variant``. Only ``sample_db_path`` (deriving the
+# sibling ``.sample`` filename) is needed inside the agent-readable package, and
+# it is inlined into the shipped ``_sample.py``.
 _MAT_PARA_SAMPLE_TRIM_DIR = (
     REPO_ROOT / "duckloop_variants" / "loop_sample_db" / "mat_para_sample_trim"
 )
 _MAT_PARA_SAMPLE_TRIM_FILES = (
-    "_chunker.py", "_loop.py", "_materialize.py", "_sample.py", "_sample_db.py",
+    "_chunker.py", "_loop.py", "_materialize.py", "_sample.py",
 )
 _MAT_PARA_SAMPLE_TRIM_README = REPO_ROOT / "duckloop_readmes" / "mat_para_sample_trim.md"
 
@@ -546,6 +551,56 @@ def add_duckloop_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def resolve_task_name(project_dir) -> str | None:
+    """Task name for a project folder: the longest directory under ``tasks/``
+    that the folder name equals or is prefixed by (handles task names that are
+    prefixes of others, e.g. gender_spending_pattern vs ..._3, or
+    habitual_returner_discovery vs ..._hard). Mirrors run_claude's
+    ``resolve_trials_dir`` so folder → task resolves identically everywhere."""
+    tasks_dir = REPO_ROOT / "tasks"
+    if not tasks_dir.is_dir():
+        return None
+    name = Path(project_dir).name
+    cands = [
+        p.name for p in tasks_dir.iterdir()
+        if p.is_dir() and (name == p.name or name.startswith(p.name + "_"))
+    ]
+    return max(cands, key=len) if cands else None
+
+
+def _load_task_sample_db(task_name: str):
+    """Import ``tasks/<task_name>/_sample_db.py`` (harness-only, per-task sample
+    builder) and return the module, or None if the task has no such file."""
+    path = REPO_ROOT / "tasks" / task_name / "_sample_db.py"
+    if not path.is_file():
+        return None
+    import importlib.util
+    tasks_dir = str(REPO_ROOT / "tasks")
+    if tasks_dir not in sys.path:
+        sys.path.insert(0, tasks_dir)  # so the module can import _sample_db_common
+    spec = importlib.util.spec_from_file_location(f"_task_sample_db_{task_name}", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _project_sample_logger(folder: Path):
+    """Best-effort ``_log.LoopLog`` writing sample-build events to
+    ``<folder>/duckloop_events.jsonl`` (via the project's just-assembled
+    ``duckloop/_log.py``). Returns None if unavailable — logging is optional."""
+    log_py = folder / "duckloop" / "_log.py"
+    if not log_py.is_file():
+        return None
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_dl_sample_log", log_py)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m.LoopLog(str(folder / "duckloop_events.jsonl"))
+    except Exception:
+        return None
+
+
 def setup_duckloop_variant(folder: Path, variant: str, *,
                            sample_ratio: float, min_rows: int, max_rows: int,
                            connector: str = _DUCKLOOP_CONNECTOR) -> None:
@@ -555,7 +610,11 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
        ``folder`` so the agent can ``import duckloop``.
     2. Build the up-front stratified sample database (``db.sample.duckdb``) from
        ``folder/db.duckdb`` — the variant's ``loop`` REQUIRES it to exist, and
-       building it is the harness's job, never the agent's.
+       building it is the harness's job, never the agent's. The builder is
+       per-task: it is dispatched (by folder → task name) to
+       ``tasks/<task>/_sample_db.py``'s ``build(...)`` so each task samples in a
+       way that preserves its own planted signal (and runs any task-specific
+       repair). A task with no such module is a hard error.
     3. Append the variant README to ``folder/task.md``, preceded by ``connector``
        — a one-line sentence tying the task to the manual (defaults to the
        "be efficient" phrasing; the caller can override, e.g. a time-budget
@@ -577,21 +636,24 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
         shutil.copy2(_MAT_PARA_SAMPLE_TRIM_DIR / name, dst / name)
     print(f"[duckloop] assembled {variant} package -> {dst}")
 
-    # 2. build the up-front sample database ----------------------------------
+    # 2. build the up-front sample database (per-task builder) ----------------
     db = folder / "db.duckdb"
     if not db.is_file():
         raise FileNotFoundError(f"{db} not found; cannot build the sample database")
-    # Call the shipped builder (cwd=folder puts the just-assembled duckloop/ on
-    # sys.path) so it logs to the project's duckloop_events.jsonl. A direct
-    # import + call avoids the runpy "-m" double-import warning.
-    build_code = (
-        "from duckloop._sample_db import build_sample_db; "
-        f"build_sample_db('db.duckdb', min_rows={int(min_rows)}, "
-        f"max_rows={int(max_rows)}, sample_ratio={float(sample_ratio)!r})"
-    )
-    subprocess.run([sys.executable, "-c", build_code], cwd=str(folder), check=True)
-    print(f"[duckloop] built sample database "
-          f"(ratio={sample_ratio}, min_rows={min_rows}, max_rows={max_rows})")
+    task_name = resolve_task_name(folder)
+    builder = _load_task_sample_db(task_name) if task_name else None
+    if builder is None or not hasattr(builder, "build"):
+        raise ValueError(
+            f"no per-task sample_db builder for task {task_name!r} (folder "
+            f"{folder.name!r}). Add tasks/{task_name}/_sample_db.py exposing "
+            f"build(db_path, *, sample_ratio, min_rows, max_rows, logger=None) "
+            f"(see tasks/_sample_db_common.py)."
+        )
+    logger = _project_sample_logger(folder)  # events -> duckloop_events.jsonl
+    out = builder.build(str(db), sample_ratio=float(sample_ratio),
+                        min_rows=int(min_rows), max_rows=int(max_rows), logger=logger)
+    print(f"[duckloop] built sample database via tasks/{task_name}/_sample_db.py "
+          f"(ratio={sample_ratio}, min_rows={min_rows}, max_rows={max_rows}) -> {out}")
 
     # 3. append the README to task.md ----------------------------------------
     task_md = folder / "task.md"
