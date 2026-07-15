@@ -1080,6 +1080,20 @@ def run_task(
             connector=connector,
         )
 
+        # Any task-specific post-build sample repair now lives inside the task's
+        # own harness-only tasks/<task>/_sample_db.py build() (e.g.
+        # habitual_returner_discovery's positive-chain reconstruction), so it has
+        # already run as part of setup_duckloop_variant above — no separate step.
+
+        # Append the task's duckloop hint (if any) at the VERY END of task.md —
+        # after the variant README — so it is the last thing the agent reads.
+        hint_src = REPO_ROOT / "tasks" / task_name / "duckloop_hint.md"
+        if hint_src.exists():
+            task_md = project_dir / "task.md"
+            with open(task_md, "a") as f:
+                f.write("\n\n" + hint_src.read_text().strip() + "\n")
+            print(f"[duckloop] appended {task_name} hint -> {task_md}")
+
     if args.interactive:
         port = find_free_port()
         settings_path = project_dir / ".claude" / "settings.json"

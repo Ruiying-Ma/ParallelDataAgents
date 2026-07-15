@@ -324,6 +324,10 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
         if not time_limit:
             raise ValueError("cmpr_budg requires a time_limit to fill in {{time_limit}}")
         text = text.replace("{{time_limit}}", time_limit)
+    # NOTE: the duckloop hint (tasks/<task>/duckloop_hint.md) is appended by
+    # runner.run_task AFTER the duckloop README, so it lands at the very end of
+    # task.md (see the --duckloop block in runner.run_task). Do not append it
+    # here, or it would sit in the middle (before the README).
     (project_dir / "task.md").write_text(text)
 
     # Copy the FD determinant SQL template (referenced by task.md as the artifact
