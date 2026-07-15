@@ -379,14 +379,20 @@ def main():
     start_time = datetime.now(tz=timezone.utc)
     exit_code = 0
 
+    # Sandbox mode: default workspace-write (OS sandbox confines writes to cwd).
+    # Overridable via CODEX_SANDBOX env ('read-only' | 'workspace-write' |
+    # 'full-access') for one-off experiments (e.g. full-access removes the
+    # bubblewrap confinement — full disk + network). Unknown/empty -> default.
+    _sandbox = {s.value: s for s in Sandbox}.get(
+        os.environ.get("CODEX_SANDBOX", "").strip(), Sandbox.workspace_write)
+
     try:
         with Codex(config=codex_config) as codex:
             thread = codex.thread_start(
                 model=args.model,
                 model_provider=PROVIDER,
-                # workspace-write: OS sandbox confines writes to cwd; deny_all:
-                # never escalate (no writes outside workspace, no network).
-                sandbox=Sandbox.workspace_write,
+                # deny_all: never escalate beyond the sandbox.
+                sandbox=_sandbox,
                 approval_mode=ApprovalMode.deny_all,
             )
             turn = thread.turn(prompt)
@@ -422,7 +428,7 @@ def main():
         "model_provider": PROVIDER,
         "folder": str(folder),
         "prompt": prompt,
-        "sandbox": Sandbox.workspace_write.value,
+        "sandbox": _sandbox.value,
         "approval_mode": ApprovalMode.deny_all.value,
         "python_only": args.python_only,
         "start_time": start_time.isoformat(),
