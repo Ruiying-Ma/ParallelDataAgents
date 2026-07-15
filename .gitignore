@@ -64,6 +64,10 @@ parse_steps.py
 task_vanilla_*_old.md
 parallel_vms/
 parallel_results/
+tmp_inspect_sample.py
+probe_*.py
+todo
+tmp_*.html
 
 
 # Byte-compiled / optimized / DLL files
