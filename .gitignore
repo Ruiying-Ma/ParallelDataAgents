@@ -288,3 +288,8 @@ __marimo__/
 .streamlit/secrets.toml
 # duckloop always-on timing log (written to the project folder at runtime)
 # duckloop_events.jsonl
+
+# duckloop `wrap` variant: local playground + scratch (not part of the variant)
+interactive_wrap_test.py
+wrap_playground/
+tasks/fd_hard/duckloop_hint_old.md
