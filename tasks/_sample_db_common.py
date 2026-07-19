@@ -43,6 +43,7 @@ residue that leaks into the 1-way marginals. Sampling every such table at the
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -52,6 +53,17 @@ import duckdb
 
 # The suffix inserted before the file extension to name the sample db.
 _SAMPLE_MARKER = ".sample"
+
+
+def sizes_sidecar_path(sample_db):
+    """Path of the exact-row-count sidecar written beside a sample database.
+
+    ``db.sample.duckdb`` -> ``db.sample.duckdb.sizes.json``. The sidecar caches
+    the true ``COUNT(*)`` of every table in BOTH the full and the sample database
+    (computed once, at build time), so the loop's full-data time estimator can
+    scale by exact row counts instead of DuckDB's rough/unstable
+    ``estimated_size``. Must travel with the sample db if it is relocated."""
+    return Path(str(sample_db) + ".sizes.json")
 
 
 # ── foreign-key graph (child.fk -> parent.pk) ────────────────────────────
@@ -348,12 +360,14 @@ def build_sample_db(
     )
     t0 = time.perf_counter()
 
+    full_sizes = {}
     con = duckdb.connect(str(out))
     try:
         con.execute(f"ATTACH '{original_db}' AS _dl_orig (READ_ONLY)")
         tables = _list_tables(con, "_dl_orig")
         for table in tables:
             n = con.execute(f'SELECT count(*) FROM _dl_orig.main."{table}"').fetchone()[0]
+            full_sizes[table] = n
             ev("materialize_start", kind="sample_table", table=table, orig_rows=n)
             mode = _sample_one_table(
                 con, table, n, min_rows, max_rows, sample_ratio,
@@ -384,6 +398,18 @@ def build_sample_db(
                 by_table=added,
                 elapsed_s=round(time.perf_counter() - tc, 6),
             )
+
+        # Exact final row counts (post FK-closure) of every table in BOTH the
+        # sample and the full db, cached beside the sample so the loop estimator
+        # can scale by true COUNT(*) instead of the rough ``estimated_size``.
+        sample_sizes = {
+            t: con.execute(f'SELECT count(*) FROM main."{t}"').fetchone()[0]
+            for t in tables
+        }
+        sizes_sidecar_path(out).write_text(
+            json.dumps({"full": full_sizes, "sample": sample_sizes})
+        )
+        ev("materialize_end", kind="sample_sizes", n_tables=len(tables))
 
         con.execute("DETACH _dl_orig")
     finally:
