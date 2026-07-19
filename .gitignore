@@ -36,6 +36,7 @@ duckloop_events.jsonl
 duckloop_readmes/test*
 duckloop_readmes/*.md
 !duckloop_readmes/mat_para_sample_trim.md
+!duckloop_readmes/wrap.md
 duckloop_variants/*/*/test*
 duckloop/test*
 tasks/sale_contribution_exceptions
