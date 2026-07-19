@@ -168,9 +168,17 @@ _DUCKLOOP_PRIMITIVES: dict[str, Path] = {}
 # variant is assembled into the project dir BEFORE the agent runs (so it can
 # ``import duckloop``), its up-front sample database is built from db.duckdb, and
 # its README is appended to task.md. Shared by run_claude.py / run_codex.py so
-# all three entry points prepare the folder identically. Currently only
-# ``mat_para_sample_trim``.
-DUCKLOOP_VARIANTS = ("mat_para_sample_trim",)
+# all three entry points prepare the folder identically.
+#
+#   * ``mat_para_sample_trim`` — the caller opens the FULL database; only
+#     ``con.loop`` reaches the sample internally.
+#   * ``wrap``                 — a fully transparent duckdb replacement: the
+#     caller's connection is silently backed by the sample, so EVERY query runs
+#     on the sample; only ``con.loop``'s trimmed pass touches the full data. It
+#     ships its own ``__init__.py`` (overriding the base one) plus a
+#     ``sitecustomize.py`` dropped in the project root, so that even a bare
+#     ``import duckdb`` resolves to the wrapper (see ``duckloop_agent_env``).
+DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap")
 
 # The variant-specific files that override / extend the base ``duckloop/``
 # skeleton (``_DUCKLOOP_ALWAYS_FILES`` above), plus its README. NOTE: the sample
@@ -186,6 +194,28 @@ _MAT_PARA_SAMPLE_TRIM_FILES = (
     "_chunker.py", "_loop.py", "_materialize.py", "_sample.py",
 )
 _MAT_PARA_SAMPLE_TRIM_README = REPO_ROOT / "duckloop_readmes" / "mat_para_sample_trim.md"
+
+# The transparent-wrapper variant (``wrap``). Unlike the non-wrap variant it
+# ALSO ships its own ``__init__.py`` (a sample-backed drop-in duckdb
+# replacement), so the base ``__init__.py`` is NOT copied for it; the remaining
+# base always-files (``_render`` / ``_util`` / ``_log``) are still copied from
+# ``duckloop/``.
+_WRAP_DIR = (
+    REPO_ROOT / "duckloop_variants" / "loop_sample_db" / "wrap"
+)
+_WRAP_FILES = (
+    "__init__.py", "_chunker.py", "_loop.py", "_materialize.py", "_sample.py",
+)
+_WRAP_SITECUSTOMIZE = _WRAP_DIR / "sitecustomize.py"
+# The wrap variant's own README. The full manual is still pending, so the file
+# is (deliberately) near-empty apart from the forbidden-usage note that bars the
+# module-level / ATTACH / CLI ways of reaching the data behind duckloop's back.
+_WRAP_README = REPO_ROOT / "duckloop_readmes" / "wrap.md"
+
+# Variants whose agent process must run with the project dir on PYTHONPATH so
+# the shipped ``sitecustomize.py`` is imported at interpreter startup (before
+# any agent code) and rebinds ``import duckdb`` to the wrapper.
+_PYTHONPATH_VARIANTS = ("wrap",)
 
 # One sentence tying the task to the appended duckloop manual.
 _DUCKLOOP_CONNECTOR = "To be efficient, use duckloop, as described below."
@@ -621,10 +651,16 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
        phrasing for cmpr_budg).
     """
     folder = Path(folder).resolve()
-    if variant != "mat_para_sample_trim":
+    if variant not in DUCKLOOP_VARIANTS:
         raise ValueError(f"unknown duckloop variant: {variant!r}")
 
-    # 1. assemble duckloop/ (base always-files + variant files) --------------
+    if variant == "wrap":
+        _setup_wrap_variant(folder, sample_ratio=sample_ratio, min_rows=min_rows,
+                            max_rows=max_rows, connector=connector)
+        return
+
+    # ---- mat_para_sample_trim: flat layout (duckloop + sample in the folder) --
+    # 1. assemble duckloop/ (base always-files + variant files)
     src_root = REPO_ROOT / "duckloop"
     dst = folder / "duckloop"
     if dst.exists():
@@ -636,7 +672,7 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
         shutil.copy2(_MAT_PARA_SAMPLE_TRIM_DIR / name, dst / name)
     print(f"[duckloop] assembled {variant} package -> {dst}")
 
-    # 2. build the up-front sample database (per-task builder) ----------------
+    # 2. build the up-front sample database (per-task builder)
     db = folder / "db.duckdb"
     if not db.is_file():
         raise FileNotFoundError(f"{db} not found; cannot build the sample database")
@@ -655,7 +691,7 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
     print(f"[duckloop] built sample database via tasks/{task_name}/_sample_db.py "
           f"(ratio={sample_ratio}, min_rows={min_rows}, max_rows={max_rows}) -> {out}")
 
-    # 3. append the README to task.md ----------------------------------------
+    # 3. append the README to task.md
     task_md = folder / "task.md"
     if not task_md.is_file():
         raise FileNotFoundError(f"{task_md} not found; cannot append the duckloop README")
@@ -663,6 +699,158 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
     with open(task_md, "a") as f:
         f.write(f"\n\n---\n\n{connector}\n\n{readme}")
     print(f"[duckloop] appended {variant} README -> {task_md}")
+
+
+def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
+                        connector) -> None:
+    """Prepare the ``wrap`` layout, which HIDES the sample/wrapper from the agent:
+
+        <folder>/                (parent — NOT the agent's cwd)
+          work/                  (the agent's cwd: task + full db + agent files)
+          duckloop/              (wrapper package, outside cwd)
+          sitecustomize.py       (import shim, outside cwd)
+          db.sample.duckdb       (the sample, outside cwd)
+          duckloop_events.jsonl  (timing log, outside cwd)
+
+    ``work/`` is on the agent's ``cwd``; ``<folder>`` is on its ``PYTHONPATH``
+    (so ``import duckloop`` / the ``duckdb`` shim resolve) but is otherwise
+    invisible to it and — under the workspace-write sandbox — unwritable."""
+    work = folder / "work"
+    work.mkdir(parents=True, exist_ok=True)
+
+    # 1. Move the task inputs (everything currently in <folder>) into work/. At
+    #    this point <folder> holds only what the caller populated (task.md, the
+    #    full db, and any task files); nothing generated exists yet.
+    for entry in list(folder.iterdir()):
+        if entry == work:
+            continue
+        shutil.move(str(entry), str(work / entry.name))
+
+    # 2. Assemble duckloop/ + sitecustomize.py into <folder> (OUTSIDE work/). The
+    #    wrap variant ships its own __init__.py, so copy every base always-file
+    #    EXCEPT __init__.py, then the variant files (incl. __init__.py).
+    src_root = REPO_ROOT / "duckloop"
+    dst = folder / "duckloop"
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True)
+    for name in _DUCKLOOP_ALWAYS_FILES:
+        if name in _WRAP_FILES:
+            continue
+        shutil.copy2(src_root / name, dst / name)
+    for name in _WRAP_FILES:
+        shutil.copy2(_WRAP_DIR / name, dst / name)
+    shutil.copy2(_WRAP_SITECUSTOMIZE, folder / "sitecustomize.py")
+    print(f"[duckloop] assembled wrap package -> {dst} (outside agent cwd {work})")
+
+    # 3. Build the sample from work/db.duckdb, then relocate it to <folder>
+    #    (outside work/). The per-task builder writes the sibling
+    #    work/db.sample.duckdb; move it up to the parent.
+    db = work / "db.duckdb"
+    if not db.is_file():
+        raise FileNotFoundError(f"{db} not found; cannot build the sample database")
+    task_name = resolve_task_name(folder)
+    builder = _load_task_sample_db(task_name) if task_name else None
+    if builder is None or not hasattr(builder, "build"):
+        raise ValueError(
+            f"no per-task sample_db builder for task {task_name!r} (folder "
+            f"{folder.name!r}). Add tasks/{task_name}/_sample_db.py exposing "
+            f"build(db_path, *, sample_ratio, min_rows, max_rows, logger=None) "
+            f"(see tasks/_sample_db_common.py)."
+        )
+    logger = _project_sample_logger(folder)  # duckloop/ is in <folder> -> events land there
+    built = builder.build(str(db), sample_ratio=float(sample_ratio),
+                          min_rows=int(min_rows), max_rows=int(max_rows), logger=logger)
+    sample_out = folder / "db.sample.duckdb"
+    if sample_out.exists():
+        sample_out.unlink()
+    shutil.move(str(built), str(sample_out))
+    # Relocate the row-count sidecar (``<sample>.sizes.json``) alongside the
+    # sample so the loop estimator can find it next to the moved db.
+    built_sizes = Path(str(built) + ".sizes.json")
+    if built_sizes.exists():
+        sizes_out = Path(str(sample_out) + ".sizes.json")
+        if sizes_out.exists():
+            sizes_out.unlink()
+        shutil.move(str(built_sizes), str(sizes_out))
+    print(f"[duckloop] built sample database via tasks/{task_name}/_sample_db.py "
+          f"(ratio={sample_ratio}, min_rows={min_rows}, max_rows={max_rows}) -> "
+          f"{sample_out} (outside agent cwd)")
+
+    # 4. Append the README to work/task.md.
+    task_md = work / "task.md"
+    if not task_md.is_file():
+        raise FileNotFoundError(f"{task_md} not found; cannot append the duckloop README")
+    readme = _WRAP_README.read_text()
+    with open(task_md, "a") as f:
+        f.write(f"\n\n---\n\n{connector}\n\n{readme}")
+    print(f"[duckloop] appended wrap README -> {task_md}")
+
+
+def _is_wrap_layout(folder) -> bool:
+    """True if ``folder`` is a prepared ``wrap`` layout (agent cwd is ``work/``,
+    artifacts in the parent). Detected structurally — the ``work/`` subdir plus
+    the ``sitecustomize.py`` shim — so callers work whether or not ``--duckloop``
+    was passed (``run_task`` prepares the folder, then launches the runner
+    WITHOUT ``--duckloop``)."""
+    folder = Path(folder)
+    return (folder / "work").is_dir() and (folder / "sitecustomize.py").is_file()
+
+
+def duckloop_paths(folder, variant=None):
+    """``(agent_cwd, artifact_dir)`` for a run. The ``wrap`` variant runs the
+    agent in a ``work/`` subdir while keeping generated artifacts (sample,
+    duckloop, traces, logs) in the parent; every other variant / vanilla uses
+    the folder as both."""
+    folder = Path(folder).resolve()
+    if variant == "wrap" or _is_wrap_layout(folder):
+        return folder / "work", folder
+    return folder, folder
+
+
+def duckloop_agent_env(folder, variant=None) -> dict:
+    """Extra environment variables the agent process needs for the ``wrap``
+    layout: the parent ``folder`` (holding ``duckloop/`` + ``sitecustomize.py``)
+    goes on ``PYTHONPATH`` so the ``duckdb`` shim runs at interpreter startup,
+    and the sample DB / timing log are pointed OUTSIDE the agent's ``work/`` cwd.
+    Detected from either ``variant == "wrap"`` or the folder layout, so it works
+    whether or not ``--duckloop`` was passed. Returns ``{}`` otherwise. The
+    caller merges this over the agent process's environment (prepending to any
+    existing ``PYTHONPATH``)."""
+    parent = Path(folder).resolve()
+    if variant == "wrap" or _is_wrap_layout(parent):
+        return {
+            "PYTHONPATH": str(parent),
+            "DUCKLOOP_SAMPLE_DB": str(parent / "db.sample.duckdb"),
+            # The agent runs sandboxed to work/ (workspace-write): it can ONLY
+            # write there. Point the loop-event log at a writable, hidden,
+            # neutrally-named file inside work/ (no "duckloop" in the name);
+            # the archive step folds it into <parent>/duckloop_events.jsonl and
+            # deletes it, keeping the archived work/ clean. Pointing it at the
+            # parent (outside the sandbox) silently drops every event.
+            "DUCKLOOP_LOG": str(parent / "work" / ".loop_events.jsonl"),
+        }
+    return {}
+
+
+def fold_wrap_loop_events(folder) -> None:
+    """Fold the wrap layout's agent-written loop-event log
+    (``work/.loop_events.jsonl``, the only place the sandboxed agent could write)
+    into ``<folder>/duckloop_events.jsonl`` — which already holds the harness's
+    sample-build events — then delete the work/ copy so the final log has BOTH
+    and the archived work/ stays clean. No-op when the file isn't present (e.g.
+    non-wrap runs, or a run with no con.loop calls)."""
+    folder = Path(folder).resolve()
+    src = folder / "work" / ".loop_events.jsonl"
+    if not src.is_file():
+        return
+    dest = folder / "duckloop_events.jsonl"
+    try:
+        with open(dest, "a") as out, open(src) as f:
+            out.write(f.read())
+        src.unlink()
+    except OSError:
+        pass
 
 
 def _archive_project_dir(project_dir: Path):
@@ -1065,13 +1253,23 @@ def run_task(
     if args.duckloop:
         # cmpr_budg gets a time-budget connector (task.md's {{time_limit}} is
         # already filled with ``time_limit`` by setup_fn); every other prompt
-        # gets the default "be efficient" connector.
-        connector = _DUCKLOOP_CONNECTOR
-        if args.vanilla_prompt == "cmpr_budg" and time_limit:
-            connector = (
-                f"To successfully complete within {time_limit}, use duckloop, "
-                f"as described below."
-            )
+        # gets the default "be efficient" connector. The ``wrap`` variant hides
+        # the "duckloop" name from the agent — its README is a transparent duckdb
+        # wrapper — so its connector says "the interface described below" instead.
+        if args.duckloop == "wrap":
+            connector = "To be efficient, use the interface described below."
+            if args.vanilla_prompt == "cmpr_budg" and time_limit:
+                connector = (
+                    f"To successfully complete within {time_limit}, use the "
+                    f"interface described below."
+                )
+        else:
+            connector = _DUCKLOOP_CONNECTOR
+            if args.vanilla_prompt == "cmpr_budg" and time_limit:
+                connector = (
+                    f"To successfully complete within {time_limit}, use duckloop, "
+                    f"as described below."
+                )
         setup_duckloop_variant(
             project_dir, args.duckloop,
             sample_ratio=args.sample_ratio,
@@ -1087,9 +1285,10 @@ def run_task(
 
         # Append the task's duckloop hint (if any) at the VERY END of task.md —
         # after the variant README — so it is the last thing the agent reads.
+        # For the wrap layout task.md lives in work/, not the project root.
         hint_src = REPO_ROOT / "tasks" / task_name / "duckloop_hint.md"
         if hint_src.exists():
-            task_md = project_dir / "task.md"
+            task_md = duckloop_paths(project_dir, args.duckloop)[0] / "task.md"
             with open(task_md, "a") as f:
                 f.write("\n\n" + hint_src.read_text().strip() + "\n")
             print(f"[duckloop] appended {task_name} hint -> {task_md}")

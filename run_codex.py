@@ -63,6 +63,9 @@ from openai_codex.models import UnknownNotification
 from run_claude import (
     AGENT_PROMPT,
     add_duckloop_args,
+    duckloop_agent_env,
+    duckloop_paths,
+    fold_wrap_loop_events,
     resolve_trials_dir,
     setup_duckloop_variant,
 )
@@ -177,6 +180,10 @@ def archive_run_codex(folder: Path, trace_src: Path, final_response, run_name: s
     """
     folder = folder.resolve()
 
+    # Fold the wrap layout's sandbox-written loop log (work/.loop_events.jsonl)
+    # into <folder>/duckloop_events.jsonl before archiving. No-op otherwise.
+    fold_wrap_loop_events(folder)
+
     raw_trace = folder / "raw_trace.jsonl"
     shutil.copy2(trace_src, raw_trace)
     print(f"[{run_name}] trace -> {raw_trace}")
@@ -208,10 +215,12 @@ def archive_run_codex(folder: Path, trace_src: Path, final_response, run_name: s
         tf.write("\n" + (final_response or "").rstrip() + "\n")
     print(f"[{run_name}] latency + final answer -> {time_txt}")
 
-    db = folder / "db.duckdb"
-    if db.exists():
-        db.unlink()
-        print(f"[{run_name}] removed {db}")
+    # Drop the full DB before archiving. The wrap variant keeps it in work/;
+    # other variants keep it at the folder root.
+    for db in (folder / "db.duckdb", folder / "work" / "db.duckdb"):
+        if db.exists():
+            db.unlink()
+            print(f"[{run_name}] removed {db}")
 
     trials_dst = resolve_trials_dir(folder)
     if trials_dst is not None:
@@ -235,6 +244,42 @@ def archive_run_codex(folder: Path, trace_src: Path, final_response, run_name: s
         print(f"[{run_name}] moved -> {moved}")
 
 
+def _bundled_codex_binary() -> Path | None:
+    """Locate the codex runtime binary (the one the SDK spawns)."""
+    try:
+        from codex_cli_bin import bundled_codex_path
+        return Path(bundled_codex_path())
+    except Exception:
+        exe = shutil.which("codex")
+        return Path(exe) if exe else None
+
+
+def _make_sandbox_helper_bin(codex_home: Path) -> Path | None:
+    """Expose the codex binary under the name ``codex-linux-sandbox`` inside
+    ``CODEX_HOME/bin`` and return that dir (to prepend to the codex process
+    PATH), or ``None`` if the binary can't be found.
+
+    Codex's sandboxed *interactive/PTY* ("unified exec", ``tty:true``) path
+    spawns a helper named ``codex-linux-sandbox`` by searching PATH. The pip
+    ``codex_cli_bin`` layout ships only ``bin/codex``, so without that name the
+    tty exec is rejected ("Unable to spawn codex-linux-sandbox") and a program
+    that blocks on ``input()`` cannot be answered live. It is the SAME binary
+    (argv[0] multicall dispatch), so a symlink under that name suffices. Scoping
+    it to CODEX_HOME keeps this per-run — no global side effect."""
+    codex_bin = _bundled_codex_binary()
+    if codex_bin is None or not Path(codex_bin).exists():
+        print("[codex] WARNING: could not locate the codex binary to alias as "
+              "codex-linux-sandbox; interactive (tty) exec / blocking input() "
+              "may be unavailable under the sandbox.")
+        return None
+    bin_dir = codex_home / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    helper = bin_dir / "codex-linux-sandbox"
+    if not helper.exists():
+        helper.symlink_to(Path(codex_bin))
+    return bin_dir
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run a Codex agent and capture its full trace.")
     parser.add_argument("folder", type=Path, help="Project directory to run Codex in (must contain task.md)")
@@ -249,9 +294,10 @@ def main():
         print(f"Error: '{args.folder}' is not a directory", file=sys.stderr)
         sys.exit(1)
     folder = args.folder.resolve()
-    task_file = folder / "task.md"
-    if not task_file.is_file():
-        print(f"Error: '{task_file}' not found", file=sys.stderr)
+    # task.md is at the folder root normally, or under work/ for an
+    # already-prepared wrap layout (agent cwd = work/). Accept either.
+    if not (folder / "task.md").is_file() and not (folder / "work" / "task.md").is_file():
+        print(f"Error: '{folder / 'task.md'}' (or work/task.md) not found", file=sys.stderr)
         sys.exit(1)
 
     # Opt-in: set up a duckloop variant in the project dir before the run
@@ -288,6 +334,12 @@ def main():
     # deny rules on ~/.claude and ~/ParallelAgents).
     codex_home = Path(tempfile.mkdtemp(prefix=f"codex-home-{args.name}-"))
 
+    # Expose the codex binary as `codex-linux-sandbox` on the codex process PATH
+    # (scoped to CODEX_HOME) so the sandboxed interactive/PTY exec can spawn —
+    # enabling blocking `input()` under the workspace-write sandbox. See
+    # _make_sandbox_helper_bin.
+    sandbox_bin_dir = _make_sandbox_helper_bin(codex_home)
+
     # Build the local Codex runtime config:
     #   - synthesize an OpenAI-compatible model provider from .env (OpenAI key)
     #   - env_key tells Codex to read the API key from the subprocess env var
@@ -310,12 +362,27 @@ def main():
         "sandbox_workspace_write.exclude_tmpdir_env_var=true",
     )
 
+    # Agent cwd: for the wrap variant this is <folder>/work (the sample, the
+    # duckloop package, and all traces stay in <folder>, outside the agent's cwd).
+    # For other variants it is <folder> itself. Artifacts always live in <folder>.
+    agent_cwd, _artifact_dir = duckloop_paths(folder, args.duckloop)
+
     codex_config = CodexConfig(
-        cwd=str(folder),
+        cwd=str(agent_cwd),
         config_overrides=config_overrides,
         env={
             API_KEY_VAR: api_key,
             "CODEX_HOME": str(codex_home),
+            # Prepend CODEX_HOME/bin (holding the codex-linux-sandbox alias) so
+            # the sandboxed interactive/PTY exec can find its helper. Prepend to
+            # the inherited PATH rather than clobbering it.
+            **({"PATH": f"{sandbox_bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+               if sandbox_bin_dir else {}),
+            # The transparent-wrapper duckloop variant needs the project dir on
+            # PYTHONPATH so its sitecustomize.py runs at interpreter startup and
+            # rebinds `import duckdb` to the sample-backed wrapper. No-op ({})
+            # for other variants / non-duckloop runs.
+            **duckloop_agent_env(folder, args.duckloop),
         },
     )
 

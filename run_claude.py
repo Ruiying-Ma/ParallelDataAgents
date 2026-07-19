@@ -63,7 +63,13 @@ UNSAFE_FIELDS = frozenset({
 # run_claude.py and run_codex.py just reuse it so all three prepare the project
 # folder identically. ``tasks/`` is not a package, so import ``runner`` directly.
 sys.path.insert(0, str(REPO_ROOT / "tasks"))
-from runner import add_duckloop_args, setup_duckloop_variant  # noqa: E402
+from runner import (  # noqa: E402
+    add_duckloop_args,
+    duckloop_agent_env,
+    duckloop_paths,
+    fold_wrap_loop_events,
+    setup_duckloop_variant,
+)
 
 
 def find_free_port() -> int:
@@ -273,7 +279,8 @@ def resolve_trials_dir(project_dir: Path) -> Path | None:
     return TASKS_DIR / task / "trials" / name
 
 
-def archive_run(project_dir: Path, session_id: str, run_name: str) -> None:
+def archive_run(project_dir: Path, session_id: str, run_name: str,
+                cc_cwd: Path | None = None) -> None:
     """Post-run pipeline: assemble trial artifacts, then file the project away.
 
     1. Copy the CC native conversation trace -> <project>/raw_trace.jsonl.
@@ -282,12 +289,21 @@ def archive_run(project_dir: Path, session_id: str, run_name: str) -> None:
     3. Delete db.duckdb from the project dir.
     4. Copy the project dir under tasks/<task>/trials/.
     5. Move the project dir under <paragent_projects>/projects/.
+
+    ``project_dir`` is where artifacts are written / archived from (the parent
+    for the wrap variant). ``cc_cwd`` is the directory the agent actually ran in
+    (its cwd) — CC names its transcript dir after that path, so the lookup uses
+    it; defaults to ``project_dir`` when the agent ran in the project dir itself.
     """
     project_dir = project_dir.resolve()
 
+    # Fold the wrap layout's sandbox-written loop log (work/.loop_events.jsonl)
+    # into <project_dir>/duckloop_events.jsonl before archiving. No-op otherwise.
+    fold_wrap_loop_events(project_dir)
+
     # 1. CC native trace -> raw_trace.jsonl
     raw_trace = project_dir / "raw_trace.jsonl"
-    cc_trace = find_cc_native_trace(project_dir)
+    cc_trace = find_cc_native_trace((cc_cwd or project_dir).resolve())
     if cc_trace is not None:
         shutil.copy2(cc_trace, raw_trace)
         print(f"[{run_name}] CC native trace -> {raw_trace}")
@@ -319,11 +335,12 @@ def archive_run(project_dir: Path, session_id: str, run_name: str) -> None:
             tf.write("\n" + final_answer.rstrip() + "\n")
         print(f"[{run_name}] latency + final answer -> {time_txt}")
 
-    # 3. drop the database (don't ship the large db with the trial)
-    db = project_dir / "db.duckdb"
-    if db.exists():
-        db.unlink()
-        print(f"[{run_name}] removed {db}")
+    # 3. drop the database (don't ship the large db with the trial). The wrap
+    #    variant keeps the full db in work/; other variants at the root.
+    for db in (project_dir / "db.duckdb", project_dir / "work" / "db.duckdb"):
+        if db.exists():
+            db.unlink()
+            print(f"[{run_name}] removed {db}")
 
     # 4. copy the project dir into the task's trials/
     trials_dst = resolve_trials_dir(project_dir)
@@ -467,9 +484,10 @@ def main():
     if not args.folder.is_dir():
         print(f"Error: '{args.folder}' is not a directory", file=sys.stderr)
         sys.exit(1)
-    task_file = args.folder / "task.md"
-    if not task_file.is_file():
-        print(f"Error: '{task_file}' not found", file=sys.stderr)
+    # task.md is at the folder root normally, or under work/ for an
+    # already-prepared wrap layout (agent cwd = work/). Accept either.
+    if not (args.folder / "task.md").is_file() and not (args.folder / "work" / "task.md").is_file():
+        print(f"Error: '{args.folder / 'task.md'}' (or work/task.md) not found", file=sys.stderr)
         sys.exit(1)
 
     # Opt-in: set up a duckloop variant in the project dir before the run
@@ -550,10 +568,24 @@ def main():
     if args.bash_max_timeout_ms is not None:
         settings_dict["env"]["BASH_MAX_TIMEOUT_MS"] = str(args.bash_max_timeout_ms)
         env["BASH_MAX_TIMEOUT_MS"] = str(args.bash_max_timeout_ms)
-    # Absolute-path glob for the project folder.
+    # Transparent-wrapper duckloop variant: put the project dir on PYTHONPATH so
+    # its sitecustomize.py runs at interpreter startup and rebinds `import
+    # duckdb` to the sample-backed wrapper. Mirror into both the process env
+    # (inherited by bash-tool subprocesses) and settings env. Prepend to any
+    # existing PYTHONPATH rather than clobbering it. No-op for other variants.
+    _dl_env = duckloop_agent_env(args.folder, args.duckloop)
+    if _dl_env.get("PYTHONPATH") and os.environ.get("PYTHONPATH"):
+        _dl_env["PYTHONPATH"] = _dl_env["PYTHONPATH"] + os.pathsep + os.environ["PYTHONPATH"]
+    env.update(_dl_env)
+    settings_dict["env"].update(_dl_env)
+    # Agent cwd: for the wrap variant this is <folder>/work (the sample, the
+    # duckloop package and all artifacts stay in <folder>, outside it); for other
+    # variants it is <folder>. Writes are allowed under the agent's cwd only.
+    agent_cwd, _artifact_dir = duckloop_paths(args.folder, args.duckloop)
+    # Absolute-path glob for the agent's working dir.
     # Docs: single '/' = project-relative, '//' = absolute filesystem root.
     # folder_abs already starts with '/', so prepending '/' gives the required '//' prefix.
-    abs_glob = f"/{args.folder.resolve()}/**"
+    abs_glob = f"/{agent_cwd}/**"
 
     # Permission-gated tools that need explicit allow entries in default mode.
     # Read/Glob/Grep/TodoWrite/Task tools are always available and need no allow entry.
@@ -598,6 +630,10 @@ def main():
         deny_rules += [f"{op}({folder})" for folder in ban_folder_list]
     for op in ("Write", "Edit", "NotebookEdit"):
         deny_rules.append(f"{op}({duckloop_glob})")
+    # Transparent-wrapper variant: the agent must reach the database only
+    # through the (sample-backed) Python wrapper, so block the raw duckdb CLI.
+    if args.duckloop == "wrap":
+        deny_rules.append("Bash(duckdb:*)")
     settings_dict["permissions"] = {"allow": allow_rules, "deny": deny_rules}
     settings_override = json.dumps(settings_dict)
 
@@ -618,7 +654,7 @@ def main():
          "--session-id", session_id, "--settings", settings_override,
          "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config",
          "--output-format", "stream-json", "--verbose"],
-        cwd=args.folder,
+        cwd=agent_cwd,
         env=env,
     )
 
@@ -656,7 +692,9 @@ def main():
     print(f"[{args.name}] saved {span_count} spans + {log_count} log events -> {out_file}")
 
     # Post-run: assemble trial artifacts in the project dir, then file it away.
-    archive_run(args.folder, session_id, args.name)
+    # cc_cwd tells archive where CC stored the transcript (named after the agent's
+    # cwd), which is work/ for the wrap variant.
+    archive_run(args.folder, session_id, args.name, cc_cwd=agent_cwd)
 
     sys.exit(returncode)
 
