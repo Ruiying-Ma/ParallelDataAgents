@@ -121,9 +121,13 @@ def large_sample_db_path():
 # A ``WITH name AS ( body )`` prefix — the only prefix shape that truly
 # materializes (mirrors ``_materialize``'s own pattern; kept local so this
 # module does not depend on ``_materialize``'s private internals, only its
-# public ``materialize_prefix``).
+# public ``materialize_prefix``). The optional ``MATERIALIZED`` / ``NOT
+# MATERIALIZED`` DuckDB CTE hint (which agents often add) is accepted and
+# dropped — the loop materializes ``body`` as a temp table either way, so the
+# hint would otherwise silently make the prefix unrecognized (no up-front
+# materialization, mat time reported/estimated as 0).
 _PREFIX_CTE_RE = re.compile(
-    r"^\s*WITH\s+(\w+)\s+AS\s*\(\s*([\s\S]*)\s*\)\s*$",
+    r"^\s*WITH\s+(\w+)\s+AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(\s*([\s\S]*)\s*\)\s*$",
     re.IGNORECASE,
 )
 

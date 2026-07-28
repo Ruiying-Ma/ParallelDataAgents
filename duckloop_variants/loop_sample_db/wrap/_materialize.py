@@ -14,8 +14,12 @@ from __future__ import annotations
 
 import re
 
+# Accepts the optional ``MATERIALIZED`` / ``NOT MATERIALIZED`` DuckDB CTE hint
+# between ``AS`` and ``(`` (agents often add it); it is captured and dropped,
+# since the body is materialized as a temp table regardless. Kept in sync with
+# ``_sample.py``'s copy.
 _PREFIX_CTE_RE = re.compile(
-    r"^\s*WITH\s+(\w+)\s+AS\s*\(\s*([\s\S]*)\s*\)\s*$",
+    r"^\s*WITH\s+(\w+)\s+AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(\s*([\s\S]*)\s*\)\s*$",
     re.IGNORECASE,
 )
 # Unqualified SQL identifier (no schema qualification).
