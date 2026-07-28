@@ -118,19 +118,6 @@ def large_sample_db_path():
     return Path(env) if env else None
 
 
-# A ``WITH name AS ( body )`` prefix — the only prefix shape that truly
-# materializes (mirrors ``_materialize``'s own pattern; kept local so this
-# module does not depend on ``_materialize``'s private internals, only its
-# public ``materialize_prefix``). The optional ``MATERIALIZED`` / ``NOT
-# MATERIALIZED`` DuckDB CTE hint (which agents often add) is accepted and
-# dropped — the loop materializes ``body`` as a temp table either way, so the
-# hint would otherwise silently make the prefix unrecognized (no up-front
-# materialization, mat time reported/estimated as 0).
-_PREFIX_CTE_RE = re.compile(
-    r"^\s*WITH\s+(\w+)\s+AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(\s*([\s\S]*)\s*\)\s*$",
-    re.IGNORECASE,
-)
-
 # Synthetic column tagging each result row with the index of the query that
 # produced it, so a batch's ``UNION ALL`` rows stay attributable to queries
 # (needed to rank / select). Dropped before the result is returned.
@@ -368,10 +355,10 @@ def _estimate_loop(conn, parts, survivor_idx, per_q_times, prefix, sample_mat_du
     estimated."""
     if not original_path:
         return None, None, None
-    m = _PREFIX_CTE_RE.match(prefix) if prefix else None
+    cte = _materialize.parse_cte_prefix(conn, prefix)
 
     # Primary: two-phase spill-aware plan-cost model.
-    if m:
+    if cte:
         full_conn = None
         try:
             sizes = _plan_cost.load_sizes(_database_path(conn))
@@ -380,7 +367,7 @@ def _estimate_loop(conn, parts, survivor_idx, per_q_times, prefix, sample_mat_du
                 full_conn = duckdb.connect(str(original_path), read_only=True)
                 total, est_mat, est_query = _plan_cost.estimate_loop_time(
                     conn, full_conn, parts, survivor_idx, per_q_times,
-                    m.group(1), m.group(2).strip(), sample_mat_dur, sizes, budget,
+                    cte[0], cte[1], sample_mat_dur, sizes, budget,
                 )
                 if total is not None:
                     return total, est_mat, est_query
@@ -399,8 +386,8 @@ def _estimate_loop(conn, parts, survivor_idx, per_q_times, prefix, sample_mat_du
 
     est_mat = 0.0
     extra_ratios = {}
-    if m:
-        name, body = m.group(1), m.group(2).strip()
+    if cte:
+        name, body = cte
         prefix_factor = _scale_factor(conn, body, sample_sizes, full_sizes)
         est_mat = (sample_mat_dur or 0.0) * prefix_factor
         # sample/full ratio of the materialized prefix table.
@@ -464,13 +451,13 @@ def _estimate_loop_between(es_conn, ef_conn, parts, survivor_idx, per_q, prefix,
                            mat_dur, sizes):
     """Two-phase loop estimate (materialize + query) on the Ef tier measured on
     Es. plan-cost primary + product-of-ratios fallback."""
-    m = _PREFIX_CTE_RE.match(prefix) if prefix else None
-    if m and sizes and sizes.get("full_ndv"):
+    cte = _materialize.parse_cte_prefix(es_conn, prefix)
+    if cte and sizes and sizes.get("full_ndv"):
         try:
             budget = _plan_cost.effective_budget(es_conn)
             total, est_mat, est_query = _plan_cost.estimate_loop_time(
                 es_conn, ef_conn, parts, survivor_idx, per_q,
-                m.group(1), m.group(2).strip(), mat_dur, sizes, budget,
+                cte[0], cte[1], mat_dur, sizes, budget,
             )
             if total is not None:
                 return total, est_mat, est_query
@@ -483,8 +470,8 @@ def _estimate_loop_between(es_conn, ef_conn, parts, survivor_idx, per_q, prefix,
         return None, None, None
     est_mat = 0.0
     extra_ratios = {}
-    if m:
-        name, body = m.group(1), m.group(2).strip()
+    if cte:
+        name, body = cte
         pf = _scale_factor(es_conn, body, s, f)
         est_mat = (mat_dur or 0.0) * pf
         extra_ratios[name] = (1.0 / pf) if pf > 0 else 1.0
@@ -777,24 +764,18 @@ def _run_batches(conn, eff_prefix, indexed_chunks, sql_params, *, total_queries,
     return combined, ran, elapsed, per_q
 
 
-def _prefix_is_cte(prefix):
-    """True when ``prefix`` is a ``WITH name AS (...)`` CTE — the only case
-    where materialization truly runs (a bare table name or a passthrough
-    prefix materializes nothing)."""
-    text = prefix.strip() if prefix else ""
-    return bool(text) and _PREFIX_CTE_RE.match(prefix) is not None
-
-
 def _materialize_and_report(conn, prefix, where):
     """Materialize ``prefix`` on ``conn`` for the ``where`` run (``"estimation"``
     or ``"full data"``) and return ``(eff_prefix, duration_s)``. When a CTE temp
     table is actually built, print the timed "Materializing prefix as a temp
     table <name> for the <where> run..." lines and return its build time; a
-    non-CTE prefix materializes nothing, prints nothing, and returns ``0.0``."""
-    if _prefix_is_cte(prefix):
-        # Parse the name for the message before doing the work, so the header
-        # prints at the *start* of materialization.
-        name = _PREFIX_CTE_RE.match(prefix).group(1)
+    non-CTE prefix (a bare table name) materializes nothing, prints nothing, and
+    returns ``0.0``."""
+    cte = _materialize.parse_cte_prefix(conn, prefix)
+    if cte is not None:
+        # Report the name before doing the work, so the header prints at the
+        # *start* of materialization.
+        name = cte[0]
         print(
             f"Materializing prefix as a temp table {name} for the {where} run...",
             flush=True,

@@ -12,20 +12,52 @@ lever), on whichever connection it is handed.
 """
 from __future__ import annotations
 
+import json
 import re
-
-# Accepts the optional ``MATERIALIZED`` / ``NOT MATERIALIZED`` DuckDB CTE hint
-# between ``AS`` and ``(`` (agents often add it); it is captured and dropped,
-# since the body is materialized as a temp table regardless. Kept in sync with
-# ``_sample.py``'s copy.
-_PREFIX_CTE_RE = re.compile(
-    r"^\s*WITH\s+(\w+)\s+AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(\s*([\s\S]*)\s*\)\s*$",
-    re.IGNORECASE,
-)
 # Unqualified SQL identifier (no schema qualification).
 _IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
 # Schema-qualified identifier (e.g. ``main.orders``) — not supported.
 _QUALIFIED_IDENT_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$")
+
+
+def parse_cte_prefix(con, prefix):
+    """Return ``(name, body)`` for the TERMINAL CTE of a ``WITH`` prefix, or
+    ``None`` if ``prefix`` is not a WITH-CTE.
+
+    Uses DuckDB's own parser (``json_serialize_sql``) rather than a regex, so it
+    handles every valid CTE shape an agent may write — the ``MATERIALIZED`` /
+    ``NOT MATERIALIZED`` hint, a column list (``base(x, y) AS ...``), leading
+    comments, quoted identifiers, a trailing ``;``, and multiple chained CTEs
+    (the LAST one is the CTE the per-query templates read). ``body`` is the
+    terminal CTE's inner query round-tripped back to SQL. Best-effort: any parse
+    failure returns ``None`` (the caller then treats the prefix as a bare table
+    name, or errors out)."""
+    if not prefix or not prefix.strip():
+        return None
+    # Complete the prefix into a parseable statement (the trailing SELECT is
+    # irrelevant — we only read the CTE map from the AST).
+    stmt = prefix.rstrip().rstrip(";") + "\nSELECT 1"
+    try:
+        ser = con.execute("SELECT json_serialize_sql(?)", [stmt]).fetchone()[0]
+        ast = json.loads(ser)
+        if ast.get("error"):
+            return None
+        ctes = ast["statements"][0]["node"].get("cte_map", {}).get("map", [])
+        if not ctes:
+            return None
+        entry = ctes[-1]
+        name = entry["key"]
+        # The CTE's query subtree is already statement-shaped ({node,
+        # named_param_map}); drop it into the same top-level envelope the
+        # serializer produced and deserialize it back to SQL text.
+        env = json.loads(ser)
+        env["statements"] = [entry["value"]["query"]]
+        body = con.execute(
+            "SELECT json_deserialize_sql(?)", [json.dumps(env)]
+        ).fetchone()[0]
+    except Exception:
+        return None
+    return name, body
 
 
 def _table_exists(con, name):
@@ -48,7 +80,7 @@ def materialize_prefix(con, prefix):
 
     * the temp table that was built (a CTE prefix);
     * the existing table referenced (a bare-identifier prefix); or
-    * ``None`` (a passthrough prefix).
+    * ``None`` (an empty prefix).
 
     For both the CTE and bare-identifier cases the per-query SELECTs
     reference ``name`` directly, so ``eff_prefix`` is ``""``.
@@ -57,11 +89,17 @@ def materialize_prefix(con, prefix):
     if not text:
         return prefix, None
 
-    m = _PREFIX_CTE_RE.match(prefix)
-    if m:
-        name, body = m.group(1), m.group(2).strip()
+    parsed = parse_cte_prefix(con, prefix)
+    if parsed is not None:
+        name, _body = parsed
+        # Materialize by re-running the ENTIRE prefix into a temp table named
+        # after the terminal CTE. Using the whole prefix (not just the extracted
+        # body) keeps a multi-CTE prefix correct: the terminal CTE may reference
+        # earlier CTEs, which are only in scope inside the original WITH clause.
+        stmt = prefix.rstrip().rstrip(";")
         con.execute(
-            f"CREATE OR REPLACE TEMP TABLE {name} AS SELECT * FROM (\n{body}\n)"
+            f'CREATE OR REPLACE TEMP TABLE "{name}" AS '
+            f'({stmt}\nSELECT * FROM "{name}")'
         )
         return "", name
 
@@ -83,5 +121,11 @@ def materialize_prefix(con, prefix):
             f"'WITH ... AS (...)' CTE."
         )
 
-    # Neither a CTE nor a table name: inline it unchanged.
-    return prefix, None
+    # Non-empty, but neither a parseable WITH-CTE nor an existing table name:
+    # fail loud rather than silently passing it through (a silent passthrough
+    # skips up-front materialization and reports/estimates its time as 0).
+    raise ValueError(
+        f"duckloop: prefix is neither a 'WITH name AS (...)' CTE nor an "
+        f"existing table name (got: {text[:80]!r}). If it is meant to be a "
+        f"CTE, make sure it parses as valid SQL."
+    )
