@@ -59,11 +59,12 @@ class LoopConnection:
     those full-data passes can open the full database on demand.
     """
 
-    def __init__(self, conn, *, original_path=None, memory_limit=None,
-                 threads=None):
+    def __init__(self, conn, *, original_path=None, large_path=None,
+                 memory_limit=None, threads=None):
         # Bypass __setattr__/__getattr__ forwarding for our own real fields.
         object.__setattr__(self, "_conn", conn)
         object.__setattr__(self, "_original_path", original_path)
+        object.__setattr__(self, "_large_path", large_path)
         object.__setattr__(self, "_memory_limit", memory_limit)
         object.__setattr__(self, "_threads", threads)
 
@@ -93,6 +94,7 @@ class LoopConnection:
         return _sample.run_exec(
             self._conn, query, parameters,
             original_path=self._original_path,
+            large_path=self._large_path,
             threads=self._threads,
             memory_limit=self._memory_limit,
             logger=_log.start_loop(),
@@ -136,10 +138,16 @@ def connect(
         rest_args = args
 
     original_path = None
+    large_path = None
     target = database
     if database not in (None, "", ":memory:"):
         original_path = str(Path(database))
         target = str(_sample.sample_db_path(database))
+        # sf>=100 two-sample layout: a larger sample sits between this (small)
+        # sample and the full data, switching con.execute / con.loop to 3 tiers.
+        lp = _sample.large_sample_db_path()
+        if lp is not None:
+            large_path = str(lp)
 
     if target is None:
         conn = _duckdb.connect(*rest_args, **kwargs)
@@ -154,6 +162,6 @@ def connect(
     # re-enables it only around long full-data statements (see _sample).
     _sample._set_progress_bar(conn, False)
     return LoopConnection(
-        conn, original_path=original_path,
+        conn, original_path=original_path, large_path=large_path,
         memory_limit=memory_limit, threads=threads,
     )

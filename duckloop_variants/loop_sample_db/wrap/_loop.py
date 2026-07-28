@@ -65,6 +65,7 @@ def loop(
         top_p=top_p,
         order_by=order_by,
         original_path=getattr(self, "_original_path", None),
+        large_path=getattr(self, "_large_path", None),
         threads=getattr(self, "_threads", None),
         memory_limit=getattr(self, "_memory_limit", None),
     )
