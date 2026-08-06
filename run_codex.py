@@ -42,9 +42,12 @@ import dataclasses
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +65,7 @@ from openai_codex.models import UnknownNotification
 # opt-in --duckloop variant wiring.
 from run_claude import (
     AGENT_PROMPT,
+    HARD_TIMEOUT_S,
     add_duckloop_args,
     duckloop_agent_env,
     duckloop_paths,
@@ -85,6 +89,48 @@ API_KEY_VAR = "OPENAI_API_KEY"
 API_BASE_VAR = "OPENAI_API_BASE"
 # Default base URL when API_BASE_VAR is not set in .env.
 DEFAULT_API_BASE = "https://api.openai.com/v1"
+
+
+def _descendant_pids(root_pid: int) -> list[int]:
+    """Every descendant PID of ``root_pid`` (breadth-first, parents before kids),
+    read from /proc so we need no psutil dependency.
+
+    Used by the hard-timeout watchdog: the Codex SDK spawns the ``codex`` binary
+    (and its sandbox helpers) as CHILDREN of this process, so killing our own
+    descendants tears down the agent tree without touching this process or its
+    caller (runner.py, which is our PARENT — never a descendant)."""
+    children: dict[int, list[int]] = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat") as f:
+                data = f.read()
+            # comm (field 2) may contain spaces/parens; ppid is the 2nd field
+            # after the closing ')'. Parse from the right of that paren.
+            ppid = int(data[data.rfind(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(ppid, []).append(int(entry))
+    out, stack = [], [root_pid]
+    while stack:
+        pid = stack.pop()
+        for child in children.get(pid, []):
+            out.append(child)
+            stack.append(child)
+    return out
+
+
+def _kill_descendants(root_pid: int, sig=signal.SIGKILL) -> int:
+    """SIGKILL every descendant of ``root_pid`` (deepest first). Returns the
+    number signalled. Never signals ``root_pid`` itself."""
+    pids = _descendant_pids(root_pid)
+    for pid in reversed(pids):
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return len(pids)
 
 
 def utc_now_iso() -> str:
@@ -287,6 +333,11 @@ def main():
     parser.add_argument("--model", default="gpt-5.5", help="Model to use (e.g. gpt-5.5)")
     parser.add_argument("--python-only", action="store_true", help="Deprecated/inert: accepted for backward compatibility but no longer changes the prompt")
     parser.add_argument("--sf", default=None, help="Deprecated/inert: accepted for backward compatibility but no longer changes the prompt (the 24GB memory note is now always included)")
+    parser.add_argument("--hard-timeout-s", type=int, default=HARD_TIMEOUT_S,
+                        help="Hard wall-clock cap for the whole agent run in seconds "
+                             f"(default {HARD_TIMEOUT_S}). On the deadline the codex "
+                             "subprocess tree is SIGKILLed and the partial trial "
+                             "archived. Set <= 0 to disable.")
     add_duckloop_args(parser)
     args = parser.parse_args()
 
@@ -457,6 +508,25 @@ def main():
     _sandbox = {s.value: s for s in Sandbox}.get(
         os.environ.get("CODEX_SANDBOX", "").strip(), Sandbox.workspace_write)
 
+    # Hard wall-clock cap: a watchdog thread SIGKILLs the codex subprocess tree
+    # (our descendants) after args.hard_timeout_s. Killing the child makes the
+    # blocking turn.stream() iterator raise (broken pipe / closed connection),
+    # which the except below catches, so control falls through to the normal
+    # archive path — the partial trial is saved exactly as on a clean finish.
+    timed_out = threading.Event()
+
+    def _hard_timeout():
+        timed_out.set()
+        n = _kill_descendants(os.getpid())
+        print(f"\n[{args.name}] HARD TIMEOUT: run exceeded {args.hard_timeout_s}s; "
+              f"SIGKILLed {n} codex subprocess(es)", file=sys.stderr)
+
+    watchdog = (threading.Timer(args.hard_timeout_s, _hard_timeout)
+                if args.hard_timeout_s > 0 else None)
+    if watchdog is not None:
+        watchdog.daemon = True
+        watchdog.start()
+
     try:
         with Codex(config=codex_config) as codex:
             thread = codex.thread_start(
@@ -472,21 +542,31 @@ def main():
                 render_codex_record(records[-1])   # print each event live
     except Exception as e:
         exit_code = 1
+        err = (f"hard timeout after {args.hard_timeout_s}s"
+               if timed_out.is_set() else f"{type(e).__name__}: {e}")
         records.append({
             "recordType": "event",
             "seq": len(records),
             "time": utc_now_iso(),
             "method": "sdk/error",
-            "error": f"{type(e).__name__}: {e}",
+            "error": err,
         })
-        print(f"[{args.name}] error: {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"[{args.name}] {'timed out' if timed_out.is_set() else 'error'}: "
+              f"{err}", file=sys.stderr)
     finally:
+        if watchdog is not None:
+            watchdog.cancel()
+        # Belt-and-suspenders: if we timed out, make sure no codex child lingers.
+        if timed_out.is_set():
+            _kill_descendants(os.getpid())
         # Flush + close the incremental run-file. (On a hard SIGKILL this never
         # runs, but every record was already flushed as it streamed, so the
         # on-disk file is intact up to the kill point.)
         run_fh.close()
 
     end_time = datetime.now(tz=timezone.utc)
+    if timed_out.is_set():
+        summary["status"] = summary["status"] or "timed_out"
     if summary["status"] == "failed":
         exit_code = exit_code or 1
 
@@ -502,6 +582,8 @@ def main():
         "sandbox": _sandbox.value,
         "approval_mode": ApprovalMode.deny_all.value,
         "python_only": args.python_only,
+        "timed_out": timed_out.is_set(),
+        "hard_timeout_s": args.hard_timeout_s,
         "start_time": start_time.isoformat(),
         "end_time": end_time.isoformat(),
         "duration_s": round((end_time - start_time).total_seconds(), 2),

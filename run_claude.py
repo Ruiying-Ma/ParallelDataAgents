@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -27,6 +28,9 @@ TRACES_DIR = REPO_ROOT / "traces"
 PARSE_TRACE = REPO_ROOT / "parse_trace.py"
 TASKS_DIR = REPO_ROOT / "tasks"
 FLUSH_WAIT_SECS = 7
+# Hard wall-clock cap on a single agent run. On the deadline the whole agent
+# process group is SIGKILLed and the partial trial is archived as usual.
+HARD_TIMEOUT_S = 10000
 
 # Unified prompt sent to every agent. Defined once here and imported by
 # run_codex.py and tasks/runner.py so all three stay byte-identical and trials
@@ -443,25 +447,53 @@ def render_stream_event(ev: dict) -> None:
         print(f"\n● done  {'  '.join(extra)}")
 
 
-def run_and_render(cmd: list, cwd: Path, env: dict) -> int:
+def run_and_render(cmd: list, cwd: Path, env: dict, timeout_s: int = HARD_TIMEOUT_S) -> int:
     """Run `claude` with stream-json output, rendering each event live.
 
     Returns the process exit code. stderr is left attached to the terminal so
     real errors still surface; stdout is the JSON event stream we parse.
+
+    A hard wall-clock timeout (``timeout_s``, disabled if <= 0) bounds the run.
+    The child is started in its own session (so it is a process-group leader):
+    on the deadline a watchdog SIGKILLs the entire group — `claude` plus every
+    bash/tool subprocess it spawned — not just the top process. That closes
+    stdout, the render loop hits EOF, ``proc.wait()`` returns (-SIGKILL), and
+    main() goes on to archive the partial trial exactly as on a clean exit.
     """
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, text=True)
-    for line in proc.stdout:
-        line = line.strip()
-        if not line:
-            continue
+    # start_new_session=True detaches the child into its own process group,
+    # keyed by proc.pid, so os.killpg below cannot touch this (the parent) or
+    # its caller (runner.py) — only the agent and its descendants.
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                            text=True, start_new_session=True)
+
+    def _kill_group():
+        print(f"\n[{'hard-timeout'}] {timeout_s}s wall-clock cap reached; "
+              f"SIGKILLing agent process group (pid {proc.pid})", file=sys.stderr)
         try:
-            ev = json.loads(line)
-        except json.JSONDecodeError:
-            # Not a JSON event (shouldn't normally happen) — echo raw.
-            print(line)
-            continue
-        render_stream_event(ev)
-    return proc.wait()
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    watchdog = threading.Timer(timeout_s, _kill_group) if timeout_s > 0 else None
+    if watchdog is not None:
+        watchdog.daemon = True
+        watchdog.start()
+    try:
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                # Not a JSON event (shouldn't normally happen) — echo raw.
+                print(line)
+                continue
+            render_stream_event(ev)
+        return proc.wait()
+    finally:
+        if watchdog is not None:
+            watchdog.cancel()
 
 
 def main():
@@ -478,6 +510,11 @@ def main():
                         help="BASH_MAX_TIMEOUT_MS injected into the run's settings env: "
                              "ceiling on a model-requested per-command Bash timeout in ms "
                              "(Claude Code default 600000). Omit to leave unset.")
+    parser.add_argument("--hard-timeout-s", type=int, default=HARD_TIMEOUT_S,
+                        help="Hard wall-clock cap for the whole agent run in seconds "
+                             f"(default {HARD_TIMEOUT_S}). On the deadline the agent "
+                             "process group is SIGKILLed and the partial trial archived. "
+                             "Set <= 0 to disable.")
     add_duckloop_args(parser)
     args = parser.parse_args()
 
@@ -656,7 +693,14 @@ def main():
          "--output-format", "stream-json", "--verbose"],
         cwd=agent_cwd,
         env=env,
+        timeout_s=args.hard_timeout_s,
     )
+    # A process-group SIGKILL from the hard-timeout watchdog surfaces as a
+    # negative return code (-SIGKILL); flag it so the metadata records the cap.
+    timed_out = returncode == -signal.SIGKILL
+    if timed_out:
+        print(f"[{args.name}] HARD TIMEOUT: run exceeded {args.hard_timeout_s}s "
+              f"and was killed; archiving partial trial")
 
     print(f"[{args.name}] run complete, waiting {FLUSH_WAIT_SECS}s for span flush...")
     time.sleep(FLUSH_WAIT_SECS)
@@ -675,6 +719,8 @@ def main():
         "end_time": end_time.isoformat(),
         "duration_s": round((end_time - start_time).total_seconds(), 2),
         "exit_code": returncode,
+        "timed_out": timed_out,
+        "hard_timeout_s": args.hard_timeout_s,
         "python_only": args.python_only,
         **resource_info,
     }
