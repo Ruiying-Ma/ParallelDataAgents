@@ -960,6 +960,10 @@ _GENDER_SPENDING_PATTERN_CODEX_GPT55_LIMITS = {
     "100": "28 minutes",
 }
 
+_CUST_FULFILLMENT_ANALYSIS_CODEX_GPT55_LIMITS = {
+    "10":  "15 minutes",
+}
+
 
 def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: str):
     """Look up the cmpr_budg time limit, or None if the combo is unsupported."""
@@ -976,7 +980,7 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
             return _VIEW_REVERSE_ENGINEERING_CODEX_GPT55_LIMITS.get(str(sf))
         return None
     if task_name == "fd_hard":
-        if agent == "codex" and model == "gpt-5.5":
+        if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _FD_HARD_CODEX_GPT55_LIMITS.get(str(sf))
         return None
     if task_name == "gender_spending_pattern_3":
@@ -984,12 +988,16 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
             return _GENDER_SPENDING_PATTERN_3_CODEX_GPT55_LIMITS.get(str(sf))
         return None
     if task_name == "habitual_returner_discovery":
-        if agent == "codex" and model == "gpt-5.5":
+        if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _HABITUAL_RETURNER_DISCOVERY_CODEX_GPT55_LIMITS.get(str(sf))
         return None
     if task_name == "gender_spending_pattern":
         if agent == "codex" and model == "gpt-5.5":
             return _GENDER_SPENDING_PATTERN_CODEX_GPT55_LIMITS.get(str(sf))
+        return None
+    if task_name == "cust_fulfillment_analysis":
+        if agent == "codex" and model == "gpt-5.5":
+            return _CUST_FULFILLMENT_ANALYSIS_CODEX_GPT55_LIMITS.get(str(sf))
         return None
     return _CMPR_BUDG_TIME_LIMITS.get((task_name, str(sf), agent))
 
