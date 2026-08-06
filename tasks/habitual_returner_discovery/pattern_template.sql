@@ -6,7 +6,17 @@
 -- A valid pattern reaches coverage = 1.0 AND purity = 1.0.
 
 WITH matched AS (
-    -- {{ your pattern: SELECT DISTINCT customer_sk FROM <chain join> }}
+    -- Your pattern: the customers whose history contains the chain.
+    -- SELECT DISTINCT the customer, and link each consecutive pair of activity
+    -- tables by EXACTLY two predicates:
+    --   * one equivalence key   e1.<key> = e2.<key>
+    --   * strict date order     e1.<earlier_date> < e2.<later_date>
+    SELECT DISTINCT e1.<customer_col> AS customer_sk
+    FROM <activity_table_1> e1
+    JOIN <activity_table_2> e2
+      ON e1.<join_key>     = e2.<join_key>
+     AND e1.<earlier_date> < e2.<later_date>
+    ...
 )
 SELECT
     count(*) FILTER (WHERE l.habitual_returner = 1)::DOUBLE
