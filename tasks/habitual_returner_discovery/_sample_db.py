@@ -185,4 +185,8 @@ def build(db_path, *, sample_ratio, min_rows, max_rows, logger=None, seed=0,
 
     # 5. FK closure: pull back the dimension rows the kept fact rows reference.
     common.fk_close(str(out), str(src))
+    # 6. Sizes sidecar (exact counts + per-column NDV/width) so the wrap variant's
+    #    plan-cost estimator works — the custom path above never touches
+    #    build_sample_db, which is where the generic builder writes it.
+    common.write_sizes_sidecar(str(out), str(src), logger=logger)
     return str(out)

@@ -178,8 +178,6 @@ stopped and is waiting for your answer.
 - **The later phases show an estimated time and a live ETA** — use them to size
   your wait, so you don't overshoot.
 
-
-
 ### Trim your sweeps with `loop`
 Only the queries kept by `top_k` / `top_p` (ranked on the sample) are re-run on
 the **full** data, so a tight cut is what makes a large sweep cheap.

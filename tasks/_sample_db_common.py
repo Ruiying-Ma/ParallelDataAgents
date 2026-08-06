@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -64,6 +65,78 @@ def sizes_sidecar_path(sample_db):
     scale by exact row counts instead of DuckDB's rough/unstable
     ``estimated_size``. Must travel with the sample db if it is relocated."""
     return Path(str(sample_db) + ".sizes.json")
+
+
+def _type_width_bytes(con, table, col, data_type):
+    """In-memory byte width of one column, for the plan-cost time estimator.
+
+    Fixed-width types map to their storage size; variable-width strings use the
+    average encoded length measured on the sample (+2 for the length prefix)."""
+    d = (data_type or "").upper()
+    if d.startswith("DECIMAL"):
+        nums = re.findall(r"\d+", d)
+        p = int(nums[0]) if nums else 18
+        return 2 if p <= 4 else 4 if p <= 9 else 8 if p <= 18 else 16
+    if "HUGEINT" in d:
+        return 16
+    if "BIGINT" in d or "DOUBLE" in d or "TIMESTAMP" in d or "TIME" in d:
+        return 8
+    if "DATE" in d:
+        return 4
+    if "SMALLINT" in d:
+        return 2
+    if "TINYINT" in d or "BOOL" in d:
+        return 1
+    if "INT" in d:
+        return 4
+    if "CHAR" in d or "VARCHAR" in d or "STRING" in d or "TEXT" in d:
+        try:
+            avg = con.execute(
+                f'SELECT ceil(coalesce(avg(length("{col}")), 1)) FROM main."{table}"'
+            ).fetchone()[0]
+        except Exception:
+            avg = 8
+        return int(avg or 1) + 2
+    return 8
+
+
+def _column_stats(con, tables):
+    """Per-column NDV (full + sample) and byte width for every table.
+
+    NDV is one ``approx_count_distinct`` scan per table over all columns (run on
+    both the attached original ``_dl_orig`` and the freshly built sample). Widths
+    are derived from the schema. Consumed by the wrap variant's plan-cost time
+    estimator (``tf = ts * Ef/Es``) via the sizes sidecar."""
+    full_ndv, sample_ndv, width = {}, {}, {}
+    for t in tables:
+        cols = [
+            r[0]
+            for r in con.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema='main' AND table_name=? ORDER BY ordinal_position",
+                [t],
+            ).fetchall()
+        ]
+        if not cols:
+            continue
+        proj = ", ".join(f'approx_count_distinct("{c}")' for c in cols)
+        try:
+            fr = con.execute(f'SELECT {proj} FROM _dl_orig.main."{t}"').fetchone()
+            sr = con.execute(f'SELECT {proj} FROM main."{t}"').fetchone()
+        except Exception:
+            continue
+        full_ndv[t] = {c: int(v or 0) for c, v in zip(cols, fr)}
+        sample_ndv[t] = {c: int(v or 0) for c, v in zip(cols, sr)}
+        types = {
+            r[0]: r[1]
+            for r in con.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_schema='main' AND table_name=?",
+                [t],
+            ).fetchall()
+        }
+        width[t] = {c: _type_width_bytes(con, t, c, types.get(c)) for c in cols}
+    return full_ndv, sample_ndv, width
 
 
 # ── foreign-key graph (child.fk -> parent.pk) ────────────────────────────
@@ -406,8 +479,19 @@ def build_sample_db(
             t: con.execute(f'SELECT count(*) FROM main."{t}"').fetchone()[0]
             for t in tables
         }
+        # Per-column NDV + width, so the wrap variant's plan-cost estimator can
+        # size hash-aggregate group counts (min(∏NDV, input)) and spill state.
+        full_ndv, sample_ndv, width = _column_stats(con, tables)
         sizes_sidecar_path(out).write_text(
-            json.dumps({"full": full_sizes, "sample": sample_sizes})
+            json.dumps(
+                {
+                    "full": full_sizes,
+                    "sample": sample_sizes,
+                    "full_ndv": full_ndv,
+                    "sample_ndv": sample_ndv,
+                    "width": width,
+                }
+            )
         )
         ev("materialize_end", kind="sample_sizes", n_tables=len(tables))
 
@@ -425,6 +509,51 @@ def build_sample_db(
         elapsed_s=round(dur, 6),
     )
     return str(out)
+
+
+def write_sizes_sidecar(sample_db, source_db, logger=None):
+    """Write the ``<sample_db>.sizes.json`` sidecar for an ALREADY-built sample
+    database — the SAME payload ``build_sample_db`` caches inline (exact per-table
+    ``COUNT(*)`` in both the full and sample db, plus per-column NDV + byte width).
+
+    For task-specific samplers that build the sample THEMSELVES (bypassing
+    ``build_sample_db`` — e.g. the customer-level habitual_returner sampler) and
+    still need the wrap variant's plan-cost time estimator, which returns ``n/a``
+    with no sidecar. Tables are taken from the source's ``main`` schema (the sample
+    carries the same set, some possibly empty); counts/NDV are read from each side.
+    Returns the sidecar path."""
+    sample_db, source_db = str(sample_db), str(source_db)
+    con = duckdb.connect(sample_db)
+    try:
+        con.execute(f"ATTACH '{source_db}' AS _dl_orig (READ_ONLY)")
+        tables = _list_tables(con, "_dl_orig")
+        full_sizes = {
+            t: con.execute(f'SELECT count(*) FROM _dl_orig.main."{t}"').fetchone()[0]
+            for t in tables
+        }
+        sample_sizes = {
+            t: con.execute(f'SELECT count(*) FROM main."{t}"').fetchone()[0]
+            for t in tables
+        }
+        full_ndv, sample_ndv, width = _column_stats(con, tables)
+        con.execute("DETACH _dl_orig")
+    finally:
+        con.close()
+    path = sizes_sidecar_path(sample_db)
+    path.write_text(
+        json.dumps(
+            {
+                "full": full_sizes,
+                "sample": sample_sizes,
+                "full_ndv": full_ndv,
+                "sample_ndv": sample_ndv,
+                "width": width,
+            }
+        )
+    )
+    if logger is not None:
+        logger.event("materialize_end", kind="sample_sizes", n_tables=len(tables))
+    return path
 
 
 def fk_close(sample_db, source_db, edges=None, max_iters=25):

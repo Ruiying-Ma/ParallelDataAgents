@@ -204,13 +204,15 @@ _WRAP_DIR = (
     REPO_ROOT / "duckloop_variants" / "loop_sample_db" / "wrap"
 )
 _WRAP_FILES = (
-    "__init__.py", "_chunker.py", "_loop.py", "_materialize.py", "_sample.py",
+    "__init__.py", "_chunker.py", "_loop.py", "_materialize.py", "_plan_cost.py",
+    "_sample.py",
 )
 _WRAP_SITECUSTOMIZE = _WRAP_DIR / "sitecustomize.py"
-# The wrap variant's own README. The full manual is still pending, so the file
-# is (deliberately) near-empty apart from the forbidden-usage note that bars the
-# module-level / ATTACH / CLI ways of reaching the data behind duckloop's back.
-_WRAP_README = REPO_ROOT / "duckloop_readmes" / "wrap.md"
+# The wrap variant's README, routed by scale factor: sf>=100 builds a second
+# (larger) sample and runs the three-tier flow (wrap_large.md); sf1/sf10 use the
+# single-sample two-tier flow (wrap_small.md).
+_WRAP_README_SMALL = REPO_ROOT / "duckloop_readmes" / "wrap_small.md"
+_WRAP_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_large.md"
 
 # Variants whose agent process must run with the project dir on PYTHONPATH so
 # the shipped ``sitecustomize.py`` is imported at interpreter startup (before
@@ -579,6 +581,23 @@ def add_duckloop_args(parser: argparse.ArgumentParser) -> None:
         help="mat_para_sample_trim: cap on any table's sampled row count in the "
              "sample database (default 1000000). Only used with --duckloop.",
     )
+    # wrap two-sample (sf>=100): a second, LARGER sample sits between the small
+    # sample and the full data. Each large param defaults to 10x the small one.
+    parser.add_argument(
+        "--sample-ratio-large", type=float, default=None,
+        help="wrap (sf>=100): Bernoulli fraction for the LARGER sample "
+             "(default 10x --sample-ratio).",
+    )
+    parser.add_argument(
+        "--sample-min-rows-large", type=int, default=None,
+        help="wrap (sf>=100): copy-whole threshold for the LARGER sample "
+             "(default 10x --sample-min-rows).",
+    )
+    parser.add_argument(
+        "--sample-max-rows-large", type=int, default=None,
+        help="wrap (sf>=100): per-table cap for the LARGER sample "
+             "(default 10x --sample-max-rows).",
+    )
 
 
 def resolve_task_name(project_dir) -> str | None:
@@ -633,6 +652,8 @@ def _project_sample_logger(folder: Path):
 
 def setup_duckloop_variant(folder: Path, variant: str, *,
                            sample_ratio: float, min_rows: int, max_rows: int,
+                           sf=None, ratio_large=None, min_rows_large=None,
+                           max_rows_large=None,
                            connector: str = _DUCKLOOP_CONNECTOR) -> None:
     """Prepare a project dir for a standalone duckloop variant, in three steps:
 
@@ -656,7 +677,9 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
 
     if variant == "wrap":
         _setup_wrap_variant(folder, sample_ratio=sample_ratio, min_rows=min_rows,
-                            max_rows=max_rows, connector=connector)
+                            max_rows=max_rows, sf=sf, ratio_large=ratio_large,
+                            min_rows_large=min_rows_large,
+                            max_rows_large=max_rows_large, connector=connector)
         return
 
     # ---- mat_para_sample_trim: flat layout (duckloop + sample in the folder) --
@@ -702,7 +725,8 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
 
 
 def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
-                        connector) -> None:
+                        sf=None, ratio_large=None, min_rows_large=None,
+                        max_rows_large=None, connector) -> None:
     """Prepare the ``wrap`` layout, which HIDES the sample/wrapper from the agent:
 
         <folder>/                (parent — NOT the agent's cwd)
@@ -743,9 +767,12 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     shutil.copy2(_WRAP_SITECUSTOMIZE, folder / "sitecustomize.py")
     print(f"[duckloop] assembled wrap package -> {dst} (outside agent cwd {work})")
 
-    # 3. Build the sample from work/db.duckdb, then relocate it to <folder>
+    # 3. Build the sample(s) from work/db.duckdb, then relocate to <folder>
     #    (outside work/). The per-task builder writes the sibling
-    #    work/db.sample.duckdb; move it up to the parent.
+    #    work/db.sample.duckdb; move it up to the parent under a stable name.
+    #    For sf>=100 a SECOND, larger sample (db.sample.large.duckdb) is built
+    #    first — it sits between the small sample and the full data in the
+    #    wrapper's three-tier con.execute / con.loop flow.
     db = work / "db.duckdb"
     if not db.is_file():
         raise FileNotFoundError(f"{db} not found; cannot build the sample database")
@@ -759,32 +786,44 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
             f"(see tasks/_sample_db_common.py)."
         )
     logger = _project_sample_logger(folder)  # duckloop/ is in <folder> -> events land there
-    built = builder.build(str(db), sample_ratio=float(sample_ratio),
-                          min_rows=int(min_rows), max_rows=int(max_rows), logger=logger)
-    sample_out = folder / "db.sample.duckdb"
-    if sample_out.exists():
-        sample_out.unlink()
-    shutil.move(str(built), str(sample_out))
-    # Relocate the row-count sidecar (``<sample>.sizes.json``) alongside the
-    # sample so the loop estimator can find it next to the moved db.
-    built_sizes = Path(str(built) + ".sizes.json")
-    if built_sizes.exists():
-        sizes_out = Path(str(sample_out) + ".sizes.json")
-        if sizes_out.exists():
-            sizes_out.unlink()
-        shutil.move(str(built_sizes), str(sizes_out))
-    print(f"[duckloop] built sample database via tasks/{task_name}/_sample_db.py "
-          f"(ratio={sample_ratio}, min_rows={min_rows}, max_rows={max_rows}) -> "
-          f"{sample_out} (outside agent cwd)")
 
-    # 4. Append the README to work/task.md.
+    def _build_and_place(out_name, ratio, minr, maxr):
+        built = builder.build(str(db), sample_ratio=float(ratio),
+                              min_rows=int(minr), max_rows=int(maxr), logger=logger)
+        out = folder / out_name
+        if out.exists():
+            out.unlink()
+        shutil.move(str(built), str(out))
+        built_sizes = Path(str(built) + ".sizes.json")
+        if built_sizes.exists():
+            sizes_out = Path(str(out) + ".sizes.json")
+            if sizes_out.exists():
+                sizes_out.unlink()
+            shutil.move(str(built_sizes), str(sizes_out))
+        print(f"[duckloop] built sample via tasks/{task_name}/_sample_db.py "
+              f"(ratio={ratio}, min_rows={minr}, max_rows={maxr}) -> "
+              f"{out} (outside agent cwd)")
+        return out
+
+    two_sample = sf is not None and int(sf) >= 100
+    if two_sample:
+        rl = ratio_large if ratio_large is not None else sample_ratio * 10
+        ml = min_rows_large if min_rows_large is not None else min_rows * 10
+        xl = max_rows_large if max_rows_large is not None else max_rows * 10
+        print(f"[duckloop] sf={sf} >= 100: building two samples (larger first)")
+        _build_and_place("db.sample.large.duckdb", rl, ml, xl)
+    _build_and_place("db.sample.duckdb", sample_ratio, min_rows, max_rows)
+
+    # 4. Append the README to work/task.md — the three-tier (large) manual for
+    #    the two-sample sf>=100 layout, else the two-tier (small) manual.
     task_md = work / "task.md"
     if not task_md.is_file():
         raise FileNotFoundError(f"{task_md} not found; cannot append the duckloop README")
-    readme = _WRAP_README.read_text()
+    readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
+    readme = readme_path.read_text()
     with open(task_md, "a") as f:
         f.write(f"\n\n---\n\n{connector}\n\n{readme}")
-    print(f"[duckloop] appended wrap README -> {task_md}")
+    print(f"[duckloop] appended wrap README ({readme_path.name}) -> {task_md}")
 
 
 def _is_wrap_layout(folder) -> bool:
@@ -819,7 +858,7 @@ def duckloop_agent_env(folder, variant=None) -> dict:
     existing ``PYTHONPATH``)."""
     parent = Path(folder).resolve()
     if variant == "wrap" or _is_wrap_layout(parent):
-        return {
+        env = {
             "PYTHONPATH": str(parent),
             "DUCKLOOP_SAMPLE_DB": str(parent / "db.sample.duckdb"),
             # The agent runs sandboxed to work/ (workspace-write): it can ONLY
@@ -830,6 +869,12 @@ def duckloop_agent_env(folder, variant=None) -> dict:
             # parent (outside the sandbox) silently drops every event.
             "DUCKLOOP_LOG": str(parent / "work" / ".loop_events.jsonl"),
         }
+        # sf>=100 two-sample layout: point the wrapper at the larger sample too,
+        # which switches con.execute / con.loop into the three-tier flow.
+        large = parent / "db.sample.large.duckdb"
+        if large.is_file():
+            env["DUCKLOOP_SAMPLE_DB_LARGE"] = str(large)
+        return env
     return {}
 
 
@@ -1275,6 +1320,10 @@ def run_task(
             sample_ratio=args.sample_ratio,
             min_rows=args.sample_min_rows,
             max_rows=args.sample_max_rows,
+            sf=args.sf,
+            ratio_large=args.sample_ratio_large,
+            min_rows_large=args.sample_min_rows_large,
+            max_rows_large=args.sample_max_rows_large,
             connector=connector,
         )
 

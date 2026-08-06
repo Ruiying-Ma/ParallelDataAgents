@@ -308,6 +308,10 @@ def main():
             sample_ratio=args.sample_ratio,
             min_rows=args.sample_min_rows,
             max_rows=args.sample_max_rows,
+            sf=args.sf,
+            ratio_large=args.sample_ratio_large,
+            min_rows_large=args.sample_min_rows_large,
+            max_rows_large=args.sample_max_rows_large,
         )
 
     # --- Credentials from .env (kept out of os.environ / the trace) ---

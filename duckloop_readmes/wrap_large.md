@@ -4,9 +4,10 @@ An **interactive and efficient** wrapper around [`duckdb`](https://duckdb.org/) 
 - a single ad-hoc query with `con.execute(...)`, and
 - a sweep (the "run the same query shape many times" pattern) with `con.loop(...)`.
 
-Each query first runs on a **sample** to estimate its result and time; you then
-decide whether to run it on the **full** data — so you explore cheaply and pay
-for the full data only when a query is worth it.
+Each query first runs on a **small sample** to estimate its result and time; you
+then decide whether to run it on larger data (a larger sample, or the **full**
+data) — so you explore cheaply and pay for the bigger runs only when a query is
+worth it.
 
 ## Setup and Connection
 
@@ -36,9 +37,10 @@ con = duckdb.connect("warehouse.duckdb", read_only=True,
 ## `con.execute` — your default for every ad-hoc query
 
 `con.execute(query)` runs on the sample first, shows the estimated result and
-full-data time, and asks whether to proceed on the full data — answer `y` to run
-it on the full data, `n` to keep the sample estimate. Either way it returns a
-normal duckdb result (`.df()` / `.fetchall()` / `.fetchone()`).
+the estimated time for the next larger run, and asks whether to proceed to
+larger data (a larger sample, or the full data) — answer `y` to run it there,
+`n` to keep the current estimate. Either way it returns a normal duckdb result
+(`.df()` / `.fetchall()` / `.fetchone()`).
 
 
 ## `con.loop` — your default for every sweep
@@ -53,7 +55,9 @@ normal duckdb result (`.df()` / `.fetchall()` / `.fetchone()`).
 Reach for `loop` any time you need to run the same query shape many
 times — once per value of some X. You write the query shape **once** as a
 template, list the values to sweep, and `loop` renders and runs them all
-efficiently.
+efficiently. 
+
+Similar to `con.execute`, `loop` runs multiple passes, but it stops at the larger sample and never reaches the full data.
 
 Its signature:
 
@@ -150,14 +154,19 @@ answer (use `con.execute` only for a genuine one-off). Work as follows:
 1. Form hypotheses.
 2. Sweep them in **one wide `con.loop`** — not ad-hoc `con.execute`.
 3. Until you have an answer that strictly satisfies the task (all requirements under `## Objective`), you haven't searched enough: sweep more hypotheses you haven't tried yet.
+4. Before finalizing, you MUST validate your answer on the **full** data with `con.execute` — never submit on sample evidence alone. If it is too expensive to confirm there, you may 
+- overfit: sweep more hypotheses you haven't tried yet, avoiding overfitting,
+- write an unnecessarily expensive query: rewrite it to be cheaper to run, or
+- set an overly small memory limit: raise it if there is enough memory left
 
 ### Never print results yourself
 `con.loop` and `con.execute` already print their results — never re-print them yourself.
 
 ### Answer the prompts live — never decide up front
 `con.execute` and `con.loop` **pause** and print the results and an estimated
-full-data time *before* they ask `[Y/N]`. You must **read the result/estimate
-and then decide** — proceed to the full data only when the estimate is worth it.
+time for the next larger run (a larger sample, or the full data) *before* they
+ask `[Y/N]`. You must **read the result/estimate and then decide** — proceed
+only when the estimate is worth it.
 
 - **Do** run your code with stdin left free — inline (`python -c "…"`) or as a
   script.
@@ -178,14 +187,23 @@ stopped and is waiting for your answer.
 - **The later phases show an estimated time and a live ETA** — use them to size
   your wait, so you don't overshoot.
 
-
-
 ### Trim your sweeps with `loop`
 Only the queries kept by `top_k` / `top_p` (ranked on the sample) are re-run on
-the **full** data, so a tight cut is what makes a large sweep cheap.
+**a larger sample** (`loop` never runs on the full data), so a tight cut is what makes a large sweep cheap.
 
 * **Keep the cut tight.** Sampling-based trimming is accurate even with a small
   `top_k` / `top_p`, so don't loosen it just to be safe; if genuinely unsure,
   relax it only slightly (e.g. `top_k` `0.1 → 0.12`).
 * **One row per query.** Trimming needs each query to return exactly one row; if
   a query returns several, `loop` returns the sample rows untrimmed.
+
+### Sweep on the small sample, validate on the larger — avoid the full data
+- **Sweep on the small sample.** At ~0.1% of the full data it is fast —
+  treat it as your working dataset and use it to rule out the many hypotheses that don't
+  hold. Only a few survive (including the ground-truth answer).
+- **Validate survivors on the larger sample, sparingly.** At 10% of the
+  full data it is much slower — treat it as your validation dataset: escalate only your
+  strongest few candidates, and never sweep on it. It is large enough to trust on its own —
+  a candidate that holds on the larger sample almost certainly holds on the full data.
+- **Never run on the full data** until you are finalizing your answer — never use it to
+  check intermediate candidates.
