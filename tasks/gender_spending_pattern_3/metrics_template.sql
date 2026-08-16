@@ -16,7 +16,7 @@
 -- METRICS CONVENTION (percentage points)
 --   F_pct / M_pct are each gender's share of ITS OWN total spend, so they each
 --   sum to 100 across all groups. max_diff and TV are in pp.
---   PASS THRESHOLDS:  max_diff > 10  AND  TV > 50.
+--   PASS THRESHOLDS:  max_diff > 13  AND  TV > 54.
 
 -- ── Summary metrics ─────────────────────────────────────────────────────────
 --   max_diff = largest per-group gap between the two distributions
@@ -36,6 +36,7 @@ diffs AS (
     FROM dist
 )
 SELECT
+    '{{GROUP_BY_ATTRS}}' AS group_by_attrs,
     MAX(diff)       AS max_diff,
     0.5 * SUM(diff) AS TV
 FROM diffs;
