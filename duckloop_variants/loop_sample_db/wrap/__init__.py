@@ -120,10 +120,16 @@ def connect(
     up-front sample.
 
     The caller's database path (positional or ``database=``) is rewritten to
-    its ``.sample`` sibling; every other argument (``read_only``, ``config``,
-    …) is forwarded unchanged, so the caller's chosen connection MODE is
-    inherited on the sample. An in-memory / pathless connection is opened as-is
-    (there is no sample to redirect to).
+    its ``.sample`` sibling; other arguments (``config`` …) are forwarded
+    unchanged. The sample is ALWAYS opened ``read_only=True`` regardless of the
+    mode the caller asked for: the wrap contract only ever reads the sample (the
+    full / larger-sample tiers are already read-only, see ``_open_full_connection``),
+    and a read-write open would take a write-lock + ``.wal`` next to the sample
+    file — which lives outside the agent's writable ``work/`` dir, so the codex
+    write-sandbox blocks it and the wrapper cannot open the sample at all. A
+    read-only open needs no write to the file or its directory. An in-memory /
+    pathless connection is opened as-is (no sample to redirect to, writable
+    in-process scratch).
     """
     # Identify the caller's database path without disturbing the rest of the
     # duckdb.connect argument list.
@@ -152,12 +158,24 @@ def connect(
     if target is None:
         conn = _duckdb.connect(*rest_args, **kwargs)
     else:
-        conn = _duckdb.connect(target, *rest_args, **kwargs)
+        # Force the sample connection read-only (drop any caller-supplied mode):
+        # the sample is only ever read, and a read-write open would need to write
+        # a lock/.wal beside the sample file, which sits outside work/ and the
+        # codex write-sandbox forbids — the very failure this avoids.
+        kwargs.pop("read_only", None)
+        conn = _duckdb.connect(target, *rest_args, read_only=True, **kwargs)
 
     if memory_limit is not None:
         conn.execute(f"PRAGMA memory_limit='{memory_limit}'")
     if threads is not None:
         conn.execute(f"PRAGMA threads={int(threads)}")
+    # Forbid disk spilling on the sample connection: a query that would spill to
+    # disk on the (small) sample is disallowed — it fails fast instead of writing
+    # temp files (duckloop catches it and reports it is not allowed).
+    try:
+        conn.execute("SET max_temp_directory_size='0B'")
+    except Exception:
+        pass
     # DuckDB's own progress bar is just noise under our TTY; keep it off. duckloop
     # re-enables it only around long full-data statements (see _sample).
     _sample._set_progress_bar(conn, False)

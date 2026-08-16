@@ -38,9 +38,10 @@ from pathlib import Path
 W = 10  # spill amplification weight (empirically calibrated)
 # Flat penalty on the materialization *write* cost when the body's full output
 # spills to disk but the sample fits in memory — the memory-write → disk-thrash
-# regime shift (calibrated on fd_hard sf100: a wide 288M-row temp table ran
-# ~55× slower than the pure row-count scaling predicted).
-_MAT_DISK_PENALTY = 5
+# regime shift. Set deliberately heavy (≥ the ~55× slowdown observed on fd_hard
+# sf100, where a wide 288M-row temp table far outran pure row-count scaling) so
+# the estimate strongly discourages spilling materializations.
+_MAT_DISK_PENALTY = 100
 # Max survivors to cost with EXPLAIN in a loop estimate. Real sweeps trim to
 # fewer than this, so it is effectively exhaustive; only a pathologically large
 # survivor set is capped — the top ``_MAX_EXPLAIN`` (by the loop's own ranking)
@@ -220,14 +221,21 @@ def plan_cost(root, group_cols, ndv_map, width_map, dcol, dcol_ndv, budget, w=W)
 
     ``ndv_map`` / ``width_map`` are flattened ``{col: value}`` maps for the side
     (sample or full) being costed; ``group_cols`` / ``dcol`` / ``dcol_ndv`` size
-    the hash-aggregate group count and distinct state. Returns a positive float,
-    or raises on a malformed tree (the caller treats that as "cannot estimate")."""
+    the hash-aggregate group count and distinct state. Returns ``(cost,
+    spill_ops)`` — a positive float plus the set of operator classes
+    (``{'agg', 'join', 'sort'}``) whose working set exceeded ``budget`` (would
+    spill). Raises on a malformed tree (the caller treats that as "cannot
+    estimate")."""
     prod_ndv = 1
     for c in group_cols:
         prod_ndv *= max(ndv_map.get(c, 1), 1)
     key_width = sum(width_map.get(c, 8) for c in group_cols) if group_cols else 8
     dwidth = width_map.get(dcol, 8) if dcol else 0
     total = [0.0]
+    # Operator classes whose in-memory working set exceeds ``budget`` (i.e. that
+    # DuckDB would spill to disk). Reported alongside the cost so callers can warn
+    # about a "possible disk spill" and attribute it to the right phase.
+    spill_ops = set()
 
     def child_cards(node):
         return [
@@ -263,6 +271,7 @@ def plan_cost(root, group_cols, ndv_map, width_map, dcol, dcol_ndv, budget, w=W)
                 else:
                     passes = math.ceil(ws / budget)
                     e = inp * (1 + 2 * w * passes)
+                    spill_ops.add("agg")
             elif name in _JOIN:
                 if ch:
                     build, probe = min(ch), max(ch)
@@ -272,6 +281,7 @@ def plan_cost(root, group_cols, ndv_map, width_map, dcol, dcol_ndv, budget, w=W)
                     else:
                         passes = math.ceil(ws / budget)
                         e = (build + probe) * (1 + 2 * w * passes)
+                        spill_ops.add("join")
                 else:
                     e = eff
             elif name in _SORT:
@@ -280,6 +290,7 @@ def plan_cost(root, group_cols, ndv_map, width_map, dcol, dcol_ndv, budget, w=W)
                 if ws > budget:
                     runs = math.ceil(ws / budget)
                     e += inp * 2 * max(math.ceil(math.log2(max(runs, 2))), 1) * w
+                    spill_ops.add("sort")
             else:
                 e = inp  # streaming / unknown operators
             total[0] += e
@@ -287,7 +298,7 @@ def plan_cost(root, group_cols, ndv_map, width_map, dcol, dcol_ndv, budget, w=W)
             visit(v)
 
     visit(root)
-    return total[0]
+    return total[0], spill_ops
 
 
 def _root_card(tree):
@@ -331,31 +342,38 @@ def _projected_row_width(conn, sql, width_map):
 # ── estimate entry points ────────────────────────────────────────────────────
 
 def estimate_exec_time(sample_conn, full_conn, sql, ts, sizes, budget):
-    """Full-data time for a standalone query: ``ts · Ef/Es``. ``None`` on any
-    failure (missing NDV, degenerate cost, EXPLAIN error)."""
+    """Full-data time for a standalone query: ``(tf, spilled)`` where ``tf =
+    ts · Ef/Es`` and ``spilled`` is True if the FULL-data plan would spill any
+    operator to disk. ``(None, False)`` on any failure (missing NDV, degenerate
+    cost, EXPLAIN error)."""
     if sizes is None or not sizes.get("full_ndv"):
-        return None
+        return None, False
     try:
         gcols = group_columns(sample_conn, sql)
         dcol = distinct_agg_column(sample_conn, sql)
         ndv_s = _flatten(sizes.get("sample_ndv"))
         ndv_f = _flatten(sizes.get("full_ndv"))
         width = _flatten(sizes.get("width"))
-        es = plan_cost(explain_tree(sample_conn, sql), gcols, ndv_s, width,
-                       dcol, ndv_s.get(dcol, 0) if dcol else 0, budget)
-        ef = plan_cost(explain_tree(full_conn, sql), gcols, ndv_f, width,
-                       dcol, ndv_f.get(dcol, 0) if dcol else 0, budget)
+        es, _ = plan_cost(explain_tree(sample_conn, sql), gcols, ndv_s, width,
+                          dcol, ndv_s.get(dcol, 0) if dcol else 0, budget)
+        ef, ef_ops = plan_cost(explain_tree(full_conn, sql), gcols, ndv_f, width,
+                               dcol, ndv_f.get(dcol, 0) if dcol else 0, budget)
     except Exception:
-        return None
+        return None, False
     if not (es > 0 and ef > 0 and math.isfinite(es) and math.isfinite(ef)):
-        return None
+        return None, False
     tf = ts * ef / es
-    return tf if math.isfinite(tf) and tf >= 0 else None
+    if not (math.isfinite(tf) and tf >= 0):
+        return None, False
+    return tf, bool(ef_ops)
 
 
 def estimate_loop_time(sample_conn, full_conn, parts, survivor_idx, per_q,
                        cte_name, cte_body, mat_dur, sizes, budget):
-    """Two-phase loop estimate → ``(total, materialize, query)`` seconds.
+    """Two-phase loop estimate → ``(total, materialize, query, mat_spill,
+    query_spill)`` — three time components (seconds) plus two booleans flagging
+    whether the materialization write/join and the per-query aggregation are
+    estimated to spill to disk on the target tier.
 
     Phase 1 (materialize): scale the measured sample materialization time by the
     larger of two full/sample ratios — the join *compute* cost (plan_cost over
@@ -375,10 +393,10 @@ def estimate_loop_time(sample_conn, full_conn, parts, survivor_idx, per_q,
     rank-ordered); real sweeps trim below that, so it is effectively exhaustive.
     Each costed survivor is EXPLAINed on the sample (where ``base`` is
     materialized) and via the *inlined* query on the full db, subtracting the
-    materialization cost to isolate query-phase work. ``(None, None, None)`` on
-    failure."""
+    materialization cost to isolate query-phase work. ``(None, None, None,
+    False, False)`` on failure."""
     if sizes is None or not sizes.get("full_ndv"):
-        return None, None, None
+        return None, None, None, False, False
     try:
         ndv_s = _flatten(sizes.get("sample_ndv"))
         ndv_f = _flatten(sizes.get("full_ndv"))
@@ -387,11 +405,14 @@ def estimate_loop_time(sample_conn, full_conn, parts, survivor_idx, per_q,
         # Phase 1 — materialization (CTE body: scans + joins, no group-by).
         tree_s = explain_tree(sample_conn, cte_body)
         tree_f = explain_tree(full_conn, cte_body)
-        es_mat = plan_cost(tree_s, [], ndv_s, width, None, 0, budget)
-        ef_mat = plan_cost(tree_f, [], ndv_f, width, None, 0, budget)
+        es_mat, _ = plan_cost(tree_s, [], ndv_s, width, None, 0, budget)
+        ef_mat, ef_mat_ops = plan_cost(tree_f, [], ndv_f, width, None, 0, budget)
         if not (es_mat > 0 and ef_mat > 0):
-            return None, None, None
+            return None, None, None, False, False
         compute_ratio = ef_mat / es_mat
+        # The materialization spills if the CTE body's joins overflow on the full
+        # side, or (below) if its output is too wide to write in memory (pen_f).
+        mat_spill = "join" in ef_mat_ops
         # Write term: materializing out_rows × row_width bytes to the temp table.
         # Dominant (and super-linear) for a wide body whose full output spills to
         # disk while the sample fits in memory — priced via the output-row ratio
@@ -415,34 +436,41 @@ def estimate_loop_time(sample_conn, full_conn, parts, survivor_idx, per_q,
             pen_s = _MAT_DISK_PENALTY if es_out * row_width > budget else 1.0
             write_ratio = (ef_out / es_out) * (pen_f / pen_s)
             ratio = max(compute_ratio, write_ratio)
+            mat_spill = mat_spill or (pen_f > 1.0)
         est_mat = (mat_dur or 0.0) * ratio
 
         # Phase 2 — average full/sample scale over the (top-capped) survivors.
         survivors = list(survivor_idx)
         if not survivors:
-            return est_mat, est_mat, 0.0
+            return est_mat, est_mat, 0.0, mat_spill, False
         costed = survivors[:_MAX_EXPLAIN]  # rank-ordered; cap the EXPLAIN work
         scales = []
+        query_spill = False
         for i in costed:
             part = parts[i]
             gcols = group_columns(sample_conn, part)
             dcol = distinct_agg_column(sample_conn, part)
-            es_q = plan_cost(explain_tree(sample_conn, part), gcols, ndv_s, width,
-                             dcol, ndv_s.get(dcol, 0) if dcol else 0, budget)
+            es_q, _ = plan_cost(explain_tree(sample_conn, part), gcols, ndv_s, width,
+                                dcol, ndv_s.get(dcol, 0) if dcol else 0, budget)
             inlined = f"WITH {cte_name} AS ({cte_body}) {part}"
-            ef_full = plan_cost(explain_tree(full_conn, inlined), gcols, ndv_f, width,
-                                dcol, ndv_f.get(dcol, 0) if dcol else 0, budget)
+            ef_full, ef_full_ops = plan_cost(explain_tree(full_conn, inlined),
+                                             gcols, ndv_f, width,
+                                             dcol, ndv_f.get(dcol, 0) if dcol else 0, budget)
+            # Query-phase spill = the aggregate / sort overflowing; the join spill
+            # (if any) belongs to the CTE body and is already in ``mat_spill``.
+            if ef_full_ops & {"agg", "sort"}:
+                query_spill = True
             ef_q = max(ef_full - ef_mat, 1.0)  # isolate query-phase work
             if es_q > 0:
                 scales.append(ef_q / es_q)
         if not scales:
-            return None, None, None
+            return None, None, None, False, False
         avg_scale = sum(scales) / len(scales)
         sample_query_time = sum(per_q.get(i, 0.0) for i in survivors)
         est_query = avg_scale * sample_query_time
     except Exception:
-        return None, None, None
+        return None, None, None, False, False
     total = est_mat + est_query
     if not math.isfinite(total):
-        return None, None, None
-    return total, est_mat, est_query
+        return None, None, None, False, False
+    return total, est_mat, est_query, mat_spill, query_spill

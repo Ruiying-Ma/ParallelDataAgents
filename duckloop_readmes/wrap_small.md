@@ -15,6 +15,7 @@ code changes; the wrapper handles everything.
 
 - Open a database with `con = duckdb.connect(...)` — the same signature as
   duckdb, plus `memory_limit=` / `threads=` kwargs that emit the matching `PRAGMA`.
+  The connection is **read-only**.
 - Run a single query with `con.execute(...)`, and a sweep with `con.loop(...)`.
 
 **Do not reach the data any other way:**
@@ -150,14 +151,19 @@ answer (use `con.execute` only for a genuine one-off). Work as follows:
 1. Form hypotheses.
 2. Sweep them in **one wide `con.loop`** — not ad-hoc `con.execute`.
 3. Until you have an answer that strictly satisfies the task (all requirements under `## Objective`), you haven't searched enough: sweep more hypotheses you haven't tried yet.
+4. Before finalizing, you MUST validate your answer on the **full** data with `con.execute` — never submit on sample evidence alone. If it is too expensive to confirm there, you may 
+- overfit: sweep more hypotheses you haven't tried yet, avoiding overfitting,
+- write an unnecessarily expensive query: rewrite it to be cheaper to run, or
+- set an overly small memory limit: raise it if there is enough memory left
 
 ### Never print results yourself
-`con.loop` and `con.execute` already print their results — never re-print them yourself.
+- `con.loop` and `con.execute` already print their results — never re-print them yourself.
+- `con.loop` shows only the **top 100 rows** of a result; a larger result is also written to a CSV file, which you can read later as needed.
 
 ### Answer the prompts live — never decide up front
 `con.execute` and `con.loop` **pause** and print the results and an estimated
-full-data time *before* they ask `[Y/N]`. You must **read the result/estimate
-and then decide** — proceed to the full data only when the estimate is worth it.
+full-data time *before* they ask `[Y/N]`. You must **read the result/estimate and then decide** — proceed
+only when the estimate is worth it.
 
 - **Do** run your code with stdin left free — inline (`python -c "…"`) or as a
   script.
@@ -187,3 +193,11 @@ the **full** data, so a tight cut is what makes a large sweep cheap.
   relax it only slightly (e.g. `top_k` `0.1 → 0.12`).
 * **One row per query.** Trimming needs each query to return exactly one row; if
   a query returns several, `loop` returns the sample rows untrimmed.
+
+### Sweep on the small sample, validate on the full data
+- **Sweep on the small sample.** At ~{{sample_ratio}}% of the full data it is fast —
+  treat it as your working dataset and use it to rule out the many hypotheses that don't
+  hold. Only a few survive (including the ground-truth answer).
+- **Validate survivors on the full data, sparingly.** The
+  full data it is much slower — treat it as your validation dataset: escalate only your
+  strongest few candidates, and never sweep on it.

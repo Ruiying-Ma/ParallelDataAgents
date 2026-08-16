@@ -326,7 +326,7 @@ def _estimate_exec(conn, query, sample_elapsed, original_path):
         if sizes and sizes.get("full_ndv"):
             budget = _plan_cost.effective_budget(conn)
             full_conn = duckdb.connect(str(original_path), read_only=True)
-            tf = _plan_cost.estimate_exec_time(
+            tf, _ = _plan_cost.estimate_exec_time(
                 conn, full_conn, query, sample_elapsed, sizes, budget
             )
             if tf is not None:
@@ -365,7 +365,7 @@ def _estimate_loop(conn, parts, survivor_idx, per_q_times, prefix, sample_mat_du
             if sizes and sizes.get("full_ndv"):
                 budget = _plan_cost.effective_budget(conn)
                 full_conn = duckdb.connect(str(original_path), read_only=True)
-                total, est_mat, est_query = _plan_cost.estimate_loop_time(
+                total, est_mat, est_query, _, _ = _plan_cost.estimate_loop_time(
                     conn, full_conn, parts, survivor_idx, per_q_times,
                     cte[0], cte[1], sample_mat_dur, sizes, budget,
                 )
@@ -427,47 +427,53 @@ def _tier_sizes(es_sidecar, ef_sidecar, ef_is_full):
 
 
 def _estimate_exec_between(es_conn, ef_conn, query, ts, sizes):
-    """Estimated time on the Ef tier for ``query`` measured on Es (``ts·Ef/Es``),
-    plan-cost primary + product-of-ratios fallback. ``None`` if neither works."""
+    """Estimated ``(time, spill)`` on the Ef tier for ``query`` measured on Es
+    (``ts·Ef/Es``); ``spill`` flags a probable full-tier disk spill. plan-cost
+    primary + product-of-ratios fallback (the fallback reports ``spill=False``).
+    ``(None, False)`` if neither works."""
     try:
         if sizes and sizes.get("full_ndv"):
             budget = _plan_cost.effective_budget(es_conn)
-            tf = _plan_cost.estimate_exec_time(es_conn, ef_conn, query, ts, sizes, budget)
+            tf, spill = _plan_cost.estimate_exec_time(
+                es_conn, ef_conn, query, ts, sizes, budget)
             if tf is not None:
-                return tf
+                return tf, spill
     except Exception:
         pass
     try:
         s = {k: int(v) for k, v in (sizes.get("sample") or {}).items()}
         f = {k: int(v) for k, v in (sizes.get("full") or {}).items()}
         if s and f:
-            return ts * _scale_factor(es_conn, query, s, f)
+            return ts * _scale_factor(es_conn, query, s, f), False
     except Exception:
         pass
-    return None
+    return None, False
 
 
 def _estimate_loop_between(es_conn, ef_conn, parts, survivor_idx, per_q, prefix,
                            mat_dur, sizes):
-    """Two-phase loop estimate (materialize + query) on the Ef tier measured on
-    Es. plan-cost primary + product-of-ratios fallback."""
+    """Two-phase loop estimate ``(total, materialize, query, mat_spill,
+    query_spill)`` on the Ef tier measured on Es; the two booleans flag a probable
+    disk spill in each phase. plan-cost primary + product-of-ratios fallback (the
+    fallback reports both spill flags ``False``)."""
     cte = _materialize.parse_cte_prefix(es_conn, prefix)
     if cte and sizes and sizes.get("full_ndv"):
         try:
             budget = _plan_cost.effective_budget(es_conn)
-            total, est_mat, est_query = _plan_cost.estimate_loop_time(
-                es_conn, ef_conn, parts, survivor_idx, per_q,
-                cte[0], cte[1], mat_dur, sizes, budget,
-            )
+            total, est_mat, est_query, mat_spill, query_spill = \
+                _plan_cost.estimate_loop_time(
+                    es_conn, ef_conn, parts, survivor_idx, per_q,
+                    cte[0], cte[1], mat_dur, sizes, budget,
+                )
             if total is not None:
-                return total, est_mat, est_query
+                return total, est_mat, est_query, mat_spill, query_spill
         except Exception:
             pass
     try:
         s = {k: int(v) for k, v in (sizes.get("sample") or {}).items()}
         f = {k: int(v) for k, v in (sizes.get("full") or {}).items()}
     except Exception:
-        return None, None, None
+        return None, None, None, False, False
     est_mat = 0.0
     extra_ratios = {}
     if cte:
@@ -479,7 +485,7 @@ def _estimate_loop_between(es_conn, ef_conn, parts, survivor_idx, per_q, prefix,
     for i in survivor_idx:
         est_query += per_q.get(i, 0.0) * _scale_factor(
             es_conn, parts[i], s, f, extra_ratios)
-    return est_mat + est_query, est_mat, est_query
+    return est_mat + est_query, est_mat, est_query, False, False
 
 
 def _index_survivors(run_indices, parts):
@@ -502,7 +508,8 @@ def _run_survivor_batches(conn, prefix, run_indices, parts, sql_params, *,
     (long) full-data materialization. Returns ``(combined_df, per_q, mat_dur)``."""
     ctx = _progress_bar(conn) if progress else contextlib.nullcontext()
     with ctx:
-        eff, mat_dur = _materialize_and_report(conn, prefix, where=where)
+        eff, mat_dur = _materialize_and_report(
+            conn, prefix, where=where, n_queries=len(run_indices))
     indexed = _index_survivors(run_indices, parts)
     combined, _, _, per_q = _run_batches(
         conn, eff, indexed, sql_params,
@@ -542,7 +549,9 @@ def _print_results(title, df):
 # tool-output token budget, which then blind-truncates the middle. So loop result
 # displays are capped to the top rows (``df`` is already ordered by order_by, so
 # these are the top-ranked ones); the full result is still RETURNED by the call.
-_ROW_DISPLAY_CAP = 100
+# Task-specific via DUCKLOOP_ROW_CAP (set by the runner from the task name):
+# default 100, 50 for habitual_returner_discovery.
+_ROW_DISPLAY_CAP = int(os.environ.get("DUCKLOOP_ROW_CAP") or 100)
 
 
 def _print_results_capped(title, df, cap=_ROW_DISPLAY_CAP):
@@ -557,6 +566,44 @@ def _print_results_capped(title, df, cap=_ROW_DISPLAY_CAP):
     else:
         print(f"{title}:", flush=True)
     print(df.to_string(index=False, max_rows=None, max_colwidth=None), flush=True)
+
+
+# When a result has MORE rows than the on-screen cap (``_ROW_DISPLAY_CAP``), the
+# FULL (uncapped) result is also written to a CSV in the agent's workspace (cwd =
+# work/) and a pointer line is printed after the capped table — so the CSV appears
+# exactly when the display is truncated. The on-screen output is unchanged.
+
+
+def _dump_full_result_if_large(df, n_batches=None):
+    """If ``df`` has MORE rows than ``_ROW_DISPLAY_CAP`` (the same cutoff the
+    on-screen table uses), write the FULL (uncapped) result to an ``<HHMMSS>.csv``
+    file in the current working directory (the agent's ``work/``) and return its
+    filename; otherwise return ``None``. ``n_batches`` is accepted but unused — the
+    trigger is the row count, matched to the display cap.
+
+    The filename is the wall-clock time (hour/minute/second). The name is claimed
+    with an atomic ``O_EXCL`` create, so two writers that hit the SAME second
+    (even in different processes) never write to the same file — the loser falls
+    through to the next ``_N`` suffix. Any write error is swallowed (returns
+    ``None``) so a failed dump never breaks the sweep."""
+    if df is None or len(df) <= _ROW_DISPLAY_CAP:
+        return None
+    try:
+        base = time.strftime("%H%M%S")
+        candidate = f"{base}.csv"
+        n = 2
+        while True:
+            try:
+                fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                break
+            except FileExistsError:
+                candidate = f"{base}_{n}.csv"
+                n += 1
+        with os.fdopen(fd, "w", newline="") as fh:
+            df.to_csv(fh, index=False)
+        return candidate
+    except Exception:
+        return None
 
 
 class _ExecResult:
@@ -673,12 +720,17 @@ def _database_path(conn):
     return row[0] if row else None
 
 
-def _open_full_connection(original_path, threads, memory_limit):
+def _open_full_connection(original_path, threads, memory_limit, forbid_spill=False):
     """Open a read-only connection to the ORIGINAL (full) database for the
     confirmation pass, mirroring ``threads`` / ``memory_limit`` so its timings
     are comparable to the sample loop's. The full data is only ever read, so
     this connection is always read-only regardless of the mode the caller chose
-    for its (sample-backed) connection."""
+    for its (sample-backed) connection.
+
+    When ``forbid_spill`` is set, disk spilling is disabled on the connection
+    (``max_temp_directory_size='0B'``) so any operation that would spill raises a
+    deterministic error instead of writing temp files. Used for the SAMPLE tiers
+    (the larger sample), where spilling to disk is not allowed."""
     con = duckdb.connect(str(original_path), read_only=True)
     if threads is not None:
         try:
@@ -690,8 +742,38 @@ def _open_full_connection(original_path, threads, memory_limit):
             con.execute(f"PRAGMA memory_limit='{memory_limit}'")
         except Exception:
             pass
+    if forbid_spill:
+        try:
+            con.execute("SET max_temp_directory_size='0B'")
+        except Exception:
+            pass
     _set_progress_bar(con, False)
     return con
+
+
+# Every pass MUST run in memory: spilling to disk is not allowed on the small
+# sample, the larger sample, OR the full data — a spilling validation is the
+# cost/latency trap we want to forbid. Each connection is opened with spilling
+# disabled (``max_temp_directory_size='0B'``); if a query would spill, DuckDB
+# raises, we catch it, and surface the tier-specific message below.
+def _spill_msg(where):
+    """The 'spill not allowed' message for a tier — ``where`` is a noun phrase
+    such as 'the small sample', 'the larger sample', or 'the full data'."""
+    return f"this query would spill to disk on {where}, which is not allowed"
+
+
+def _is_spill_error(exc):
+    """True if ``exc`` is a would-spill failure. With spilling disabled
+    (``max_temp_directory_size='0B'``) an operation that needs to spill surfaces
+    either as an explicit temp/spill error OR as a plain out-of-memory (it hit the
+    memory limit and could not offload to disk). Both mean "this would spill",
+    which we forbid. Also matches the legacy read-only temp-dir artifact."""
+    m = str(exc).lower()
+    return any(s in m for s in (
+        "max_temp_directory_size", "temporary directory", "temporary file",
+        "failed to create directory", "could not write", "offload",
+        "read-only file system", "out of memory", "could not allocate",
+    ))
 
 
 # ── batched execution ───────────────────────────────────────────────────────
@@ -702,12 +784,20 @@ def _wrap(idx, part):
     return f"SELECT {idx} AS {_QIDX}, _dl.* FROM (\n{part}\n) AS _dl"
 
 
+# The batched progress table (done/elapsed/avg/ETA) is throttled to at most one
+# row per this many seconds, so a many-thousand-batch sweep doesn't flood the
+# caller's output (which truncates, hiding the final results). The last batch of
+# each pass always prints, so completion is shown immediately.
+_PROGRESS_PRINT_INTERVAL_S = 10.0
+
+
 def _run_batches(conn, eff_prefix, indexed_chunks, sql_params, *, total_queries,
                  logger, kind, start_ran=0, start_elapsed=0.0, batch_index_offset=0):
     """Run each chunk as one batched ``UNION ALL`` query (rows tagged with
     ``_QIDX``), timing each batch and printing a compact progress table — a
-    header row (``done | elapsed | avg/q | ETA``) then one accumulating row
-    per batch.
+    header row (``done | elapsed | avg/q | ETA``) then an accumulating row at
+    most once every ``_PROGRESS_PRINT_INTERVAL_S`` seconds (the final batch of
+    each pass always prints, so completion is shown immediately).
 
     Can be called incrementally: pass the running ``start_ran`` / ``start_elapsed``
     and a ``batch_index_offset`` so a later call continues the same accumulating
@@ -724,6 +814,8 @@ def _run_batches(conn, eff_prefix, indexed_chunks, sql_params, *, total_queries,
     ran = start_ran
     elapsed = start_elapsed
     per_q = {}
+    last_print = time.perf_counter()  # throttle window start for the progress table
+    n_chunks = len(indexed_chunks)
     for local_i, chunk in enumerate(indexed_chunks):
         batch_index = batch_index_offset + local_i
         wrapped = [_wrap(idx, part) for idx, part in chunk]
@@ -748,36 +840,52 @@ def _run_batches(conn, eff_prefix, indexed_chunks, sql_params, *, total_queries,
         eta = max(total_queries - ran, 0) * avg
         if local_i == 0:
             # Header row at the start of each (sub-)pass — including the resumed
-            # run after an interaction — then one row per batch.
+            # run after an interaction.
             print(
                 f"\t{'done':>9}  {'elapsed':>10}  {'avg/q':>10}  {'ETA':>10}",
                 flush=True,
             )
-        print(
-            f"\t{f'{ran}/{total_queries}':>9}  {_fmt_dur(elapsed):>10}  "
-            f"{_fmt_dur(avg):>10}  {_fmt_dur(eta):>10}",
-            flush=True,
-        )
+        # Print the accumulating row at most once per _PROGRESS_PRINT_INTERVAL_S
+        # seconds; the LAST batch of this pass always prints so completion shows
+        # immediately (avoids one row per batch flooding — and truncating — the
+        # caller's output on a many-thousand-batch sweep).
+        now = time.perf_counter()
+        if local_i == n_chunks - 1 or (now - last_print) >= _PROGRESS_PRINT_INTERVAL_S:
+            print(
+                f"\t{f'{ran}/{total_queries}':>9}  {_fmt_dur(elapsed):>10}  "
+                f"{_fmt_dur(avg):>10}  {_fmt_dur(eta):>10}",
+                flush=True,
+            )
+            last_print = now
     if not dfs:
         return None, ran, elapsed, per_q
     combined = _pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
     return combined, ran, elapsed, per_q
 
 
-def _materialize_and_report(conn, prefix, where):
+def _materialize_and_report(conn, prefix, where, *, n_queries=None):
     """Materialize ``prefix`` on ``conn`` for the ``where`` run (``"estimation"``
     or ``"full data"``) and return ``(eff_prefix, duration_s)``. When a CTE temp
     table is actually built, print the timed "Materializing prefix as a temp
     table <name> for the <where> run..." lines and return its build time; a
     non-CTE prefix (a bare table name) materializes nothing, prints nothing, and
-    returns ``0.0``."""
+    returns ``0.0``.
+
+    Shortcut: a pass that runs a SINGLE query (``n_queries == 1``) gains nothing
+    from a reusable temp table, so a CTE prefix is INLINED into that one query
+    (eff_prefix = the CTE text, build time 0) instead of being materialized —
+    which avoids the temp-table build/write that, on the full data, is the
+    dominant cost. The CTE's cost is then folded into that query's own runtime."""
     cte = _materialize.parse_cte_prefix(conn, prefix)
     if cte is not None:
-        # Report the name before doing the work, so the header prints at the
-        # *start* of materialization.
-        name = cte[0]
+        if n_queries == 1:
+            # No reuse to amortize -> inline the CTE into the single query.
+            return prefix, 0.0
+        # Report the name(s) before doing the work, so the header prints at the
+        # *start* of materialization (every CTE in the prefix is materialized).
+        names = ", ".join(n for n, _b, _a in _materialize.parse_ctes(conn, prefix))
         print(
-            f"Materializing prefix as a temp table {name} for the {where} run...",
+            f"Materializing prefix as temp table(s) {names} for the {where} run...",
             flush=True,
         )
         t0 = time.perf_counter()
@@ -980,7 +1088,8 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         sample_path = _database_path(conn)
 
         # ---- 1. materialize the prefix on the sample ----
-        eff_sample, mat_dur = _materialize_and_report(conn, prefix, where="estimation")
+        eff_sample, mat_dur = _materialize_and_report(
+            conn, prefix, where="estimation", n_queries=n_queries)
         print("\nEstimating the sweep on a sample...", flush=True)
 
         # ---- 2. run the FIRST batch on the sample ----
@@ -1029,10 +1138,13 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         # if they decline the full-data pass.
         sample_results = _finalize(combined, order_cols)
         print(flush=True)  # separator: streaming table -> results block
+        dumped = _dump_full_result_if_large(sample_results, len(chunks))
         _print_results_capped(
             f"Estimated results for all {n_queries} queries",
             sample_results,
         )
+        if dumped:
+            print(f"The full result is stored in {dumped}", flush=True)
 
         # In-memory connection: there is no full database to escalate to.
         if not original_path:
@@ -1063,99 +1175,98 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             )
             return combined.iloc[0:0].drop(columns=[_QIDX]).reset_index(drop=True)
 
-        # ---- 2. build the escalation chain: larger sample (sf>=100), then full --
+        # ---- 2. the ONE escalation tier ----
+        # sf<100: escalate small -> full. sf>=100: escalate small -> the LARGER
+        # SAMPLE and STOP — con.loop never runs on the full data. (A candidate
+        # that holds on the larger sample is trusted; a genuine full-data check,
+        # if ever needed, is done with con.execute, which still reaches full.)
         small_sidecar = _sidecar_for(sample_path)
-        tiers = []
         if large_path:
-            tiers.append({"path": str(large_path), "is_full": False,
-                          "sidecar": _sidecar_for(str(large_path)),
-                          "where": "larger sample", "target": "a larger sample"})
-        prev_sc = tiers[-1]["sidecar"] if tiers else small_sidecar
-        tiers.append({"path": str(original_path), "is_full": True,
-                      "sidecar": prev_sc, "where": "full data",
-                      "target": "the full data"})
+            tier = {"path": str(large_path), "is_full": False,
+                    "sidecar": _sidecar_for(str(large_path)),
+                    "where": "larger sample", "target": "a larger sample"}
+        else:
+            tier = {"path": str(original_path), "is_full": True,
+                    "sidecar": small_sidecar, "where": "full data",
+                    "target": "the full data"}
 
-        prev_conn, prev_results = conn, combined
-        prev_per_q, prev_mat, prev_sidecar = per_q, mat_dur, small_sidecar
+        n_run = len(survivors)
+        n_desc = _survivor_desc(trimmed, top_k, top_p, n_run)
+        tier_name = Path(tier["path"]).name
+        target = tier["target"]
+        # Only the full data is named; a larger sample is anonymous (like the
+        # small sample), so the agent never sees a sample db filename.
+        named = f"{target} {tier_name}" if tier["is_full"] else target
+        # Every tier must run in memory; disable spilling so a query that would
+        # spill fails fast (caught below) instead of writing to disk.
+        tier_conn = _open_full_connection(
+            tier["path"], threads, memory_limit, forbid_spill=True)
+        to_close.append(tier_conn)
 
-        for tier in tiers:
-            n_run = len(survivors)
-            n_desc = _survivor_desc(trimmed, top_k, top_p, n_run)
-            tier_name = Path(tier["path"]).name
-            target = tier["target"]
-            # Only the full data is named; a larger sample is anonymous (like the
-            # small sample), so the agent never sees a sample db filename.
-            named = f"{target} {tier_name}" if tier["is_full"] else target
-            tier_conn = _open_full_connection(tier["path"], threads, memory_limit)
-            to_close.append(tier_conn)
-
-            # ---- INTERACTION: estimate this tier from the previous one, ask ----
-            sizes = _tier_sizes(prev_sidecar, tier["sidecar"], tier["is_full"])
-            est_total, est_mat, est_query = _estimate_loop_between(
-                prev_conn, tier_conn, parts, survivors, prev_per_q, prefix,
-                prev_mat, sizes,
+        # ---- INTERACTION: estimate the tier from the small sample, then ask ----
+        sizes = _tier_sizes(small_sidecar, tier["sidecar"], tier["is_full"])
+        est_total, est_mat, est_query, mat_spill, query_spill = _estimate_loop_between(
+            conn, tier_conn, parts, survivors, per_q, prefix, mat_dur, sizes,
+        )
+        spill_note = " (possible disk spill)"
+        proceed = _ask_proceed(
+            f"Running {n_desc} on {named} is estimated at "
+            f"{_fmt_est(est_total)} (materialization {_fmt_est(est_mat)}"
+            f"{spill_note if mat_spill else ''}, "
+            f"query execution {_fmt_est(est_query)}"
+            f"{spill_note if query_spill else ''}). "
+            f"Proceed to {target}? [Y/N]: "
+        )
+        if not proceed:
+            print(
+                f"Not proceeding to {target}; the results shown above are "
+                f"returned.",
+                flush=True,
             )
-            proceed = _ask_proceed(
-                f"Running {n_desc} on {named} is estimated at "
-                f"{_fmt_est(est_total)} (materialization {_fmt_est(est_mat)}, "
-                f"query execution {_fmt_est(est_query)}). "
-                f"Proceed to {target}? [Y/N]: "
-            )
-            if not proceed:
-                print(
-                    f"Not proceeding to {target}; the results shown above are "
-                    f"returned.",
-                    flush=True,
-                )
-                return _finalize(prev_results, order_cols)
+            return sample_results
 
-            # ---- run the pass on this tier (no mid-pass pause) ----
-            print(f"\nRunning {n_desc} on {named}...", flush=True)
+        # ---- run the pass on this (terminal) tier, then final top_k / top_p ----
+        print(f"\nRunning {n_desc} on {named}...", flush=True)
+        try:
             combined_tier, per_q_tier, mat_tier = _run_survivor_batches(
                 tier_conn, prefix, survivors, parts, sql_params, logger=logger,
                 kind=("full" if tier["is_full"] else "large"),
                 where=tier["where"], progress=tier["is_full"],
             )
-
-            if tier["is_full"]:
-                # ---- final selection on the full data (top_k INTERSECT top_p) --
-                if trimmed and _one_row_per_query(combined_tier, n_run):
-                    ranked_full = _rank(combined_tier, order_cols)
-                    final_sel = _selected_indices(ranked_full, order_cols, m, top_p_pairs)
-                    result = ranked_full[ranked_full[_QIDX].isin(final_sel)]
-                    result = result.drop(columns=[_QIDX]).reset_index(drop=True)
-                else:
-                    result = _finalize(combined_tier, order_cols)
-                print(flush=True)
-                _print_results_capped(
-                    f"Results over the full data {tier_name} "
-                    f"({len(result)} rows returned)"
-                    if len(result) <= _ROW_DISPLAY_CAP
-                    else f"Results over the full data {tier_name}",
-                    result,
-                )
-                return result
-
-            # ---- intermediate (larger sample): show, then trim top_p ONLY ----
-            tier_results = _finalize(combined_tier, order_cols)
-            print(flush=True)
-            _print_results_capped(
-                f"Estimated results for {n_desc} on a larger sample",
-                tier_results,
-            )
-            if top_p_pairs is not None and _one_row_per_query(combined_tier, n_run):
-                ranked_l = _rank(combined_tier, order_cols)
-                sel = _select_top_p(ranked_l, order_cols, top_p_pairs)
-                survivors = [i for i in ranked_l[_QIDX].tolist() if i in sel]
-            if not survivors:
-                print(
-                    "\nNo query survived top_p on the larger sample; the "
-                    "larger-sample results (shown above) are returned.",
-                    flush=True,
-                )
-                return tier_results
-            prev_conn, prev_results = tier_conn, combined_tier
-            prev_per_q, prev_mat, prev_sidecar = per_q_tier, mat_tier, tier["sidecar"]
+        except Exception as e:
+            if _is_spill_error(e):
+                where = "the full data" if tier["is_full"] else "the larger sample"
+                print(f"\n{_spill_msg(where)}", flush=True)
+                return sample_results
+            raise
+        if trimmed and _one_row_per_query(combined_tier, n_run):
+            ranked_final = _rank(combined_tier, order_cols)
+            final_sel = _selected_indices(ranked_final, order_cols, m, top_p_pairs)
+            result = ranked_final[ranked_final[_QIDX].isin(final_sel)]
+            result = result.drop(columns=[_QIDX]).reset_index(drop=True)
+        else:
+            result = _finalize(combined_tier, order_cols)
+        print(flush=True)
+        where_label = (f"the full data {tier_name}" if tier["is_full"]
+                       else "a larger sample")
+        n_batches_tier = len(_index_survivors(survivors, parts))
+        dumped = _dump_full_result_if_large(result, n_batches_tier)
+        _print_results_capped(
+            f"Results over {where_label} ({len(result)} rows returned)"
+            if len(result) <= _ROW_DISPLAY_CAP
+            else f"Results over {where_label}",
+            result,
+        )
+        if dumped:
+            print(f"The full result is stored in {dumped}", flush=True)
+        return result
+    except Exception as e:
+        # A spill anywhere in the SMALL-sample pass (materialization / batches on
+        # ``conn``) lands here — the tier passes catch their own spills above.
+        if _is_spill_error(e):
+            print(f"\n{_spill_msg('the small sample')}", flush=True)
+            return _pd.DataFrame()
+        raise
     finally:
         for c in to_close:
             with contextlib.suppress(Exception):
@@ -1183,15 +1294,21 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
     if logger is not None:
         logger.event("exec_start", kind="sample")
     t0 = time.perf_counter()
-    cur = (sample_conn.execute(query, parameters) if parameters is not None
-           else sample_conn.execute(query))
-    has_result = getattr(sample_conn, "description", None) is not None
-    if not has_result:
-        # Non-query statement (DDL/DML): it ran on the sample; nothing to show.
-        if logger is not None:
-            logger.event("exec_end", kind="sample")
-        return _ExecResult(None)
-    sample_df = cur.df()
+    try:
+        cur = (sample_conn.execute(query, parameters) if parameters is not None
+               else sample_conn.execute(query))
+        has_result = getattr(sample_conn, "description", None) is not None
+        if not has_result:
+            # Non-query statement (DDL/DML): it ran on the sample; nothing to show.
+            if logger is not None:
+                logger.event("exec_end", kind="sample")
+            return _ExecResult(None)
+        sample_df = cur.df()
+    except Exception as e:
+        if _is_spill_error(e):
+            print(f"\n{_spill_msg('the small sample')}", flush=True)
+            return _ExecResult(None)
+        raise
     dur = time.perf_counter() - t0
     if logger is not None:
         logger.event("exec_end", kind="sample")
@@ -1223,18 +1340,23 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
         prev_conn, prev_ts, prev_df = sample_conn, dur, sample_df
         prev_sidecar, prev_name = small_sidecar, "the estimation"
         for tier in tiers:
-            tier_conn = _open_full_connection(tier["path"], threads, memory_limit)
+            # Every tier (larger sample AND full data) must run in memory;
+            # spilling is disallowed, so a spilling query fails fast (caught below).
+            tier_conn = _open_full_connection(
+                tier["path"], threads, memory_limit, forbid_spill=True)
             to_close.append(tier_conn)
             tier_name = Path(tier["path"]).name
             target = "the full data" if tier["is_full"] else "a larger sample"
             # Only the full data is named; a larger sample stays anonymous.
             named = f"{target} {tier_name}" if tier["is_full"] else target
             sizes = _tier_sizes(prev_sidecar, tier["sidecar"], tier["is_full"])
-            est = _estimate_exec_between(prev_conn, tier_conn, query, prev_ts, sizes)
+            est, est_spill = _estimate_exec_between(
+                prev_conn, tier_conn, query, prev_ts, sizes)
             proceed = _ask_proceed(
                 f"Elapsed on {prev_name}: {_fmt_dur(prev_ts)}. Estimated time on "
-                f"{named}: {_fmt_est(est)}. Proceed to run this query "
-                f"on {target}? [Y/N]: "
+                f"{named}: {_fmt_est(est)}"
+                f"{' (possible disk spill)' if est_spill else ''}. "
+                f"Proceed to run this query on {target}? [Y/N]: "
             )
             if not proceed:
                 print(
@@ -1247,11 +1369,18 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
             if logger is not None:
                 logger.event("exec_start", kind=kind)
             ctx = _progress_bar(tier_conn) if tier["is_full"] else contextlib.nullcontext()
-            with ctx:
-                t1 = time.perf_counter()
-                tier_df = ((tier_conn.execute(query, parameters) if parameters is not None
-                            else tier_conn.execute(query)).df())
-                tier_dur = time.perf_counter() - t1
+            try:
+                with ctx:
+                    t1 = time.perf_counter()
+                    tier_df = ((tier_conn.execute(query, parameters) if parameters is not None
+                                else tier_conn.execute(query)).df())
+                    tier_dur = time.perf_counter() - t1
+            except Exception as e:
+                if _is_spill_error(e):
+                    where = "the full data" if tier["is_full"] else "the larger sample"
+                    print(f"\n{_spill_msg(where)}", flush=True)
+                    return _ExecResult(prev_df)
+                raise
             if logger is not None:
                 logger.event("exec_end", kind=kind)
             print(flush=True)

@@ -16,6 +16,7 @@ code changes; the wrapper handles everything.
 
 - Open a database with `con = duckdb.connect(...)` — the same signature as
   duckdb, plus `memory_limit=` / `threads=` kwargs that emit the matching `PRAGMA`.
+  The connection is **read-only**.
 - Run a single query with `con.execute(...)`, and a sweep with `con.loop(...)`.
 
 **Do not reach the data any other way:**
@@ -160,7 +161,8 @@ answer (use `con.execute` only for a genuine one-off). Work as follows:
 - set an overly small memory limit: raise it if there is enough memory left
 
 ### Never print results yourself
-`con.loop` and `con.execute` already print their results — never re-print them yourself.
+- `con.loop` and `con.execute` already print their results — never re-print them yourself.
+- `con.loop` shows only the **top 100 rows** of a result; a larger result is also written to a CSV file, which you can read later as needed.
 
 ### Answer the prompts live — never decide up front
 `con.execute` and `con.loop` **pause** and print the results and an estimated
@@ -201,7 +203,7 @@ Only the queries kept by `top_k` / `top_p` (ranked on the sample) are re-run on
 - **Sweep on the small sample.** At ~0.1% of the full data it is fast —
   treat it as your working dataset and use it to rule out the many hypotheses that don't
   hold. Only a few survive (including the ground-truth answer).
-- **Validate survivors on the larger sample, sparingly.** At 10% of the
+- **Validate survivors on the larger sample, sparingly.** At ~1% of the
   full data it is much slower — treat it as your validation dataset: escalate only your
   strongest few candidates, and never sweep on it. It is large enough to trust on its own —
   a candidate that holds on the larger sample almost certainly holds on the full data.

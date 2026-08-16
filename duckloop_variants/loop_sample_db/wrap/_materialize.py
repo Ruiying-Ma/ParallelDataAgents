@@ -20,18 +20,17 @@ _IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
 _QUALIFIED_IDENT_RE = re.compile(r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$")
 
 
-def parse_cte_prefix(con, prefix):
-    """Return ``(name, body)`` for the TERMINAL CTE of a ``WITH`` prefix, or
-    ``None`` if ``prefix`` is not a WITH-CTE.
+def parse_ctes(con, prefix):
+    """Return ``[(name, body, aliases), ...]`` for ALL CTEs of a ``WITH`` prefix,
+    in declaration order, or ``None`` if ``prefix`` is not a WITH-CTE.
 
     Uses DuckDB's own parser (``json_serialize_sql``) rather than a regex, so it
     handles every valid CTE shape an agent may write — the ``MATERIALIZED`` /
-    ``NOT MATERIALIZED`` hint, a column list (``base(x, y) AS ...``), leading
-    comments, quoted identifiers, a trailing ``;``, and multiple chained CTEs
-    (the LAST one is the CTE the per-query templates read). ``body`` is the
-    terminal CTE's inner query round-tripped back to SQL. Best-effort: any parse
-    failure returns ``None`` (the caller then treats the prefix as a bare table
-    name, or errors out)."""
+    ``NOT MATERIALIZED`` hint, a column-alias list (``base(x, y) AS ...``,
+    returned in ``aliases``), leading comments, quoted identifiers, a trailing
+    ``;``, and multiple chained CTEs. ``body`` is each CTE's inner query
+    round-tripped back to SQL. Best-effort: any parse failure returns ``None``
+    (the caller then treats the prefix as a bare table name, or errors out)."""
     if not prefix or not prefix.strip():
         return None
     # Complete the prefix into a parseable statement (the trailing SELECT is
@@ -45,18 +44,31 @@ def parse_cte_prefix(con, prefix):
         ctes = ast["statements"][0]["node"].get("cte_map", {}).get("map", [])
         if not ctes:
             return None
-        entry = ctes[-1]
-        name = entry["key"]
-        # The CTE's query subtree is already statement-shaped ({node,
-        # named_param_map}); drop it into the same top-level envelope the
-        # serializer produced and deserialize it back to SQL text.
-        env = json.loads(ser)
-        env["statements"] = [entry["value"]["query"]]
-        body = con.execute(
-            "SELECT json_deserialize_sql(?)", [json.dumps(env)]
-        ).fetchone()[0]
+        out = []
+        for entry in ctes:
+            # The CTE's query subtree is already statement-shaped ({node,
+            # named_param_map}); drop it into the same top-level envelope the
+            # serializer produced and deserialize it back to SQL text.
+            env = json.loads(ser)
+            env["statements"] = [entry["value"]["query"]]
+            body = con.execute(
+                "SELECT json_deserialize_sql(?)", [json.dumps(env)]
+            ).fetchone()[0]
+            aliases = entry["value"].get("aliases") or []
+            out.append((entry["key"], body, aliases))
+        return out
     except Exception:
         return None
+
+
+def parse_cte_prefix(con, prefix):
+    """``(name, body)`` for the TERMINAL (last) CTE of a ``WITH`` prefix, or
+    ``None``. Thin wrapper over ``parse_ctes``, kept for the plan-cost estimator
+    (which costs the terminal CTE's body)."""
+    ctes = parse_ctes(con, prefix)
+    if not ctes:
+        return None
+    name, body, _aliases = ctes[-1]
     return name, body
 
 
@@ -72,36 +84,52 @@ def _table_exists(con, name):
     return n > 0
 
 
-def materialize_prefix(con, prefix):
+def _materialize_one_cte(con, name, body, aliases, kw):
+    """Materialize one CTE ``body`` as a ``kw`` (``""`` regular / ``"TEMP "``)
+    table ``name``, applying its column ``aliases``. Called in declaration order,
+    so earlier CTEs are already tables and a non-recursive body reads them
+    directly (each CTE thus computed once, even under a ``MATERIALIZED`` hint). A
+    recursive body self-references ``name`` — the bare ``CREATE ... AS (body)``
+    fails ("table name does not exist"), so it is retried under ``WITH RECURSIVE``
+    with ``name`` in scope."""
+    cols = ("(" + ", ".join(f'"{a}"' for a in aliases) + ")") if aliases else ""
+    try:
+        sel = f'SELECT * FROM ({body}) AS _dl{cols}' if aliases else body
+        con.execute(f'CREATE OR REPLACE {kw}TABLE "{name}" AS ({sel})')
+    except Exception:
+        con.execute(
+            f'CREATE OR REPLACE {kw}TABLE "{name}" AS '
+            f'(WITH RECURSIVE "{name}"{cols} AS ({body}) SELECT * FROM "{name}")'
+        )
+
+
+def materialize_prefix(con, prefix, *, temp=True):
     """Materialize ``prefix`` on ``con``; return ``(eff_prefix, table_name)``.
 
     ``eff_prefix`` is the SQL text to prepend before each rendered query.
     ``table_name`` is one of:
 
-    * the temp table that was built (a CTE prefix);
+    * the terminal CTE's table (a CTE prefix — EVERY CTE in the ``WITH`` clause is
+      materialized as its own table, in declaration order, so the per-query
+      templates may reference ANY of them, not only the terminal one);
     * the existing table referenced (a bare-identifier prefix); or
     * ``None`` (an empty prefix).
 
-    For both the CTE and bare-identifier cases the per-query SELECTs
-    reference ``name`` directly, so ``eff_prefix`` is ``""``.
+    For both the CTE and bare-identifier cases the per-query SELECTs reference the
+    table(s) directly, so ``eff_prefix`` is ``""``. ``temp=True`` (wrap's default)
+    builds TEMP tables; ``temp=False`` builds regular tables (wrap_pool, whose
+    sibling pool cursors must all see them).
     """
     text = prefix.strip() if prefix else ""
     if not text:
         return prefix, None
 
-    parsed = parse_cte_prefix(con, prefix)
-    if parsed is not None:
-        name, _body = parsed
-        # Materialize by re-running the ENTIRE prefix into a temp table named
-        # after the terminal CTE. Using the whole prefix (not just the extracted
-        # body) keeps a multi-CTE prefix correct: the terminal CTE may reference
-        # earlier CTEs, which are only in scope inside the original WITH clause.
-        stmt = prefix.rstrip().rstrip(";")
-        con.execute(
-            f'CREATE OR REPLACE TEMP TABLE "{name}" AS '
-            f'({stmt}\nSELECT * FROM "{name}")'
-        )
-        return "", name
+    ctes = parse_ctes(con, prefix)
+    if ctes is not None:
+        kw = "TEMP " if temp else ""
+        for name, body, aliases in ctes:
+            _materialize_one_cte(con, name, body, aliases, kw)
+        return "", ctes[-1][0]
 
     if _IDENT_RE.match(text):
         name = text
