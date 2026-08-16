@@ -119,6 +119,12 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
         raise FileNotFoundError(f"Trend query not found: {trend_src}")
     shutil.copy2(trend_src, project_dir / "trend.sql")
 
+    # ── metric definition the agent's answer is scored by ────────────────────
+    metric_src = ASSETS_DIR / "metric.sql"
+    if not metric_src.exists():
+        raise FileNotFoundError(f"Metric definition not found: {metric_src}")
+    shutil.copy2(metric_src, project_dir / "metric.sql")
+
     # ── task description ───────────────────────────────────────────────────────
     if mode == "vanilla":
         task_src = TASK_DIR / f"task_vanilla_{vanilla_prompt}.md"

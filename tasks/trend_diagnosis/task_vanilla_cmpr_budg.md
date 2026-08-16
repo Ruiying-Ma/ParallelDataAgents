@@ -4,10 +4,13 @@ Identify the cause of the spike in trends observed by running the `trend.sql` qu
 
 ## Objective
 
-- The explanation should consist of a **set of predicates over other columns** that explains the spike, including all records contributing to the anomaly while excluding rows that are not part of the anomalous trend.
-- When identifying the cause of an event, dig deep into the data to find a **semantically meaningful and non-trivial explanation**—not just an anomalous attribute. The explanation must reveal interesting and actionable insight I can base subsequent business decisions on. An explanation that is technically correct but uninteresting or useless for decision-making does not count.
-  - For example, using the anomalous column to explain itself is trivial (e.g., if column `X` is anomalous, then predicates like `X > 50` or `X > Y` are **invalid**). This example is not exhaustive: the data holds many other trivial explanations that teach me nothing, and those do not count either.
-- Example: Uber profits doubled because taxi fares increased in *Manhattan in January*. Here, *Manhattan* is the subgroup explaining the anomaly.
+- The explanation should consist of a **set of predicates** added to `trend.sql` that isolate the specific subgroup responsible for the spike.
+- The set of predicates must be **semantically meaningful and non-trivial**, revealing interesting and actionable insight I can base subsequent business decisions on. A set of predicates that is technically correct but uninteresting or useless for decision-making does not count.
+  - For example, using the spike to explain itself is trivial: the attributes that compute the trend (`ss_wholesale_cost`, `ss_ext_wholesale_cost`, `ss_net_profit`, `d_year`, etc.) are invalid. This example is not exhaustive: the data holds many other trivial explanations that teach me nothing, and those do not count either.
+- The set of predicates you find must satisfy all of the following, as evaluated by `metric.sql`:
+  - removing the subgroup eliminates the spike (`|Δ_C − baseline| < 0.5`), and
+  - the subgroup alone amplifies it (`|Δ_F − Δ_S| > 5`), and
+  - the non-spike years stay undisturbed (`Σ_non-spike |Δ_F − Δ_C| < 1`).
 - All conclusions must be derived solely from the dataset. Do not rely on any external sources.
 
 ---
