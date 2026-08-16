@@ -65,6 +65,7 @@ from openai_codex.models import UnknownNotification
 # opt-in --duckloop variant wiring.
 from run_claude import (
     AGENT_PROMPT,
+    build_agent_prompt,
     HARD_TIMEOUT_S,
     add_duckloop_args,
     duckloop_agent_env,
@@ -79,16 +80,65 @@ TRACES_DIR = REPO_ROOT / "traces"
 PARSE_TRACE = REPO_ROOT / "parse_trace.py"
 ENV_FILE = REPO_ROOT / ".env"
 
-# Name of the custom Codex model provider we synthesize from .env.
-# NB: "openai" is a reserved built-in provider ID and cannot be overridden, so
-# we namespace our synthesized provider as "openai-custom".
-PROVIDER = "openai-custom"
-# Env var (read from .env) holding the API key; Codex resolves it via env_key.
+# Env var (read from .env) holding the API key that Codex reads at runtime.
+# This is a fixed *carrier* var name: whichever provider we select (Arena or
+# OpenAI), its key is placed into the subprocess env under this name and Codex
+# resolves it via the provider's env_key. The Codex provider *id* is namespaced
+# per-provider below (never the reserved built-in "openai").
 API_KEY_VAR = "OPENAI_API_KEY"
-# Env var (read from .env) holding the OpenAI-compatible base URL.
-API_BASE_VAR = "OPENAI_API_BASE"
-# Default base URL when API_BASE_VAR is not set in .env.
+# Default base URL when no explicit base is set in .env.
 DEFAULT_API_BASE = "https://api.openai.com/v1"
+
+
+def _resolve_provider(env_vals: dict) -> dict:
+    """Pick the codex model provider from .env, preferring Arena when its
+    credentials are present and falling back to OpenAI otherwise.
+
+    "Arena default + OpenAI fallback": if both ARENA_API_KEY and ARENA_API_BASE
+    are set we route codex through Arena (to spend the Arena credit); if either
+    is missing we transparently fall back to the OpenAI key/base. Nothing else
+    in the pipeline changes.
+
+    Returns a dict with:
+      label      — short provider name, used for the Codex provider id + logging
+      api_key    — the key to hand Codex (via the API_KEY_VAR carrier env var)
+      api_base   — OpenAI-compatible base URL
+      wire_api   — "responses" | "chat"; Arena gateways usually speak "chat",
+                   OpenAI direct speaks "responses". Overridable per provider.
+      model_map  — optional model-id override applied *inside* this script so
+                   the runner can keep passing its canonical id (e.g. gpt-5.5,
+                   which its per-scale budget logic keys on) while Arena receives
+                   whatever id Arena actually exposes.
+    """
+    arena_key = env_vals.get("ARENA_API_KEY")
+    # Default the base to Arena's documented gateway root; still overridable.
+    arena_base = env_vals.get("ARENA_API_BASE") or "https://api.preview.arena.ai/v1"
+    if arena_key:
+        return {
+            "label": "arena",
+            "api_key": arena_key,
+            "api_base": arena_base,
+            # Arena Gateway speaks the OpenAI Responses API (per its Codex docs),
+            # same wire protocol Codex uses against OpenAI direct.
+            "wire_api": env_vals.get("ARENA_WIRE_API", "responses"),
+            "model_map": env_vals.get("ARENA_MODEL"),
+            # Gateway-required provider flags (from Arena's Codex docs):
+            #   requires_openai_auth=false — auth is the bearer key, not a login
+            #   supports_websockets=false  — MANDATORY: otherwise Codex probes a
+            #     WebSocket endpoint the gateway rejects and STALLS every turn.
+            "extra": {
+                "requires_openai_auth": "false",
+                "supports_websockets": "false",
+            },
+        }
+    return {
+        "label": "openai",
+        "api_key": env_vals.get("OPENAI_API_KEY"),
+        "api_base": env_vals.get("OPENAI_API_BASE") or DEFAULT_API_BASE,
+        "wire_api": env_vals.get("OPENAI_WIRE_API", "responses"),
+        "model_map": None,
+        "extra": {},
+    }
 
 
 def _descendant_pids(root_pid: int) -> list[int]:
@@ -366,18 +416,33 @@ def main():
         )
 
     # --- Credentials from .env (kept out of os.environ / the trace) ---
+    # Prefer Arena (spend the Arena credit) when its creds are present; else fall
+    # back to the OpenAI key/base. See _resolve_provider.
     env_vals = dotenv_values(ENV_FILE)
-    api_key = env_vals.get(API_KEY_VAR)
-    api_base = env_vals.get(API_BASE_VAR) or DEFAULT_API_BASE
+    provider = _resolve_provider(env_vals)
+    api_key = provider["api_key"]
+    api_base = provider["api_base"]
+    wire_api = provider["wire_api"]
+    # Codex provider *id*: namespace per provider ("openai" is a reserved
+    # built-in and cannot be overridden).
+    PROVIDER = f"{provider['label']}-custom"
     if not api_key:
-        print(f"Error: {API_KEY_VAR} must be set in {ENV_FILE}", file=sys.stderr)
+        want = "ARENA_API_KEY/ARENA_API_BASE or OPENAI_API_KEY"
+        print(f"Error: no API key resolved ({want}) in {ENV_FILE}", file=sys.stderr)
         sys.exit(1)
+    # The runner passes a canonical model id (e.g. gpt-5.5) that its per-scale
+    # budget logic keys on; if the selected provider exposes a different id,
+    # remap it here so the runner stays untouched.
+    effective_model = provider["model_map"] or args.model
 
     # Unified prompt, identical across run_claude.py / run_codex.py / runner.py
-    # (see AGENT_PROMPT in run_claude.py). It already includes the read-confinement
-    # access note and the always-on 24GB DuckDB memory note. --python-only and
-    # --sf are accepted for backward compatibility but no longer alter the prompt.
-    prompt = AGENT_PROMPT
+    # (see AGENT_PROMPT + build_agent_prompt in run_claude.py). The task.md (and,
+    # for duckloop, the loop_augmented_duckdb.md interface doc) are inlined into
+    # the prompt and then REMOVED from the agent's working directory. The header
+    # already includes the read-confinement access note and the always-on 24GB
+    # DuckDB memory note. --python-only and --sf are accepted for backward
+    # compatibility but no longer alter the prompt.
+    prompt = build_agent_prompt(folder)
 
     TRACES_DIR.mkdir(exist_ok=True)
     out_file = TRACES_DIR / f"{args.name}.jsonl"
@@ -407,16 +472,19 @@ def main():
     #     the default writable roots, so writes are confined to the working dir
     #     only (parity with run_claude.py, which allows Write/Edit only under the
     #     project folder).
-    config_overrides = (
+    config_overrides = [
         f'model_providers.{PROVIDER}.name="{PROVIDER}"',
         f'model_providers.{PROVIDER}.base_url="{api_base}"',
         f'model_providers.{PROVIDER}.env_key="{API_KEY_VAR}"',
-        f'model_providers.{PROVIDER}.wire_api="responses"',
+        f'model_providers.{PROVIDER}.wire_api="{wire_api}"',
+        # Provider-specific gateway flags (bare TOML booleans, no quotes). Empty
+        # for OpenAI-direct; Arena sets requires_openai_auth=false and the
+        # MANDATORY supports_websockets=false (see _resolve_provider).
+        *(f"model_providers.{PROVIDER}.{k}={v}" for k, v in provider["extra"].items()),
         "sandbox_workspace_write.network_access=true",
         "sandbox_workspace_write.exclude_slash_tmp=true",
         "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-    )
-
+    ]
     # Agent cwd: for the wrap variant this is <folder>/work (the sample, the
     # duckloop package, and all traces stay in <folder>, outside the agent's cwd).
     # For other variants it is <folder> itself. Artifacts always live in <folder>.
@@ -497,7 +565,9 @@ def main():
             summary["completed_at"] = turn.get("completedAt") or turn.get("completed_at")
             summary["duration_ms"] = turn.get("durationMs") or turn.get("duration_ms")
 
-    print(f"[{args.name}] starting model={args.model} provider={PROVIDER} (trace -> {out_file})")
+    _model_note = "" if effective_model == args.model else f" (as {effective_model})"
+    print(f"[{args.name}] starting model={args.model}{_model_note} "
+          f"provider={PROVIDER} base={api_base} wire_api={wire_api} (trace -> {out_file})")
     start_time = datetime.now(tz=timezone.utc)
     exit_code = 0
 
@@ -530,7 +600,7 @@ def main():
     try:
         with Codex(config=codex_config) as codex:
             thread = codex.thread_start(
-                model=args.model,
+                model=effective_model,
                 model_provider=PROVIDER,
                 # deny_all: never escalate beyond the sandbox.
                 sandbox=_sandbox,
@@ -576,7 +646,10 @@ def main():
         "run_name": args.name,
         "session_id": session_id,
         "model": args.model,
+        "effective_model": effective_model,
         "model_provider": PROVIDER,
+        "api_base": api_base,
+        "wire_api": wire_api,
         "folder": str(folder),
         "prompt": prompt,
         "sandbox": _sandbox.value,
