@@ -69,6 +69,10 @@ tmp_inspect_sample.py
 probe_*.py
 todo
 tmp_*.html
+vm_*_test.py
+vm_matcheck.py
+tasks/cust_fulfillment_analysis
+
 
 
 # Byte-compiled / optimized / DLL files
