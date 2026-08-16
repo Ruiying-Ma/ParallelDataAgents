@@ -96,8 +96,36 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
         raise FileNotFoundError(f"Database not found: {db_src}")
 
     db_dst = project_dir / "db.duckdb"
-    shutil.copy2(db_src, db_dst)          # copy; original stays untouched
-    _inject_labels(db_dst)                # add labels to the copy only
+    # Reuse a cached full DB (base + labels) if one exists for this (task, sf) —
+    # skips the 27 GB copy + label injection. Falls back to building + caching it.
+    _reused = False
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(REPO_ROOT / "tasks"))
+        import _db_cache
+        # The wrap variant runs as --mode vanilla but opens db.duckdb READ-ONLY
+        # (the agent works off the sample), so it can hardlink the read-only
+        # cache instantly. Only PLAIN vanilla opens db.duckdb read-WRITE and
+        # needs a real writable copy.
+        _is_wrap = bool(duckloop_cfg and duckloop_cfg.get("variant"))
+        _reused = _db_cache.place_full_db(
+            "habitual_returner_discovery", sf, db_dst,
+            writable=(mode == "vanilla" and not _is_wrap))
+        if _reused:
+            print(f"[setup] reused cached full db.duckdb "
+                  f"({_db_cache.full_db_path('habitual_returner_discovery', sf)})")
+    except Exception as _e:
+        print(f"[setup] full-DB cache unavailable ({_e}); building fresh")
+        _reused = False
+    if not _reused:
+        shutil.copy2(db_src, db_dst)      # copy; original stays untouched
+        _inject_labels(db_dst)            # add labels to the copy only
+        try:
+            import _db_cache
+            _db_cache.save_full_db("habitual_returner_discovery", sf, db_dst)
+            print("[setup] cached full db.duckdb for future reuse")
+        except Exception as _e:
+            print(f"[setup] could not cache full db.duckdb ({_e})")
 
     # ── task description ───────────────────────────────────────────────────────
     if mode == "vanilla":

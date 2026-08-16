@@ -247,13 +247,18 @@ def _inject_visit_segment(db_path: Path) -> None:
             WHERE store_sales.rowid = f._rowid
         """)
         con.execute("DROP TABLE _ss_visit_formula")
-        # Step 2: remap sparse formula values to contiguous 1..N via random dense rank.
+        # Step 2: remap sparse formula values to contiguous 1..N in a fixed,
+        # obfuscated order. Ordered by a DETERMINISTIC hash of the raw value (with
+        # a raw_val tiebreak), NOT RANDOM(), so ss_visit_segment is REPRODUCIBLE
+        # across builds — required for the cached full DB / samples to stay
+        # value-consistent with any regenerated database. (setseed()+RANDOM() is
+        # not reproducible here: parallel execution reorders the draws.)
         con.execute("""
             UPDATE store_sales
             SET ss_visit_segment = mapping.new_level
             FROM (
                 SELECT raw_val,
-                       ROW_NUMBER() OVER (ORDER BY RANDOM()) AS new_level
+                       ROW_NUMBER() OVER (ORDER BY hash(raw_val), raw_val) AS new_level
                 FROM (
                     SELECT DISTINCT ss_visit_segment AS raw_val
                     FROM store_sales
@@ -301,9 +306,36 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
         raise FileNotFoundError(f"Database not found: {db_src}")
 
     db_dst = project_dir / "db.duckdb"
-    print(f"[setup] Copying {db_src.name} → db.duckdb ...")
-    shutil.copy2(db_src, db_dst)          # copy; original stays untouched
-    _inject_visit_segment(db_dst)         # inject synthetic FD signal into the copy
+    # Reuse a cached full DB (base + seeded FD injection) if one exists for this
+    # (task, sf) — skips the 27 GB copy + injection. Falls back to building it
+    # (and populating the cache) if anything is missing/unavailable.
+    _reused = False
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(REPO_ROOT / "tasks"))
+        import _db_cache
+        # The wrap variant runs as --mode vanilla but opens db.duckdb READ-ONLY
+        # (the agent works off the sample), so it can hardlink the read-only
+        # cache instantly. Only PLAIN vanilla opens db.duckdb read-WRITE and
+        # needs a real writable copy.
+        _is_wrap = bool(duckloop_cfg and duckloop_cfg.get("variant"))
+        _reused = _db_cache.place_full_db(
+            "fd_hard", sf, db_dst, writable=(mode == "vanilla" and not _is_wrap))
+        if _reused:
+            print(f"[setup] reused cached full db.duckdb ({_db_cache.full_db_path('fd_hard', sf)})")
+    except Exception as _e:
+        print(f"[setup] full-DB cache unavailable ({_e}); building fresh")
+        _reused = False
+    if not _reused:
+        print(f"[setup] Copying {db_src.name} → db.duckdb ...")
+        shutil.copy2(db_src, db_dst)      # copy; original stays untouched
+        _inject_visit_segment(db_dst)     # inject synthetic FD signal into the copy
+        try:
+            import _db_cache  # already on path if the import above worked
+            _db_cache.save_full_db("fd_hard", sf, db_dst)
+            print("[setup] cached full db.duckdb for future reuse")
+        except Exception as _e:
+            print(f"[setup] could not cache full db.duckdb ({_e})")
 
     # ── task description ───────────────────────────────────────────────────────
     # The target attribute is embedded directly in the task markdowns, so no
