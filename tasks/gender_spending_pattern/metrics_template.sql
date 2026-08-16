@@ -1,7 +1,7 @@
 -- metrics_template.sql
 --
--- TEMPLATE: given a set of binary GROUP BY attributes, compute the two summary
--- metrics that decide this task — max_diff and TV (Total Variation distance).
+-- TEMPLATE: given a set of binary GROUP BY attributes, compute the summary
+-- metric that decides this task — avg_diff (mean per-group gap).
 --
 -- SOURCE TABLE — `all_sales`: the UNION of all
 -- sales channel (store + catalog + web), one row per transaction, holding a
@@ -15,12 +15,11 @@
 --
 -- METRICS CONVENTION (percentage points)
 --   F_pct / M_pct are each gender's share of ITS OWN total spend, so they each
---   sum to 100 across all groups. max_diff and TV are in pp.
---   PASS THRESHOLDS:  max_diff > 45  AND  TV > 95.
+--   sum to 100 across all groups. avg_diff is in pp.
+--   PASS THRESHOLD:  avg_diff > 47.
 
--- ── Summary metrics ─────────────────────────────────────────────────────────
---   max_diff = largest per-group gap between the two distributions
---   TV       = Total Variation distance = half the sum of per-group gaps
+-- ── Summary metric ──────────────────────────────────────────────────────────
+--   avg_diff = mean per-group gap between the two distributions
 WITH dist AS (
     SELECT
         {{GROUP_BY_ATTRS}},
@@ -36,6 +35,6 @@ diffs AS (
     FROM dist
 )
 SELECT
-    MAX(diff)       AS max_diff,
-    0.5 * SUM(diff) AS TV
+    '{{GROUP_BY_ATTRS}}' AS group_by_attrs,
+    AVG(diff) AS avg_diff
 FROM diffs;
