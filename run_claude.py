@@ -37,7 +37,7 @@ HARD_TIMEOUT_S = 10000
 # remain comparable. No python-only constraint (dropped); the access note and
 # the 24GB DuckDB memory note are always included.
 AGENT_PROMPT = (
-    "Complete the task described in task.md.\n\n"
+    "Complete the task described below.\n\n"
     "Stay within your current working directory. Only read and write files "
     "inside it; do not read or access files elsewhere on the machine (e.g. "
     "other projects, home dir, or system config) unless the task explicitly "
@@ -49,6 +49,43 @@ AGENT_PROMPT = (
     "into memory at once, and account for concurrent connections, subprocesses, "
     "intermediate files, Python objects, and so on."
 )
+
+
+def build_agent_prompt(folder, *, remove: bool = True) -> str:
+    """Assemble the full user prompt sent to the agent.
+
+    The task description (``task.md``) and, for duckloop layouts, the interface
+    doc (``loop_augmented_duckdb.md``) are inlined INTO the prompt rather than
+    left as files the agent reads. Layout: the shared ``AGENT_PROMPT`` header,
+    then ``---``, then the task.md content (which for duckloop already ends with
+    ``---`` + the connector line pointing "below"), then the README content.
+
+    ``task.md`` is at the folder root, or under ``work/`` for a prepared wrap
+    layout (agent cwd = ``work/``); ``loop_augmented_duckdb.md`` (if any) sits
+    alongside it. When ``remove`` is True (the real run) both files are deleted
+    after reading, so they no longer exist in the agent's working directory —
+    their content lives only in this prompt, which is recorded in the trace.
+    Pass ``remove=False`` to preview the prompt without disturbing the folder.
+    """
+    from pathlib import Path
+    folder = Path(folder)
+    task_md = next(
+        (base / "task.md" for base in (folder, folder / "work")
+         if (base / "task.md").is_file()),
+        None,
+    )
+    if task_md is None:
+        raise FileNotFoundError(f"task.md not found under {folder} or {folder}/work")
+    parts = [AGENT_PROMPT, "---", task_md.read_text().strip()]
+    readme = task_md.parent / "loop_augmented_duckdb.md"
+    if readme.is_file():
+        parts.append(readme.read_text().strip())
+    prompt = "\n\n".join(parts)
+    if remove:
+        task_md.unlink()
+        if readme.is_file():
+            readme.unlink()
+    return prompt
 
 # Fields that belong only in metadata (OTLP resource-level, same for every record)
 RESOURCE_FIELDS = frozenset({
@@ -538,9 +575,11 @@ def main():
         )
 
     # Unified prompt, identical across run_claude.py / run_codex.py / runner.py
-    # (see AGENT_PROMPT). --python-only is accepted for backward compatibility
-    # but no longer alters the prompt: the python-only constraint was dropped.
-    prompt = AGENT_PROMPT
+    # (see AGENT_PROMPT + build_agent_prompt). The task.md (and, for duckloop, the
+    # loop_augmented_duckdb.md interface doc) are inlined into the prompt and then
+    # REMOVED from the agent's working directory. --python-only is accepted for
+    # backward compatibility but no longer alters the prompt.
+    prompt = build_agent_prompt(args.folder)
 
     TRACES_DIR.mkdir(exist_ok=True)
     out_file = TRACES_DIR / f"{args.name}.jsonl"
@@ -669,7 +708,7 @@ def main():
         deny_rules.append(f"{op}({duckloop_glob})")
     # Transparent-wrapper variant: the agent must reach the database only
     # through the (sample-backed) Python wrapper, so block the raw duckdb CLI.
-    if args.duckloop == "wrap":
+    if args.duckloop in ("wrap", "wrap_pool"):
         deny_rules.append("Bash(duckdb:*)")
     settings_dict["permissions"] = {"allow": allow_rules, "deny": deny_rules}
     settings_override = json.dumps(settings_dict)

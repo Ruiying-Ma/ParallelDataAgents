@@ -178,7 +178,7 @@ _DUCKLOOP_PRIMITIVES: dict[str, Path] = {}
 #     ships its own ``__init__.py`` (overriding the base one) plus a
 #     ``sitecustomize.py`` dropped in the project root, so that even a bare
 #     ``import duckdb`` resolves to the wrapper (see ``duckloop_agent_env``).
-DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap")
+DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap", "wrap_pool")
 
 # The variant-specific files that override / extend the base ``duckloop/``
 # skeleton (``_DUCKLOOP_ALWAYS_FILES`` above), plus its README. NOTE: the sample
@@ -207,20 +207,36 @@ _WRAP_FILES = (
     "__init__.py", "_chunker.py", "_loop.py", "_materialize.py", "_plan_cost.py",
     "_sample.py",
 )
+# ``wrap_pool`` is identical to ``wrap`` except it overlays its own ``_sample.py``
+# (regular in-memory prefix table + worker pool for the sample passes). Only that
+# one file differs, so it is applied on top of the assembled wrap package.
+_WRAP_POOL_DIR = (
+    REPO_ROOT / "duckloop_variants" / "loop_sample_db" / "wrap_pool"
+)
+# wrap_pool overrides these wrap/base files: _sample.py (regular-table + pooled
+# loop + per-query timeout), _loop.py (thread param combos), _render.py (return
+# combos/schema for the discard sentinel), __init__.py (open the sample rw).
+_WRAP_POOL_OVERLAY = ("_sample.py", "_loop.py", "_render.py", "__init__.py")
 _WRAP_SITECUSTOMIZE = _WRAP_DIR / "sitecustomize.py"
 # The wrap variant's README, routed by scale factor: sf>=100 builds a second
 # (larger) sample and runs the three-tier flow (wrap_large.md); sf1/sf10 use the
 # single-sample two-tier flow (wrap_small.md).
 _WRAP_README_SMALL = REPO_ROOT / "duckloop_readmes" / "wrap_small.md"
 _WRAP_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_large.md"
+# wrap_pool ships its own READMEs (they document the per-query kill on the small
+# pass); fall back to the wrap READMEs if a wrap_pool one is missing.
+_WRAP_POOL_README_SMALL = REPO_ROOT / "duckloop_readmes" / "wrap_pool_small.md"
+_WRAP_POOL_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_large.md"
 
 # Variants whose agent process must run with the project dir on PYTHONPATH so
 # the shipped ``sitecustomize.py`` is imported at interpreter startup (before
 # any agent code) and rebinds ``import duckdb`` to the wrapper.
-_PYTHONPATH_VARIANTS = ("wrap",)
+_PYTHONPATH_VARIANTS = ("wrap", "wrap_pool")
 
-# One sentence tying the task to the appended duckloop manual.
-_DUCKLOOP_CONNECTOR = "To be efficient, use duckloop, as described below."
+# One sentence tying the task to the duckloop manual. The manual is inlined into
+# the user prompt (below this connector) by build_agent_prompt, so the connector
+# points "below" rather than at a file the agent must open.
+_DUCKLOOP_CONNECTOR = "To be efficient, you must use duckloop, as described below."
 
 _RESOURCE_FIELDS = frozenset({
     "host.arch", "os.type", "os.version", "service.name", "service.version",
@@ -675,9 +691,10 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
     if variant not in DUCKLOOP_VARIANTS:
         raise ValueError(f"unknown duckloop variant: {variant!r}")
 
-    if variant == "wrap":
-        _setup_wrap_variant(folder, sample_ratio=sample_ratio, min_rows=min_rows,
-                            max_rows=max_rows, sf=sf, ratio_large=ratio_large,
+    if variant in ("wrap", "wrap_pool"):
+        _setup_wrap_variant(folder, variant=variant, sample_ratio=sample_ratio,
+                            min_rows=min_rows, max_rows=max_rows, sf=sf,
+                            ratio_large=ratio_large,
                             min_rows_large=min_rows_large,
                             max_rows_large=max_rows_large, connector=connector)
         return
@@ -714,26 +731,30 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
     print(f"[duckloop] built sample database via tasks/{task_name}/_sample_db.py "
           f"(ratio={sample_ratio}, min_rows={min_rows}, max_rows={max_rows}) -> {out}")
 
-    # 3. append the README to task.md
+    # 3. ship the README as a SEPARATE file (loop_augmented_duckdb.md) next to
+    #    task.md, and append only the connector pointing to it (not inlined).
     task_md = folder / "task.md"
     if not task_md.is_file():
         raise FileNotFoundError(f"{task_md} not found; cannot append the duckloop README")
     readme = _MAT_PARA_SAMPLE_TRIM_README.read_text()
+    (task_md.parent / "loop_augmented_duckdb.md").write_text(readme)
     with open(task_md, "a") as f:
-        f.write(f"\n\n---\n\n{connector}\n\n{readme}")
-    print(f"[duckloop] appended {variant} README -> {task_md}")
+        f.write(f"\n\n---\n\n{connector}")
+    print(f"[duckloop] wrote loop_augmented_duckdb.md + connector ({variant}) -> {task_md}")
 
 
 def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
                         sf=None, ratio_large=None, min_rows_large=None,
-                        max_rows_large=None, connector) -> None:
+                        max_rows_large=None, connector, variant="wrap") -> None:
     """Prepare the ``wrap`` layout, which HIDES the sample/wrapper from the agent:
 
         <folder>/                (parent — NOT the agent's cwd)
           work/                  (the agent's cwd: task + full db + agent files)
+            .sample/             (wrap_pool ONLY: sample lives here, inside the
+                                  writable cwd, since wrap_pool opens it read-write)
           duckloop/              (wrapper package, outside cwd)
           sitecustomize.py       (import shim, outside cwd)
-          db.sample.duckdb       (the sample, outside cwd)
+          db.sample.duckdb       (wrap: the read-only sample, outside cwd)
           duckloop_events.jsonl  (timing log, outside cwd)
 
     ``work/`` is on the agent's ``cwd``; ``<folder>`` is on its ``PYTHONPATH``
@@ -764,8 +785,14 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         shutil.copy2(src_root / name, dst / name)
     for name in _WRAP_FILES:
         shutil.copy2(_WRAP_DIR / name, dst / name)
+    # wrap_pool: overlay its own _sample.py on top of the assembled wrap package
+    # (regular in-memory prefix table + worker pool for the sample passes).
+    if variant == "wrap_pool":
+        for name in _WRAP_POOL_OVERLAY:
+            shutil.copy2(_WRAP_POOL_DIR / name, dst / name)
+        print(f"[duckloop] overlaid wrap_pool files {list(_WRAP_POOL_OVERLAY)} -> {dst}")
     shutil.copy2(_WRAP_SITECUSTOMIZE, folder / "sitecustomize.py")
-    print(f"[duckloop] assembled wrap package -> {dst} (outside agent cwd {work})")
+    print(f"[duckloop] assembled {variant} package -> {dst} (outside agent cwd {work})")
 
     # 3. Build the sample(s) from work/db.duckdb, then relocate to <folder>
     #    (outside work/). The per-task builder writes the sibling
@@ -787,10 +814,40 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         )
     logger = _project_sample_logger(folder)  # duckloop/ is in <folder> -> events land there
 
+    # wrap_pool opens the sample READ-WRITE at runtime (it materializes a regular
+    # prefix table for the cursor pool). Under codex's workspace-write sandbox the
+    # agent cwd (work/) is the ONLY writable dir, so the sample must live UNDER it:
+    # a hidden work/.sample/ keeps it writable in place (no "Read-only file system"
+    # error) while staying out of the agent's way. wrap (read-only sample, never
+    # written) keeps it at the <folder> root, outside work/.
+    sample_dir = (work / ".sample") if variant == "wrap_pool" else folder
+    sample_dir.mkdir(parents=True, exist_ok=True)
+
+    # Persistent sample cache (survives paragent_projects cleanup + reboots), so a
+    # rebuilt sample for identical (task, sf, params) is reused instead of the
+    # ~50-min build. Best-effort: any cache error falls back to a normal build.
+    try:
+        import os as _os, sys as _sys
+        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))  # tasks/
+        import _db_cache as _dbcache
+    except Exception:
+        _dbcache = None
+
+    # Share another task's db_cache when the synthesized db + samples are identical.
+    _ctask = _DB_CACHE_ALIAS.get(task_name, task_name)
+
     def _build_and_place(out_name, ratio, minr, maxr):
+        out = sample_dir / out_name
+        if _dbcache is not None:
+            try:
+                if _dbcache.place_sample(_ctask, sf, out_name, ratio, minr, maxr, out):
+                    print(f"[duckloop] reused CACHED sample {out_name} "
+                          f"(ratio={ratio}, min_rows={minr}, max_rows={maxr})")
+                    return out
+            except Exception as e:
+                print(f"[duckloop] sample-cache read failed ({e}); building fresh")
         built = builder.build(str(db), sample_ratio=float(ratio),
                               min_rows=int(minr), max_rows=int(maxr), logger=logger)
-        out = folder / out_name
         if out.exists():
             out.unlink()
         shutil.move(str(built), str(out))
@@ -800,6 +857,12 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
             if sizes_out.exists():
                 sizes_out.unlink()
             shutil.move(str(built_sizes), str(sizes_out))
+        if _dbcache is not None:
+            try:
+                _dbcache.save_sample(_ctask, sf, out_name, ratio, minr, maxr, out)
+                print(f"[duckloop] cached sample {out_name} for future reuse")
+            except Exception as e:
+                print(f"[duckloop] sample-cache write failed ({e})")
         print(f"[duckloop] built sample via tasks/{task_name}/_sample_db.py "
               f"(ratio={ratio}, min_rows={minr}, max_rows={maxr}) -> "
               f"{out} (outside agent cwd)")
@@ -819,11 +882,33 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     task_md = work / "task.md"
     if not task_md.is_file():
         raise FileNotFoundError(f"{task_md} not found; cannot append the duckloop README")
-    readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
+    if variant == "wrap_pool":
+        readme_path = _WRAP_POOL_README_LARGE if two_sample else _WRAP_POOL_README_SMALL
+        if not readme_path.is_file():   # fall back to the wrap README if absent
+            readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
+    else:
+        readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
     readme = readme_path.read_text()
+    # Fill the {{sample_ratio}} placeholder (a human-facing "~N% of the full data"
+    # figure in the wrap README) from DUCKLOOP_SAMPLE_RATIO_PCT. Left RAW if the env
+    # is unset — the launcher is expected to always set it (and to ask if unsure),
+    # so a raw {{sample_ratio}} shipping to the agent is a caught mistake, not a
+    # silent default.
+    import os as _os
+    _sr = _os.environ.get("DUCKLOOP_SAMPLE_RATIO_PCT")
+    if _sr:
+        readme = readme.replace("{{sample_ratio}}", _sr)
+        print(f"[duckloop] filled {{{{sample_ratio}}}} -> {_sr}")
+    elif "{{sample_ratio}}" in readme:
+        print("[duckloop] WARNING: README has {{sample_ratio}} but "
+              "DUCKLOOP_SAMPLE_RATIO_PCT is unset — shipping it RAW.")
+    # Ship the README as a SEPARATE file (loop_augmented_duckdb.md) next to
+    # task.md (the agent's cwd, work/), and append only the connector that points
+    # to it — the README is no longer inlined into task.md.
+    (task_md.parent / "loop_augmented_duckdb.md").write_text(readme)
     with open(task_md, "a") as f:
-        f.write(f"\n\n---\n\n{connector}\n\n{readme}")
-    print(f"[duckloop] appended wrap README ({readme_path.name}) -> {task_md}")
+        f.write(f"\n\n---\n\n{connector}")
+    print(f"[duckloop] wrote loop_augmented_duckdb.md (from {readme_path.name}) + connector -> {task_md}")
 
 
 def _is_wrap_layout(folder) -> bool:
@@ -842,7 +927,7 @@ def duckloop_paths(folder, variant=None):
     duckloop, traces, logs) in the parent; every other variant / vanilla uses
     the folder as both."""
     folder = Path(folder).resolve()
-    if variant == "wrap" or _is_wrap_layout(folder):
+    if variant in ("wrap", "wrap_pool") or _is_wrap_layout(folder):
         return folder / "work", folder
     return folder, folder
 
@@ -857,10 +942,24 @@ def duckloop_agent_env(folder, variant=None) -> dict:
     caller merges this over the agent process's environment (prepending to any
     existing ``PYTHONPATH``)."""
     parent = Path(folder).resolve()
-    if variant == "wrap" or _is_wrap_layout(parent):
+    if variant in ("wrap", "wrap_pool") or _is_wrap_layout(parent):
+        # wrap_pool keeps its sample(s) in a writable work/.sample/ subdir (see
+        # _setup_wrap_variant); wrap keeps them at <folder> root. Follow wherever
+        # the sample actually is, so this is correct even on a --duckloop-less
+        # re-run (variant=None) over an already-built layout.
+        sample_dir = parent / "work" / ".sample"
+        if not (sample_dir / "db.sample.duckdb").is_file():
+            sample_dir = parent
+        # Result-row display cap for con.loop / con.execute (top N rows shown; the
+        # rest is written to a CSV). Task-specific: 50 for
+        # habitual_returner_discovery + gender_spending_pattern(_hard), 100 else.
+        _row_cap = 50 if resolve_task_name(parent) in (
+            "habitual_returner_discovery", "gender_spending_pattern_hard",
+            "gender_spending_pattern") else 100
         env = {
             "PYTHONPATH": str(parent),
-            "DUCKLOOP_SAMPLE_DB": str(parent / "db.sample.duckdb"),
+            "DUCKLOOP_SAMPLE_DB": str(sample_dir / "db.sample.duckdb"),
+            "DUCKLOOP_ROW_CAP": str(_row_cap),
             # The agent runs sandboxed to work/ (workspace-write): it can ONLY
             # write there. Point the loop-event log at a writable, hidden,
             # neutrally-named file inside work/ (no "duckloop" in the name);
@@ -871,7 +970,7 @@ def duckloop_agent_env(folder, variant=None) -> dict:
         }
         # sf>=100 two-sample layout: point the wrapper at the larger sample too,
         # which switches con.execute / con.loop into the three-tier flow.
-        large = parent / "db.sample.large.duckdb"
+        large = sample_dir / "db.sample.large.duckdb"
         if large.is_file():
             env["DUCKLOOP_SAMPLE_DB_LARGE"] = str(large)
         return env
@@ -960,6 +1059,13 @@ _GENDER_SPENDING_PATTERN_CODEX_GPT55_LIMITS = {
     "100": "28 minutes",
 }
 
+# Tasks whose synthesized full DB + samples are byte-identical to another task's
+# (same synthesis + sampler), so they SHARE that task's db_cache (full + samples)
+# instead of rebuilding. Keyed name -> shared-cache task name.
+_DB_CACHE_ALIAS = {
+    "gender_spending_pattern_hard": "gender_spending_pattern_3",
+}
+
 _CUST_FULFILLMENT_ANALYSIS_CODEX_GPT55_LIMITS = {
     "10":  "15 minutes",
 }
@@ -983,8 +1089,8 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _FD_HARD_CODEX_GPT55_LIMITS.get(str(sf))
         return None
-    if task_name == "gender_spending_pattern_3":
-        if agent == "codex" and model == "gpt-5.5":
+    if task_name in ("gender_spending_pattern_3", "gender_spending_pattern_hard"):
+        if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _GENDER_SPENDING_PATTERN_3_CODEX_GPT55_LIMITS.get(str(sf))
         return None
     if task_name == "habitual_returner_discovery":
@@ -992,7 +1098,7 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
             return _HABITUAL_RETURNER_DISCOVERY_CODEX_GPT55_LIMITS.get(str(sf))
         return None
     if task_name == "gender_spending_pattern":
-        if agent == "codex" and model == "gpt-5.5":
+        if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _GENDER_SPENDING_PATTERN_CODEX_GPT55_LIMITS.get(str(sf))
         return None
     if task_name == "cust_fulfillment_analysis":
@@ -1078,10 +1184,11 @@ def run_task(
     # can be set per run on the CLI (e.g. run_experiments_all.sh). Only
     # meaningful with --vanilla-prompt cmpr_budg.
     parser.add_argument(
-        "--time-limit", default=None, choices=["1 hour", "30 minutes"],
-        help="cmpr_budg time budget ('1 hour' or '30 minutes'), filled into "
-             "task.md's {{time_limit}}. Overrides the _CMPR_BUDG_TIME_LIMITS "
-             "default; omit to use that default. --vanilla-prompt cmpr_budg only.",
+        "--time-limit", default=None, metavar="DURATION",
+        help="cmpr_budg time budget as a free-form duration string (e.g. "
+             "'5 minutes', '45 minutes', '2 hours'), filled verbatim into "
+             "task.md's {{time_limit}}. OVERRIDES the per-(task, sf) default; omit "
+             "to use that default. --vanilla-prompt cmpr_budg only.",
     )
 
     # ── Bash timeout / foreground→background threshold ────────────────────────
@@ -1262,6 +1369,13 @@ def run_task(
             "sample":      args.sample,
             "trim":        args.trim,
         }
+    # A standalone --duckloop variant (e.g. ``wrap``) runs with ``--mode vanilla``
+    # but only ever opens the full db.duckdb READ-ONLY (the agent works off the
+    # sample). Surface the variant name to setup_fn so it can hardlink the
+    # read-only cached full DB instead of doing a full writable copy.
+    if args.duckloop:
+        duckloop_cfg = dict(duckloop_cfg or {})
+        duckloop_cfg["variant"] = args.duckloop
 
     # Pass extra context only to setups that declare the matching parameters, so
     # legacy setups keep working unchanged: a 6th parameter receives the
@@ -1274,12 +1388,13 @@ def run_task(
     else:
         setup_fn(project_dir, args.mode, args.sf, args.vanilla_prompt)
 
-    # Use the unified AGENT_PROMPT (defined in run_claude.py and shared with
-    # run_codex.py) so the --interactive printout matches what the delegated
-    # runners actually send. The ``prompt`` parameter is now vestigial: the real
-    # run delegates to run_claude.py / run_codex.py, which build their own prompt.
+    # Use the unified AGENT_PROMPT / build_agent_prompt (defined in run_claude.py
+    # and shared with run_codex.py) so the --interactive printout matches what the
+    # delegated runners actually send. The ``prompt`` parameter is now vestigial:
+    # the real run delegates to run_claude.py / run_codex.py, which build their own
+    # prompt (inlining task.md + loop_augmented_duckdb.md, then removing the files).
     sys.path.insert(0, str(REPO_ROOT))
-    from run_claude import AGENT_PROMPT
+    from run_claude import AGENT_PROMPT, build_agent_prompt
     prompt = AGENT_PROMPT
 
     if args.mode == "duckloop":
@@ -1308,19 +1423,21 @@ def run_task(
         # already filled with ``time_limit`` by setup_fn); every other prompt
         # gets the default "be efficient" connector. The ``wrap`` variant hides
         # the "duckloop" name from the agent — its README is a transparent duckdb
-        # wrapper — so its connector says "the interface described below" instead.
-        if args.duckloop == "wrap":
-            connector = "To be efficient, use the interface described below."
+        # wrapper — so its connector says "the interface" instead. The manual is
+        # inlined into the prompt right after this connector by build_agent_prompt,
+        # so every connector points "described below".
+        if args.duckloop in ("wrap", "wrap_pool"):
+            connector = "To be efficient, you must use the interface described below."
             if args.vanilla_prompt == "cmpr_budg" and time_limit:
                 connector = (
-                    f"To successfully complete within {time_limit}, use the "
+                    f"To successfully complete within {time_limit}, you must use the "
                     f"interface described below."
                 )
         else:
             connector = _DUCKLOOP_CONNECTOR
             if args.vanilla_prompt == "cmpr_budg" and time_limit:
                 connector = (
-                    f"To successfully complete within {time_limit}, use duckloop, "
+                    f"To successfully complete within {time_limit}, you must use duckloop, "
                     f"as described below."
                 )
         setup_duckloop_variant(
@@ -1376,7 +1493,14 @@ def run_task(
                   f"command needs no --duckloop.")
         print(f"\n[interactive] OTLP port: {port} (start your collector before launching)")
         print(f"\n[interactive] launch command:\n  {cmd}")
-        print(f"\n[interactive] initial prompt:\n  {prompt}")
+        # Preview the exact assembled prompt the delegated runner will send
+        # (task.md + loop_augmented_duckdb.md inlined); remove=False so this
+        # preview does not disturb the prepared folder. ``prompt`` still carries
+        # any mode=="duckloop" read-only-library note appended above.
+        preview_prompt = build_agent_prompt(project_dir, remove=False)
+        if prompt != AGENT_PROMPT:
+            preview_prompt += prompt[len(AGENT_PROMPT):]
+        print(f"\n[interactive] initial prompt:\n  {preview_prompt}")
         return
 
     if args.run_id is None:
