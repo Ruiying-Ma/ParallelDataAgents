@@ -62,6 +62,5 @@ diffs AS (
     FROM dist
 )
 SELECT
-    'channel_online, item_price_high' AS group_by_attrs,
     AVG(diff) AS avg_diff
 FROM diffs;

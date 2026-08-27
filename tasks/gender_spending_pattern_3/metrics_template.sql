@@ -36,7 +36,6 @@ diffs AS (
     FROM dist
 )
 SELECT
-    '{{GROUP_BY_ATTRS}}' AS group_by_attrs,
     MAX(diff)       AS max_diff,
     0.5 * SUM(diff) AS TV
 FROM diffs;

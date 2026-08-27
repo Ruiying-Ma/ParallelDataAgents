@@ -69,7 +69,6 @@ diffs AS (
     FROM dist
 )
 SELECT
-    'channel_online, item_price_high, d_weekend_bin' AS group_by_attrs,
     MAX(diff)       AS max_diff,
     0.5 * SUM(diff) AS TV
 FROM diffs;
