@@ -197,15 +197,16 @@ _MAT_PARA_SAMPLE_TRIM_README = REPO_ROOT / "duckloop_readmes" / "mat_para_sample
 
 # The transparent-wrapper variant (``wrap``). Unlike the non-wrap variant it
 # ALSO ships its own ``__init__.py`` (a sample-backed drop-in duckdb
-# replacement), so the base ``__init__.py`` is NOT copied for it; the remaining
-# base always-files (``_render`` / ``_util`` / ``_log``) are still copied from
-# ``duckloop/``.
+# replacement), so the base ``__init__.py`` is NOT copied for it. It also ships
+# its own ``_render.py`` (the 4-tuple returning loop keys/combos so the loop can
+# prepend candidate-tracker columns); the remaining base always-files (``_util``
+# / ``_log``) are still copied from ``duckloop/``.
 _WRAP_DIR = (
     REPO_ROOT / "duckloop_variants" / "loop_sample_db" / "wrap"
 )
 _WRAP_FILES = (
     "__init__.py", "_chunker.py", "_loop.py", "_materialize.py", "_plan_cost.py",
-    "_sample.py",
+    "_render.py", "_sample.py",
 )
 # ``wrap_pool`` is identical to ``wrap`` except it overlays its own ``_sample.py``
 # (regular in-memory prefix table + worker pool for the sample passes). Only that
@@ -932,6 +933,37 @@ def duckloop_paths(folder, variant=None):
     return folder, folder
 
 
+# Persistent tiktoken cache, shared across all trials and OUTSIDE the agent's
+# work/ sandbox. The wrap display layer (`_count_tokens`, o200k_base) annotates
+# CSV dumps with token counts; tiktoken otherwise caches the ~4MB vocab under
+# <tempdir>/data-gym-cache, which codex's workspace-write sandbox redirects INTO
+# work/ (cluttering `rg --files` and re-downloading + re-archiving per trial).
+# Pointing TIKTOKEN_CACHE_DIR here fixes both — but the sandboxed agent can only
+# WRITE work/, so the harness must PRE-POPULATE this (readable) dir up front.
+_TIKTOKEN_CACHE_DIR = Path.home() / ".cache" / "duckloop_tiktoken"
+
+
+def _prewarm_tiktoken_cache(cache_dir: Path) -> None:
+    """Ensure the o200k_base vocab is present in ``cache_dir`` (best-effort, run
+    by the NON-sandboxed harness). Idempotent: tiktoken skips the download when
+    the file already exists. On any failure the agent's ``_count_tokens`` falls
+    back to a chars/4 estimate, so this never blocks a run."""
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        prev = os.environ.get("TIKTOKEN_CACHE_DIR")
+        os.environ["TIKTOKEN_CACHE_DIR"] = str(cache_dir)
+        try:
+            import tiktoken
+            tiktoken.get_encoding("o200k_base")
+        finally:
+            if prev is None:
+                os.environ.pop("TIKTOKEN_CACHE_DIR", None)
+            else:
+                os.environ["TIKTOKEN_CACHE_DIR"] = prev
+    except Exception:
+        pass
+
+
 def duckloop_agent_env(folder, variant=None) -> dict:
     """Extra environment variables the agent process needs for the ``wrap``
     layout: the parent ``folder`` (holding ``duckloop/`` + ``sitecustomize.py``)
@@ -967,7 +999,12 @@ def duckloop_agent_env(folder, variant=None) -> dict:
             # deletes it, keeping the archived work/ clean. Pointing it at the
             # parent (outside the sandbox) silently drops every event.
             "DUCKLOOP_LOG": str(parent / "work" / ".loop_events.jsonl"),
+            # Persistent, pre-populated tiktoken cache OUTSIDE work/ (readable by
+            # the sandbox) so the token-count annotations don't re-download the
+            # ~4MB vocab into every trial's work/ (see _prewarm_tiktoken_cache).
+            "TIKTOKEN_CACHE_DIR": str(_TIKTOKEN_CACHE_DIR),
         }
+        _prewarm_tiktoken_cache(_TIKTOKEN_CACHE_DIR)
         # sf>=100 two-sample layout: point the wrapper at the larger sample too,
         # which switches con.execute / con.loop into the three-tier flow.
         large = sample_dir / "db.sample.large.duckdb"

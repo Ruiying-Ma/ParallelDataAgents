@@ -77,6 +77,7 @@ import os
 import re
 import threading
 import time
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -555,19 +556,66 @@ def _print_results(title, df):
 # default 100, 50 for habitual_returner_discovery.
 _ROW_DISPLAY_CAP = int(os.environ.get("DUCKLOOP_ROW_CAP") or 100)
 
+# On-screen output budget for the result table. codex truncates exec output at a
+# ~10 KiB BYTE cap (not the nominal 10k-token budget), so we size the RENDERED
+# table in UTF-8 BYTES and keep it under a fraction of that cap (0.75 by default)
+# to leave room for the surrounding log lines + [Y/N] prompt + estimation error.
+# Both are env-tunable.
+_OUTPUT_BYTE_CAP = int(os.environ.get("DUCKLOOP_OUTPUT_BYTE_CAP") or 10240)           # ~10 KiB
+_DISPLAY_BYTE_BUDGET = int(os.environ.get("DUCKLOOP_DISPLAY_BYTE_BUDGET")
+                           or round(0.75 * _OUTPUT_BYTE_CAP))                         # ~7.5 KiB
+# Max leading elements shown per non-atomic (list/struct/map) cell. The adaptive
+# display searches k in [1, _MAX_CELL_ELEMS]; a cell with <= k elements prints in
+# full. Atomic and string cells are ALWAYS shown in full.
+_MAX_CELL_ELEMS = 16
+
 
 def _print_results_capped(title, df, cap=_ROW_DISPLAY_CAP):
-    """Like ``_print_results`` but shows at most ``cap`` rows. When ``df`` has
-    more, print only the first ``cap`` (the top-ranked, since ``df`` is already
-    ordered) and say so in the header, keeping the display within the output
-    budget. Column values are never truncated."""
+    """Display the result within the on-screen byte budget (``_DISPLAY_BYTE_BUDGET``).
+
+    Shows at most ``cap`` rows and, when a full render would overflow the budget,
+    shrinks each NON-ATOMIC cell (list/array/struct/map) to its first ``k``
+    elements (k in [1, _MAX_CELL_ELEMS]); if even k=1 for ``cap`` rows overflows,
+    fewer rows are shown instead. Atomic and string cells are always shown in
+    full. Returns ``True`` if anything was hidden (fewer rows than ``df``, or any
+    cell truncated) so the caller can spill the full result to CSV. The query's
+    returned DataFrame is never modified."""
     total = len(df)
-    if total > cap:
-        print(f"{title} (showing first {cap} of {total} rows):", flush=True)
-        df = df.head(cap)
-    else:
+    n = min(cap, total)
+    if n == 0:
         print(f"{title}:", flush=True)
-    print(df.to_string(index=False, max_rows=None, max_colwidth=None), flush=True)
+        print(df.to_string(index=False, max_rows=None, max_colwidth=None), flush=True)
+        return False
+    sizer = _RowSizer(df, n)
+    rows, k = _plan_display(sizer, n, _DISPLAY_BYTE_BUDGET)
+    # Render the chosen (rows, k) — non-atomic cells rendered by us (k=0 => full)
+    # so the text matches what we budgeted and numpy/pandas never silently
+    # abbreviates an array cell — then VERIFY against the actual byte length and
+    # trim rows if the width estimate under-shot (padding variance), so the
+    # printed table never exceeds the byte budget.
+    def _render(nrows):
+        d = df.head(nrows)
+        if sizer.has_nonatomic:
+            d = d.copy()
+            for col, kind in sizer.kinds.items():
+                if kind == "nonatomic":
+                    d[col] = [_render_cell(v, k) for v in d[col]]
+        return d.to_string(index=False, max_rows=None, max_colwidth=None)
+    body = _render(rows)
+    while rows > 1 and len(body.encode("utf-8")) > _DISPLAY_BYTE_BUDGET:
+        shrink = rows * _DISPLAY_BYTE_BUDGET // max(1, len(body.encode("utf-8")))
+        rows = max(1, min(shrink, rows - 1))
+        body = _render(rows)
+    cell_trunc = k > 0 and sizer.has_nonatomic
+    truncated = (rows < total) or cell_trunc
+    notes = []
+    if rows < total:
+        notes.append(f"first {rows} of {total} rows")
+    if cell_trunc:
+        notes.append(f"first {k} of each list/struct column")
+    print(f"{title} (showing {', '.join(notes)}):" if notes else f"{title}:", flush=True)
+    print(body, flush=True)
+    return truncated
 
 
 # When a result has MORE rows than the on-screen cap (``_ROW_DISPLAY_CAP``), the
@@ -576,12 +624,167 @@ def _print_results_capped(title, df, cap=_ROW_DISPLAY_CAP):
 # exactly when the display is truncated. The on-screen output is unchanged.
 
 
-def _write_csv_claiming(df, base):
-    """Write ``df`` to ``<base>.csv`` in the current working directory (the agent's
-    ``work/``), claiming the name atomically (``O_EXCL``, so two writers that hit
-    the same name — even in different processes — never write to the same file;
-    the loser falls through to the next ``_N`` suffix). Returns the filename, or
-    ``None`` on any write error (so a failed dump never breaks the sweep)."""
+_TOKENIZER = None
+
+
+def _count_tokens(text: str) -> int:
+    """Approximate token count of ``text`` using the ``o200k_base`` encoding —
+    the tokenizer the codex harness uses for the GPT-4o/5 model family — so the
+    figure matches how codex counts tool-output tokens. For a large CSV the count
+    is extrapolated from a fixed-size prefix (rows are homogeneous) to bound the
+    cost. Falls back to a ~4-chars/token estimate if ``tiktoken`` is unavailable."""
+    global _TOKENIZER
+    if _TOKENIZER is None:
+        try:
+            import tiktoken
+            _TOKENIZER = tiktoken.get_encoding("o200k_base")
+        except Exception:
+            _TOKENIZER = False
+    if _TOKENIZER:
+        try:
+            _SAMPLE = 2_000_000
+            if len(text) > _SAMPLE:
+                n = len(_TOKENIZER.encode(text[:_SAMPLE], disallowed_special=()))
+                return round(n * len(text) / _SAMPLE)
+            return len(_TOKENIZER.encode(text, disallowed_special=()))
+        except Exception:
+            pass
+    return max(1, len(text) // 4)
+
+
+# A dumped CSV: its filename plus the token count (o200k_base) and physical line
+# count of its content, so callers can tell the agent how large the full result
+# is — "stored in <csv> (~N tokens, M lines)".
+_Dump = namedtuple("_Dump", ["path", "tokens", "lines"])
+
+
+# ── adaptive result display (token-budgeted, first-k for non-atomic cells) ──────
+def _is_ensemble(v):
+    """A non-atomic cell: an ordered sequence (LIST/ARRAY -> list/tuple/ndarray)
+    or a key-value map (STRUCT/MAP -> dict). Excludes str/bytes (their own class)."""
+    if isinstance(v, (str, bytes, bytearray)):
+        return False
+    if isinstance(v, (list, tuple, set, dict)):
+        return True
+    return hasattr(v, "__len__") and hasattr(v, "__iter__")  # e.g. numpy.ndarray
+
+
+def _render_cell(v, k):
+    """Render a cell showing the first ``k`` elements of a non-atomic value
+    (``k == 0`` => all), with a ``… (+M)`` marker when truncated. Atomic/string
+    values render in full via ``str``."""
+    if v is None:
+        return ""
+    if not _is_ensemble(v):
+        return str(v)
+    if isinstance(v, dict):
+        items = list(v.items()); m = len(items)
+        show = items if k == 0 else items[:min(k, m)]
+        more = m - len(show)
+        body = ", ".join(f"{a}: {b}" for a, b in show)
+        return "{" + body + (f", … (+{more})" if more else "") + "}"
+    seq = list(v); m = len(seq)
+    show = seq if k == 0 else seq[:min(k, m)]
+    more = m - len(show)
+    body = ", ".join(str(e) for e in show)
+    return "[" + body + (f", … (+{more})" if more else "") + "]"
+
+
+def _classify_columns(df):
+    """Map each column to 'atomic' | 'string' | 'nonatomic' from its first
+    non-null cell (all rows of a column share a DuckDB type)."""
+    kinds = {}
+    for col in df.columns:
+        cell = None
+        for v in df[col]:
+            if v is None or (isinstance(v, float) and math.isnan(v)):
+                continue
+            cell = v
+            break
+        if _is_ensemble(cell):
+            kinds[col] = "nonatomic"
+        elif isinstance(cell, (str, bytes, bytearray)):
+            kinds[col] = "string"
+        else:
+            kinds[col] = "atomic"
+    return kinds
+
+
+def _cell_bytes(v, k):
+    """UTF-8 byte length of a rendered cell — codex caps exec output on BYTES."""
+    return len(_render_cell(v, k).encode("utf-8"))
+
+
+class _RowSizer:
+    """Sizes the rendered table in UTF-8 BYTES (codex caps exec output at ~10 KiB).
+    Models pandas' column padding: every cell in a column renders at that column's
+    WIDEST cell, so a rendered row's byte-width is constant = sum of per-column max
+    widths. Per-column max widths are precomputed once; ``row_width(k)`` is
+    O(#columns). ``k`` = leading elements shown per non-atomic cell."""
+
+    def __init__(self, df, n):
+        self.n = n
+        self.kinds = _classify_columns(df)
+        self.has_nonatomic = any(v == "nonatomic" for v in self.kinds.values())
+        head = df.head(n)
+        self._atomic = {}   # col -> max byte-width
+        self._string = {}   # col -> max byte-width
+        self._nonat = {}    # col -> {k: max byte-width}
+        for col in df.columns:
+            vals = list(head[col])
+            hdr = len(str(col).encode("utf-8"))          # the header cell's width
+            kind = self.kinds[col]
+            if kind == "atomic":
+                self._atomic[col] = max([hdr] + [_cell_bytes(v, 0) for v in vals])
+            elif kind == "string":
+                self._string[col] = max([hdr] + [_cell_bytes(v, 0) for v in vals])
+            else:
+                self._nonat[col] = {kk: max([hdr] + [_cell_bytes(v, kk) for v in vals])
+                                    for kk in range(0, _MAX_CELL_ELEMS + 1)}
+        self._ncols = len(df.columns)
+
+    def row_width(self, k):
+        """Rendered byte-width of ONE row at cell-truncation ``k`` (constant across
+        rows due to column padding), incl. ~2 separator bytes per column gap."""
+        w = sum(self._atomic.values()) + sum(self._string.values())
+        for d in self._nonat.values():
+            w += d[k if k <= _MAX_CELL_ELEMS else _MAX_CELL_ELEMS]
+        return w + 2 * self._ncols + 1
+
+    def total(self, n_rows, k):
+        return (n_rows + 1) * self.row_width(k)          # + 1 header row
+
+
+def _plan_display(sizer, n_rows, budget):
+    """Return (rows_to_show, k): keep all n_rows with full cells if they fit; else
+    shrink non-atomic cells to the largest k in [1, _MAX_CELL_ELEMS] that fits;
+    else (even k=1 overflows) show fewer rows at k=1. Rows all cost the same
+    rendered width, so the row count is a division. A render-and-verify pass in
+    the caller corrects any residual estimate error."""
+    if n_rows == 0:
+        return 0, 0
+    if sizer.total(n_rows, 0) <= budget:
+        return n_rows, 0
+    if sizer.total(n_rows, 1) > budget:
+        rows = max(1, budget // sizer.row_width(1) - 1)   # -1 for the header row
+        return min(rows, n_rows), 1
+    lo, hi, best = 1, _MAX_CELL_ELEMS, 1     # largest k in [1, MAX] with total <= budget
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if sizer.total(n_rows, mid) <= budget:
+            best = mid; lo = mid + 1
+        else:
+            hi = mid - 1
+    return n_rows, best
+
+
+def _write_csv_claiming(df, base, text=None):
+    """Write ``df`` (or the pre-rendered CSV ``text``, when given) to
+    ``<base>.csv`` in the current working directory (the agent's ``work/``),
+    claiming the name atomically (``O_EXCL``, so two writers that hit the same
+    name — even in different processes — never write to the same file; the loser
+    falls through to the next ``_N`` suffix). Returns the filename, or ``None`` on
+    any write error (so a failed dump never breaks the sweep)."""
     try:
         candidate = f"{base}.csv"
         n = 2
@@ -593,22 +796,28 @@ def _write_csv_claiming(df, base):
                 candidate = f"{base}_{n}.csv"
                 n += 1
         with os.fdopen(fd, "w", newline="") as fh:
-            df.to_csv(fh, index=False)
+            if text is not None:
+                fh.write(text)
+            else:
+                df.to_csv(fh, index=False)
         return candidate
     except Exception:
         return None
 
 
-def _dump_full_result_if_large(df, n_batches=None):
-    """If ``df`` has MORE rows than ``_ROW_DISPLAY_CAP`` (the same cutoff the
-    on-screen table uses), write the FULL (uncapped) result to an ``<HHMMSS>.csv``
-    file in the current working directory (the agent's ``work/``) and return its
-    filename; otherwise return ``None``. ``n_batches`` is accepted but unused — the
-    trigger is the row count, matched to the display cap. The filename is the
-    wall-clock time (hour/minute/second)."""
-    if df is None or len(df) <= _ROW_DISPLAY_CAP:
+def _dump_full_result(df, n_batches=None):
+    """Write the FULL (uncapped) result to an ``<HHMMSS>.csv`` file in the current
+    working directory (the agent's ``work/``) and return a ``_Dump`` (its filename
+    + the token count and line count of the CSV content), or ``None`` on error.
+    Called by the display path exactly when the on-screen table was truncated
+    (fewer rows and/or shrunk cells), so the full result is always recoverable.
+    ``n_batches`` is accepted but unused. The filename is the wall-clock time
+    (hour/minute/second)."""
+    if df is None:
         return None
-    return _write_csv_claiming(df, time.strftime("%H%M%S"))
+    csv_text = df.to_csv(index=False)
+    path = _write_csv_claiming(df, time.strftime("%H%M%S"), text=csv_text)
+    return _Dump(path, _count_tokens(csv_text), csv_text.count("\n")) if path is not None else None
 
 
 def _dump_discarded(rows, cols, results_csv):
@@ -616,14 +825,17 @@ def _dump_discarded(rows, cols, results_csv):
     CSV, so the console preview can show only the first few. Named after the
     sweep's results CSV with a ``_discarded`` suffix (``<results>_discarded.csv``),
     or a fresh ``<HHMMSS>_discarded.csv`` (same naming rule) when the results were
-    small enough not to be dumped. Returns the filename, or ``None`` on error."""
+    small enough not to be dumped. Returns a ``_Dump`` (filename + the token count
+    of the CSV content), or ``None`` on error."""
     try:
         df = _pd.DataFrame(list(rows), columns=cols)
+        base = (results_csv[:-len(".csv")] if results_csv and results_csv.endswith(".csv")
+                else time.strftime("%H%M%S")) + "_discarded"
+        csv_text = df.to_csv(index=False)
+        path = _write_csv_claiming(df, base, text=csv_text)
+        return _Dump(path, _count_tokens(csv_text), csv_text.count("\n")) if path is not None else None
     except Exception:
         return None
-    base = (results_csv[:-len(".csv")] if results_csv and results_csv.endswith(".csv")
-            else time.strftime("%H%M%S")) + "_discarded"
-    return _write_csv_claiming(df, base)
 
 
 class _ExecResult:
@@ -947,18 +1159,57 @@ def _rank(combined, order_cols):
     ).reset_index(drop=True)
 
 
-def _finalize(combined, order_cols):
-    """Drop the internal ``_QIDX`` tag and return the rows. When ``order_by``
-    was given AND all its columns are present in the output, sort by it first
-    (``_QIDX`` breaks ties) so an untrimmed / short-circuit / fallback return
-    still honors ``order_by``. The columns may be ABSENT on the multi-row
-    fallback (whose query schema can differ from the aggregate case) — then the
-    rows are returned unsorted rather than raising."""
+def _candidate_tracker(qids, param_keys, param_combos):
+    """Build the candidate-tracker frame: one column per loop variable (named
+    exactly as the ``con.loop`` kwarg), each row valued with that query's
+    loop-variable combination, mapped from its ``_QIDX`` (= the global part
+    index into ``param_combos``). Returns ``None`` when there are no loop
+    variables (e.g. a template with no ``{name}`` placeholders).
+
+    Multi-row collapse: when a query spans several consecutive rows (a
+    ``GROUP BY`` result), only the FIRST row of that run carries the combo
+    values; the trailing rows are left blank ('') so the tracker reads like a
+    grouped display instead of repeating the same candidate on every row. A
+    genuinely unknown query (``_QIDX`` out of range / unparseable) stays
+    ``None`` — distinct from the intentional '' of a same-query repeat."""
+    if not param_keys or param_combos is None:
+        return None
+    n = len(param_combos)
+    unknown = (None,) * len(param_keys)
+    repeat = ("",) * len(param_keys)
+    rows = []
+    prev = object()  # sentinel: never equal to a real query index
+    for q in qids:
+        try:
+            qi = int(q)
+            combo = tuple(param_combos[qi]) if 0 <= qi < n else unknown
+        except (TypeError, ValueError):
+            qi, combo = None, unknown
+        rows.append(repeat if (qi is not None and qi == prev) else combo)
+        prev = qi
+    return _pd.DataFrame(rows, columns=list(param_keys))
+
+
+def _finalize(combined, order_cols, param_keys=None, param_combos=None):
+    """Drop the internal ``_QIDX`` tag and return the rows, PREPENDED with the
+    candidate-tracker columns (one per loop variable, named as the ``con.loop``
+    kwarg, valued with each row's swept combination) so every printed/returned
+    result identifies which candidate produced each row — the template need not
+    emit any label. When ``order_by`` was given AND all its columns are present,
+    sort by it first (``_QIDX`` breaks ties) so an untrimmed / short-circuit /
+    fallback return still honors ``order_by``. The order_by columns may be ABSENT
+    on the multi-row fallback (whose query schema can differ from the aggregate
+    case) — then the rows are returned unsorted rather than raising."""
     if order_cols is not None:
         key_cols = [c for c, _ in order_cols]
         if all(c in combined.columns for c in key_cols):
             combined = _rank(combined, order_cols)
-    return combined.drop(columns=[_QIDX]).reset_index(drop=True)
+    combined = combined.reset_index(drop=True)
+    tracker = _candidate_tracker(combined[_QIDX].tolist(), param_keys, param_combos)
+    out = combined.drop(columns=[_QIDX]).reset_index(drop=True)
+    if tracker is not None:
+        out = _pd.concat([tracker, out], axis=1)
+    return out
 
 
 def _keys_equal(a, b):
@@ -1328,8 +1579,9 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             print(f"{head}: {killed[:_DISCARD_PREVIEW]}", flush=True)
             if n_killed > _DISCARD_PREVIEW:
                 dumped_d = _dump_discarded(rows, cols, None)
-                where = (f"the full list of {n_killed} discarded candidates is "
-                         f"stored in {dumped_d}" if dumped_d
+                where = (f"the full list of {n_killed} discarded candidates "
+                         f"is stored in {dumped_d.path} "
+                         f"(~{dumped_d.tokens} tokens, {dumped_d.lines} lines)" if dumped_d
                          else f"({n_killed - _DISCARD_PREVIEW} more, not shown)")
                 print(f"... and {n_killed - _DISCARD_PREVIEW} more; {where}",
                       flush=True)
@@ -1342,7 +1594,7 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             _print_results_capped(
                 f"Estimated results for the first batch "
                 f"({ran} of {n_queries} queries)",
-                _finalize(combined, order_cols),
+                _finalize(combined, order_cols, param_keys, param_combos),
             )
             avg = elapsed / ran if ran else 0.0
             eta = max(n_queries - ran, 0) * avg
@@ -1357,7 +1609,7 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
                     "(shown above) are returned.",
                     flush=True,
                 )
-                return _finalize(combined, order_cols)
+                return _finalize(combined, order_cols, param_keys, param_combos)
             # ---- run the remaining batches on the sample ----
             print(flush=True)  # separator: prompt -> resumed streaming table
             df_rest, ran, elapsed, per_q_rest, disc1 = _run(
@@ -1374,15 +1626,15 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         # These are post-processed by order_by but NEVER trimmed — the caller
         # sees everything before deciding, and this is exactly what is returned
         # if they decline the full-data pass.
-        sample_results = _finalize(combined, order_cols)
+        sample_results = _finalize(combined, order_cols, param_keys, param_combos)
         print(flush=True)  # separator: streaming table -> results block
-        dumped = _dump_full_result_if_large(sample_results, len(chunks))
-        _print_results_capped(
+        if _print_results_capped(
             f"Estimated results for all {n_queries} queries",
             sample_results,
-        )
-        if dumped:
-            print(f"The full result is stored in {dumped}", flush=True)
+        ):
+            dumped = _dump_full_result(sample_results)
+            if dumped:
+                print(f"The full result is stored in {dumped.path} (~{dumped.tokens} tokens, {dumped.lines} lines)", flush=True)
 
         # wrap_pool: name the candidates discarded by the per-query timeout, as a
         # one-line "(schema): [combo, ...]" list matching how they were passed to
@@ -1408,9 +1660,10 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             # when there are more.
             print(f"{head}: {killed[:_DISCARD_PREVIEW]}", flush=True)
             if n_killed > _DISCARD_PREVIEW:
-                dumped_d = _dump_discarded(rows, cols, dumped)
-                where = (f"the full list of {n_killed} discarded candidates is "
-                         f"stored in {dumped_d}" if dumped_d
+                dumped_d = _dump_discarded(rows, cols, dumped.path if dumped else None)
+                where = (f"the full list of {n_killed} discarded candidates "
+                         f"is stored in {dumped_d.path} "
+                         f"(~{dumped_d.tokens} tokens, {dumped_d.lines} lines)" if dumped_d
                          else f"({n_killed - _DISCARD_PREVIEW} more, not shown)")
                 print(f"... and {n_killed - _DISCARD_PREVIEW} more; {where}",
                       flush=True)
@@ -1527,23 +1780,26 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         if trimmed and _one_row_per_query(combined_tier, n_run):
             ranked_final = _rank(combined_tier, order_cols)
             final_sel = _selected_indices(ranked_final, order_cols, m, top_p_pairs)
-            result = ranked_final[ranked_final[_QIDX].isin(final_sel)]
+            result = ranked_final[ranked_final[_QIDX].isin(final_sel)].reset_index(drop=True)
+            tracker = _candidate_tracker(result[_QIDX].tolist(), param_keys, param_combos)
             result = result.drop(columns=[_QIDX]).reset_index(drop=True)
+            if tracker is not None:
+                result = _pd.concat([tracker, result], axis=1)
         else:
-            result = _finalize(combined_tier, order_cols)
+            result = _finalize(combined_tier, order_cols, param_keys, param_combos)
         print(flush=True)
         where_label = (f"the full data {tier_name}" if tier["is_full"]
                        else "a larger sample")
         n_batches_tier = len(_index_survivors(survivors, parts))
-        dumped = _dump_full_result_if_large(result, n_batches_tier)
-        _print_results_capped(
+        if _print_results_capped(
             f"Results over {where_label} ({len(result)} rows returned)"
             if len(result) <= _ROW_DISPLAY_CAP
             else f"Results over {where_label}",
             result,
-        )
-        if dumped:
-            print(f"The full result is stored in {dumped}", flush=True)
+        ):
+            dumped = _dump_full_result(result)
+            if dumped:
+                print(f"The full result is stored in {dumped.path} (~{dumped.tokens} tokens, {dumped.lines} lines)", flush=True)
         return result
     except Exception as e:
         # A spill anywhere in the SMALL-sample pass (materialization / batches on
@@ -1574,6 +1830,12 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
     the caller accepted (sample rows on the first decline, or for a
     non-interactive stdin). A statement with no result set (e.g. DDL) runs on the
     sample and is returned without any prompt. Returns an ``_ExecResult``."""
+    # autofix (before any execution): repair DuckDB keyword-as-bare-alias parser
+    # errors in the query once; the fixed string flows to the larger/full tiers.
+    query, _af_tokens, _af_ok = _materialize.autofix_sql(sample_conn, query)
+    if _af_tokens:
+        print(_materialize.autofix_log_line(_af_tokens, _af_ok, running="query"),
+              flush=True)
     sample_path = _database_path(sample_conn)
 
     if logger is not None:
@@ -1599,7 +1861,14 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
         logger.event("exec_end", kind="sample")
 
     print(flush=True)  # separator before the estimated results
-    _print_results("Estimated query results (estimated on a sample)", sample_df)
+    # Cap the on-screen rows and, when the result exceeds the cap, also spill the
+    # FULL result to a CSV (the same treatment con.loop applies) so a large
+    # single-query result is never blind-truncated by the caller's tool-output
+    # budget. The returned result is unaffected (callers still get every row).
+    if _print_results_capped("Estimated query results (estimated on a sample)", sample_df):
+        dumped = _dump_full_result(sample_df)
+        if dumped:
+            print(f"The full result is stored in {dumped.path} (~{dumped.tokens} tokens, {dumped.lines} lines)", flush=True)
 
     # Escalation chain after the sample: the larger sample (sf>=100), then full.
     small_sidecar = _sidecar_for(sample_path)
@@ -1671,19 +1940,31 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
             print(flush=True)
             if tier["is_full"]:
                 # Final tier: the real full-data result. Print its elapsed here
-                # (there is no following prompt to report it).
-                _print_results(
+                # (there is no following prompt to report it). Cap + CSV-dump as
+                # for con.loop; drop the row count from the title when capped since
+                # _print_results_capped already reports "first N of M rows".
+                if _print_results_capped(
                     f"Query results on the full data {tier_name} "
-                    f"({len(tier_df)} rows)", tier_df)
+                    f"({len(tier_df)} rows)"
+                    if len(tier_df) <= _ROW_DISPLAY_CAP
+                    else f"Query results on the full data {tier_name}",
+                    tier_df):
+                    dumped = _dump_full_result(tier_df)
+                    if dumped:
+                        print(f"The full result is stored in {dumped.path} (~{dumped.tokens} tokens, {dumped.lines} lines)", flush=True)
                 print(f"Elapsed on {target}: {_fmt_dur(tier_dur)}.", flush=True)
                 next_prev_name = target
             else:
                 # A larger sample is another ESTIMATION tier — present it exactly
                 # like the small-sample estimate (same header), and its elapsed is
-                # reported by the NEXT prompt (avoids a duplicate line).
-                _print_results(
+                # reported by the NEXT prompt (avoids a duplicate line). Cap + CSV
+                # dump as for con.loop.
+                if _print_results_capped(
                     "Estimated query results (estimated on a larger sample)",
-                    tier_df)
+                    tier_df):
+                    dumped = _dump_full_result(tier_df)
+                    if dumped:
+                        print(f"The full result is stored in {dumped.path} (~{dumped.tokens} tokens, {dumped.lines} lines)", flush=True)
                 next_prev_name = "the estimation on the larger sample"
             prev_conn, prev_ts, prev_df = tier_conn, tier_dur, tier_df
             prev_sidecar, prev_name = tier["sidecar"], next_prev_name

@@ -61,6 +61,154 @@ def parse_ctes(con, prefix):
         return None
 
 
+def _prefix_parse_error(con, prefix):
+    """Return DuckDB's own parse-error message for ``prefix`` (completed into a
+    statement the same way :func:`parse_ctes` does), or ``None`` if it parses.
+
+    Used only to enrich the error raised when ``parse_ctes`` returns ``None`` —
+    so a WITH-shaped prefix that fails to parse (e.g. a reserved keyword used as
+    a bare column alias) reports the actual ``syntax error at or near '...'``
+    instead of the misleading "neither a CTE nor a table name"."""
+    if not prefix or not prefix.strip():
+        return None
+    stmt = prefix.rstrip().rstrip(";") + "\nSELECT 1"
+    try:
+        ser = con.execute("SELECT json_serialize_sql(?)", [stmt]).fetchone()[0]
+        return json.loads(ser).get("error_message") or None
+    except Exception as e:
+        return str(e).splitlines()[0] if str(e).strip() else None
+
+
+# --- autofix: repair one narrow, safe class of agent SQL errors ----------------
+# A DuckDB keyword used as a *bare* (implicit, no-``AS``) column alias — e.g.
+# ``SELECT count(*) columns`` — is a parser error ("syntax error at or near
+# 'columns'"), even though ``count(*) AS columns`` / ``count(*) "columns"`` parse
+# fine. This spans keywords of every category (reserved / unreserved /
+# type_function / column_name), so category is NOT a usable gate — only the parser
+# is authoritative. The fix is to insert ``AS`` before the offending alias, which
+# is semantics-preserving (unlike quoting, which would make the alias
+# case-sensitive and could break downstream unquoted references).
+_AT_OR_NEAR_RE = re.compile(r'at or near "([A-Za-z_]\w*)"')
+_AUTOFIX_TIP = (
+    "these alias names are DuckDB keywords and don't parse as a bare (implicit) "
+    "alias — write `AS <name>`, quote them, or rename"
+)
+_KEYWORDS = None  # lazily-populated set of all DuckDB keywords (lowercased)
+
+
+def _keywords(con):
+    global _KEYWORDS
+    if _KEYWORDS is None:
+        try:
+            rows = con.execute(
+                "SELECT lower(keyword_name) FROM duckdb_keywords()"
+            ).fetchall()
+            _KEYWORDS = {r[0] for r in rows}
+        except Exception:
+            _KEYWORDS = set()
+    return _KEYWORDS
+
+
+def _dedup(xs):
+    """Order-preserving de-duplication (for the compact keyword list in logs)."""
+    seen, out = set(), []
+    for x in xs:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
+
+
+def _parse_error(con, stmt):
+    """``(error_type, error_message, position|None)`` for ``stmt`` via DuckDB's
+    own parser (``json_serialize_sql``), or ``None`` if it parses. ``position``
+    is DuckDB's char offset (it comes back as a string, cast to int)."""
+    try:
+        ser = con.execute("SELECT json_serialize_sql(?)", [stmt]).fetchone()[0]
+        a = json.loads(ser)
+    except Exception:
+        return None  # cannot probe -> treat as "no actionable parse error"
+    if not a.get("error"):
+        return None
+    pos = a.get("position")
+    try:
+        pos = int(pos)
+    except (TypeError, ValueError):
+        pos = None
+    return (a.get("error_type"), a.get("error_message") or "", pos)
+
+
+def autofix_sql(con, sql, *, is_prefix=False, max_iters=5):
+    """Repair keyword-as-bare-alias parser errors in ``sql`` by inserting ``AS``.
+
+    Returns ``(fixed_sql, tokens, ok)`` where ``tokens`` is the de-duplicated
+    list of keyword aliases we inserted ``AS`` before, and ``ok`` is True iff
+    ``fixed_sql`` now parses cleanly (case 1), False if we stopped on an
+    out-of-scope error (case 2) or hit ``max_iters`` (case 3).
+
+    Strictly a no-op unless the parser reports the keyword-alias signature AND
+    inserting ``AS`` advances the parse: on valid SQL, an unrelated error, or any
+    parser-probe gap, the ORIGINAL string is returned untouched (INV-1). When
+    ``is_prefix`` the string is a bare ``WITH`` block (no terminal SELECT); it is
+    completed with ``\\nSELECT 1`` only to parse, and — since that is appended at
+    the end — offsets inside the prefix are unshifted, so ``AS`` insertion maps
+    straight onto the original text."""
+    if not sql or not sql.strip():
+        return sql, [], True
+    kws = _keywords(con)
+
+    def perr(s):
+        stmt = (s.rstrip().rstrip(";") + "\nSELECT 1") if is_prefix else s
+        return _parse_error(con, stmt)
+
+    fixed, tokens = sql, []
+    for _ in range(max_iters):
+        e = perr(fixed)
+        if e is None:
+            return fixed, _dedup(tokens), True
+        etype, msg, pos = e
+        m = _AT_OR_NEAR_RE.search(msg)
+        if etype != "parser" or not m or pos is None:
+            return fixed, _dedup(tokens), False           # out of scope (case 2)
+        tok = m.group(1)
+        if tok.lower() not in kws:
+            return fixed, _dedup(tokens), False           # non-keyword syntax error
+        # Localize: the token must sit (bare, un-AS'd, unquoted) at ``pos``.
+        if pos < 0 or pos + len(tok) > len(fixed) \
+                or fixed[pos:pos + len(tok)].lower() != tok.lower():
+            return fixed, _dedup(tokens), False
+        before = fixed[:pos].rstrip()
+        if before.endswith('"') or before[-3:].lower() == " as":
+            return fixed, _dedup(tokens), False
+        cand = fixed[:pos] + "AS " + fixed[pos:]
+        ce = perr(cand)
+        # Accept only if it advanced: fully parses, or the next error moved past
+        # the 3 chars we inserted (a non-advancing edit means we mislocalized).
+        if not (ce is None or (ce[2] is not None and ce[2] > pos + 3)):
+            return fixed, _dedup(tokens), False           # no progress (INV-1)
+        tokens.append(tok)
+        fixed = cand
+    return fixed, _dedup(tokens), perr(fixed) is None     # cap hit (case 3)
+
+
+def autofix_log_line(tokens, ok, *, target="", running=None):
+    """Build the one-line ``[autofix]`` stdout message. ``target`` names the
+    location (e.g. `` in the prefix``); ``running`` names what we resume (`` the
+    corrected query`` / `` sweep``) on success."""
+    names = ", ".join(tokens)
+    if ok:
+        run = f"; running the corrected {running}" if running else ""
+        return (
+            f"[autofix] Inserted AS before keyword aliases {{{names}}}{target} "
+            f"to resolve DuckDB keyword collisions{run}. Tip: {_AUTOFIX_TIP}."
+        )
+    return (
+        f"[autofix] These alias names are DuckDB keywords and don't parse as a "
+        f"bare (implicit) alias (write `AS <name>`, quote them, or rename): "
+        f"{{{names}}}. A further error is outside auto-fix scope."
+    )
+
+
 def parse_cte_prefix(con, prefix):
     """``(name, body)`` for the TERMINAL (last) CTE of a ``WITH`` prefix, or
     ``None``. Thin wrapper over ``parse_ctes``, kept for the plan-cost estimator
@@ -152,8 +300,18 @@ def materialize_prefix(con, prefix, *, temp=True):
     # Non-empty, but neither a parseable WITH-CTE nor an existing table name:
     # fail loud rather than silently passing it through (a silent passthrough
     # skips up-front materialization and reports/estimates its time as 0).
+    # If DuckDB gives a concrete parse error, the prefix IS a (malformed) CTE,
+    # not "neither a CTE nor a table" — lead with the real syntax error so the
+    # message doesn't contradict itself (e.g. a reserved keyword used as a bare
+    # column alias). Only fall back to the generic wording when there is no
+    # specific parse error to report.
+    parse_err = _prefix_parse_error(con, prefix)
+    if parse_err:
+        raise ValueError(
+            f"duckloop: prefix failed to parse as SQL: {parse_err} "
+            f"(got: {text[:80]!r}). Fix the CTE so it parses."
+        )
     raise ValueError(
         f"duckloop: prefix is neither a 'WITH name AS (...)' CTE nor an "
-        f"existing table name (got: {text[:80]!r}). If it is meant to be a "
-        f"CTE, make sure it parses as valid SQL."
+        f"existing table name (got: {text[:80]!r})."
     )

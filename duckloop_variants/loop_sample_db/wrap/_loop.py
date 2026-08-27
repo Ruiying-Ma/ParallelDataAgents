@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from . import _chunker, _log, _sample
+from . import _chunker, _log, _materialize, _sample
 from ._render import _render_parts
 
 
@@ -50,9 +50,27 @@ def loop(
     Timing events are recorded automatically (see ``_log``); there is no
     caller-facing knob for this.
     """
-    parts, sql_params = _render_parts(
+    parts, sql_params, param_keys, param_combos = _render_parts(
         template, where=where, distinct=distinct, **kwargs
     )
+    # autofix (before any execution): repair DuckDB keyword-as-bare-alias parser
+    # errors in the prefix first, then in every rendered loop query, logging one
+    # compact line each. No-op on SQL that already parses (see _materialize).
+    prefix, _pfx_tokens, _pfx_ok = _materialize.autofix_sql(
+        self._conn, prefix, is_prefix=True)
+    if _pfx_tokens:
+        print(_materialize.autofix_log_line(
+            _pfx_tokens, _pfx_ok, target=" in the prefix"), flush=True)
+    _lp_tokens, _lp_ok = [], True
+    for _i, _p in enumerate(parts):
+        parts[_i], _tok, _ok = _materialize.autofix_sql(self._conn, _p)
+        _lp_tokens.extend(_tok)
+        _lp_ok = _lp_ok and _ok
+    _lp_tokens = _materialize._dedup(_lp_tokens)
+    if _lp_tokens:
+        print(_materialize.autofix_log_line(
+            _lp_tokens, _lp_ok, target=" in the loop queries",
+            running="sweep"), flush=True)
     chunks = _chunker.make_chunks(parts)
     logger = _log.start_loop()
     return _sample.run_passes(
@@ -64,6 +82,8 @@ def loop(
         top_k=top_k,
         top_p=top_p,
         order_by=order_by,
+        param_keys=param_keys,
+        param_combos=param_combos,
         original_path=getattr(self, "_original_path", None),
         large_path=getattr(self, "_large_path", None),
         threads=getattr(self, "_threads", None),
