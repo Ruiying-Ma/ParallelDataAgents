@@ -890,19 +890,22 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     else:
         readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
     readme = readme_path.read_text()
-    # Fill the {{sample_ratio}} placeholder (a human-facing "~N% of the full data"
-    # figure in the wrap README) from DUCKLOOP_SAMPLE_RATIO_PCT. Left RAW if the env
-    # is unset — the launcher is expected to always set it (and to ask if unsure),
-    # so a raw {{sample_ratio}} shipping to the agent is a caught mistake, not a
-    # silent default.
+    # Fill the human-facing "~N% of the full data" figures ({{sample_ratio}} for the
+    # small sample, {{sample_ratio_large}} for the larger one) from the ACTUAL sample
+    # ratios THIS run uses, so the README always matches the samples the agent gets
+    # (e.g. trend_diagnosis's 0.3% small instead of a hardcoded 0.1%). The env vars
+    # DUCKLOOP_SAMPLE_RATIO_PCT / DUCKLOOP_SAMPLE_RATIO_LARGE_PCT override if set.
+    # Values are BARE numbers (the README templates carry the literal '%', e.g.
+    # '~{{sample_ratio}}%') to match the existing wrap_small.md convention.
     import os as _os
-    _sr = _os.environ.get("DUCKLOOP_SAMPLE_RATIO_PCT")
-    if _sr:
-        readme = readme.replace("{{sample_ratio}}", _sr)
-        print(f"[duckloop] filled {{{{sample_ratio}}}} -> {_sr}")
-    elif "{{sample_ratio}}" in readme:
-        print("[duckloop] WARNING: README has {{sample_ratio}} but "
-              "DUCKLOOP_SAMPLE_RATIO_PCT is unset — shipping it RAW.")
+    _small_pct = _os.environ.get("DUCKLOOP_SAMPLE_RATIO_PCT") or f"{sample_ratio * 100:g}"
+    readme = readme.replace("{{sample_ratio}}", _small_pct)
+    _msg = f"small={_small_pct}%"
+    if two_sample:
+        _large_pct = _os.environ.get("DUCKLOOP_SAMPLE_RATIO_LARGE_PCT") or f"{rl * 100:g}"
+        readme = readme.replace("{{sample_ratio_large}}", _large_pct)
+        _msg += f", large={_large_pct}%"
+    print(f"[duckloop] filled README ratio figures: {_msg}")
     # Ship the README as a SEPARATE file (loop_augmented_duckdb.md) next to
     # task.md (the agent's cwd, work/), and append only the connector that points
     # to it — the README is no longer inlined into task.md.

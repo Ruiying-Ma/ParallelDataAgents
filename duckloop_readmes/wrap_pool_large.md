@@ -103,8 +103,7 @@ The other parameters are:
 
 ### Returns
 
-A single `pandas.DataFrame`. Which rows you get depends on how far you let the
-sweep go.
+A single `pandas.DataFrame` — every query's result concatenated together. Each result is prepended with the loop-variable values of the query that produced it, so you can tell which candidate each result came from.
 
 ### Example: from a hand-written loop to `loop`
 
@@ -199,14 +198,14 @@ Only the queries kept by `top_k` / `top_p` (ranked on the sample) are re-run on
   a query returns several, `loop` returns the sample rows untrimmed.
 
 ### Sweep on the small sample, validate on the larger — avoid the full data
-- **Sweep on the small sample.** At ~0.1% of the full data it is fast —
+- **Sweep on the small sample.** At ~{{sample_ratio}}% of the full data it is fast —
   treat it as your working dataset and use it to rule out the many hypotheses that don't
   hold. Only a few survive (including the ground-truth answer).
   - The whole sweep is capped at ~200s, shared across your queries — so the more you
     sweep, the shorter each query's time limit, and any query that overruns is killed
     (dropped from the sweep, never escalated). 
     - Many kills means you are sweeping too many candidates: be more selective instead of blindly sweeping unlikely ones. 
-    - Otherwise, a killed query is already too slow on this ~0.1% sample, so it would be far slower on the larger/full data; such a kill signals a query is too expensive.
-- **Validate survivors on the larger sample, sparingly.** At ~1% of the
+    - Otherwise, a killed query is already too slow on this ~{{sample_ratio}}% sample, so it would be far slower on the larger/full data; such a kill signals a query is too expensive.
+- **Validate survivors on the larger sample, sparingly.** At ~{{sample_ratio_large}}% of the
   full data it is much slower — treat it as your validation dataset: escalate only your strongest few candidates, and never sweep on it. It is large enough to trust on its own — a candidate that holds on the larger sample almost certainly holds on the full data.
 - **Never run on the full data** until you are finalizing your answer — never use it to check intermediate candidates.

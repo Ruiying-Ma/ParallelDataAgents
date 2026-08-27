@@ -100,8 +100,7 @@ The other parameters are:
 
 ### Returns
 
-A single `pandas.DataFrame`. Which rows you get depends on how far you let the
-sweep go.
+A single `pandas.DataFrame` — every query's result concatenated together. Each result is prepended with the loop-variable values of the query that produced it, so you can tell which candidate each result came from.
 
 ### Example: from a hand-written loop to `loop`
 
