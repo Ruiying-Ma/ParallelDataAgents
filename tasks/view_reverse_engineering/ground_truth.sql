@@ -1,8 +1,8 @@
 -- Ground truth: CREATE TABLE target_view AS
 SELECT
-    i.i_category                          AS i_category,
-    i.i_class                             AS i_class,
-    i.i_brand                             AS i_brand,
+    i.i_category                          AS category,
+    i.i_class                             AS class,
+    i.i_brand                             AS brand,
     cd.cd_gender                          AS cd_gender,
     cd.cd_marital_status                  AS cd_marital_status,
     cd.cd_education_status                AS cd_education_status,
@@ -22,8 +22,8 @@ JOIN customer_demographics cd  ON ss.ss_cdemo_sk     = cd.cd_demo_sk
 JOIN household_demographics hd ON ss.ss_hdemo_sk     = hd.hd_demo_sk
 JOIN date_dim d                ON ss.ss_sold_date_sk = d.d_date_sk
 JOIN promotion p               ON ss.ss_promo_sk     = p.p_promo_sk
-WHERE d.d_year = 2001
-  AND ss.ss_sales_price >= i.i_wholesale_cost
+WHERE d.d_year = 2001 /* 2001 report */
+  AND ss.ss_sales_price >= i.i_wholesale_cost /* non-loss sales */
 GROUP BY i.i_category, i.i_class, i.i_brand,
          cd.cd_gender, cd.cd_marital_status, cd.cd_education_status, hd.hd_buy_potential
 HAVING COUNT(DISTINCT ss.ss_customer_sk) >= 3
