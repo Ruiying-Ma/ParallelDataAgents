@@ -1,39 +1,34 @@
 -- =============================================================================
--- GROUND TRUTH — correlated_pairs task
+-- GROUND TRUTH — correlated_pairs task  (CORDS pairing model)
 -- =============================================================================
--- Injected pair (the intended answer):
---     product.prd_warranty_months   ~   income_tier.inc_upper_bound
+-- A candidate is a triple (a1, a2, P): two RAW native columns and a pairing rule
+-- P. The injected answer is:
+--
+--     a1 = pos_transaction.ptx_extended_warranty_months
+--     a2 = client_profile.prf_purchase_estimate
+--     P  = pos_transaction.ptx_cdemo_sk = client_profile.prf_demo_sk   (single FK->PK)
 --
 -- (Original TPC-DS names before de-identification:
---      item.i_warranty_months       ~   income_band.ib_upper_bound)
+--      store_sales.ss_extended_warranty_months  ~  customer_demographics.cd_purchase_estimate
+--      via  store_sales.ss_cdemo_sk = customer_demographics.cd_demo_sk)
 --
 -- How they are correlated:
---   prd_warranty_months was synthesized from the SALES-WEIGHTED AVERAGE of the
---   household income band recorded ON EACH SALE of the item, reached by the
---   SALE-TIME demographic path (3 joins / 4 tables):
+--   ptx_extended_warranty_months is the extended-warranty length (0..36 months)
+--   purchased on a store sale. It was synthesized from the buyer demographic's
+--   estimated purchase budget (prf_purchase_estimate), reached by the sale's single
+--   customer-demographic FK, plus Gaussian noise tuned to |Pearson| ≈ 0.93. Both
+--   columns are raw (no aggregation on either side). The correlation grain is one
+--   row per store sale, so it spans > 2,000,000 value-pairs (>> 10,000).
 --
---       product → pos_transaction → household_profile → income_tier
---                 (ptx_hdemo_sk)     (hh_income_band_sk)
---
---   Relationship is linear + Gaussian noise tuned to Pearson ≈ 0.90.
---   Exactly one column is aggregated (AVG over inc_upper_bound); warranty is raw.
---   The correlation grain is one row per item (prd_item_sk), > 10,000 distinct.
+--   Single natural pairing rule: store_sales carries exactly one customer-demographic
+--   FK (ss_cdemo_sk), so given (a1, a2) the pairing rule P is unambiguous — there is
+--   no bill-to/ship-to split to choose between, and the 2-hop path through customer
+--   is a chain of joins, not a single predicate.
 --
 -- These names match the shipped, de-identified db.duckdb. Run against that DB.
 -- =============================================================================
 
--- The per-item average buyer income (the one aggregated side) is computed ONCE
--- in the CTE, then reused for both the planted correlation and the distinct-
--- entity count, so the join + GROUP BY runs a single time.
-WITH item_inc AS (
-    SELECT ss.ptx_item_sk          AS item_sk,
-           AVG(ib.inc_upper_bound) AS avg_inc          -- the one aggregated column
-    FROM pos_transaction ss
-    JOIN household_profile hd ON ss.ptx_hdemo_sk      = hd.hh_demo_sk
-    JOIN income_tier       ib ON hd.hh_income_band_sk = ib.inc_income_band_sk
-    GROUP BY ss.ptx_item_sk                            -- grain: one row per item
-)
-SELECT corr(i.prd_warranty_months, s.avg_inc) AS planted_pearson,  -- expected ≈ +0.90
-       count(*)                               AS distinct_items     -- > 10,000
-FROM product i
-JOIN item_inc s ON i.prd_item_sk = s.item_sk;
+SELECT corr(t.ptx_extended_warranty_months, d.prf_purchase_estimate) AS planted_pearson,  -- ≈ +0.93
+       count(*)                                                       AS pair_rows          -- > 10,000
+FROM pos_transaction t
+JOIN client_profile d ON t.ptx_cdemo_sk = d.prf_demo_sk;

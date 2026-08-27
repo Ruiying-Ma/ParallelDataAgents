@@ -103,25 +103,31 @@ def _drop_derived_columns(db_path: Path) -> None:
 # ── Correlation cover ──────────────────────────────────────────────────────
 #
 # After the 39 derived columns are gone, the surviving *primitive* columns still
-# contain a handful of strong (|Spearman| > 0.8) within-table correlations. These
-# are a minimum vertex cover of that correlation graph: dropping exactly one
-# column per correlated pair clears every pair (the pairs are vertex-disjoint).
-# Calendar/time-of-day columns are intentionally NOT counted as correlations.
+# contain a handful of strong (|Pearson| > 0.8) correlations. These are a vertex
+# cover of that correlation graph: dropping exactly one column per correlated pair
+# clears every pair (the pairs are vertex-disjoint). Calendar/time-of-day columns
+# are intentionally NOT counted as correlations.
+#
+# An empirical audit of the cleaned sf1 base under the CORDS pairing model (every
+# native/native pair reachable by same-table pairing OR a single FK->PK equijoin)
+# found that ALL strong pairs are WITHIN-TABLE — no cross-table single-FK pair
+# reaches even 0.7 (TPC-DS regenerates per-row prices independently of the
+# dimensions, so e.g. fact *_wholesale_cost ~ item.i_wholesale_cost is ~0). So this
+# cover only needs to break within-table pairs:
 #
 #   wholesale_cost ~ list_price   (all 3 sales channels)  -> drop *_list_price
 #   return_amt ~ refunded_cash    (all 3 return channels)  -> drop *_return_amt
 #   wp_char_count ~ wp_link_count                          -> drop wp_link_count
-#   i_current_price ~ i_wholesale_cost + the cross-table   -> drop i_wholesale_cost
-#       (item cost propagates to fact *_wholesale_cost via the item_sk join;
-#        dropping the item side severs that one known cross-table link by
-#        construction, without searching for it)
+#   i_current_price ~ i_wholesale_cost (0.73)             -> drop i_wholesale_cost
+#       (only ~0.73, i.e. below 0.8, but dropped anyway to keep the planted 0.90
+#        pair the clear single dominant correlation; keeps i_current_price)
 #   ib_lower_bound ~ ib_upper_bound (~1.0, contiguous tiers) -> drop ib_lower_bound
-#       (income_band has only 20 rows, below the audit's 50-row floor, so this
-#        near-perfect pair was missed by the empirical scan; ib_upper_bound is
-#        kept as the real income column the planted signal correlates with)
+#       (income_band has only 20 rows — the ≥10,000-pair size rule already makes it
+#        an inadmissible answer, but the perfect pair is dropped for cleanliness;
+#        ib_upper_bound is kept as a real income column)
 #
-# Result: the cleaned base has ZERO within-table pairs above 0.8 and no
-# cross-table price link — so the later planted pair is the only correlation.
+# Result: the cleaned base has ZERO admissible pairs (either pairing rule) above
+# 0.8 — so once injected, the planted pair is the only strong correlation.
 
 _DROP_CORRELATED = [
     ("store_sales",     "ss_list_price"),
@@ -150,93 +156,98 @@ def _drop_correlated_columns(db_path: Path) -> None:
 
 # ── Synthesis ─────────────────────────────────────────────────────────────────
 #
-# Plant exactly ONE correlated pair — the only injected column. No decoys: the
-# 377 surviving real columns already give a wide search space.
+# Plant exactly ONE correlated pair — the only injected column — under the CORDS
+# "pairing rule" model: a candidate is a triple (a1, a2, P) where a1, a2 are RAW
+# native columns and P is either same-table/same-row or a SINGLE two-table FK->PK
+# join predicate. No aggregation on either side.
 #
-# Planted pair:  item.<SIGNAL_COL>  ~  income_band.ib_upper_bound
-#   The signal is a product's WARRANTY LENGTH in months — a normal product spec
-#   that blends with item's other attributes. It is generated from the
-#   SALES-WEIGHTED AVERAGE household income recorded ON EACH SALE of the item,
-#   reached by
-#       item → store_sales → household_demographics → income_band
-#   (3 join conditions, 4 tables): premium/durable goods carry longer warranties
-#   and are bought more by higher-income households. The link is reasonable in
-#   hindsight yet NOT inferable from the name, and warranty length carries no
-#   strong prior about what it "should" correlate with, so a single dominant
-#   correlation is unsurprising. Because we use the SALE-TIME household
-#   (ss_hdemo_sk), the alternate path through the customer's CURRENT household
-#   (c_current_hdemo_sk) lands on a different income and shows ~0 correlation —
-#   only the sale-time path reveals the pair. Relationship is linear + Gaussian
-#   noise tuned to Spearman ≈ TARGET_SPEARMAN (realistic scatter, not an identity).
+# Planted pair:  store_sales.<SIGNAL_COL>  ~  customer_demographics.cd_purchase_estimate
+#   Pairing rule P (the ONE natural single FK->PK equijoin between the two tables):
+#       store_sales.ss_cdemo_sk = customer_demographics.cd_demo_sk
+#   The signal is the EXTENDED-WARRANTY LENGTH in months purchased on a store sale
+#   (a raw 0..36 integer, ss_extended_warranty_months): a higher-budget buyer
+#   demographic (larger cd_purchase_estimate) tends to buy a longer extended
+#   warranty. The link is reasonable in hindsight yet NOT inferable from the names,
+#   relates two genuinely different quantities (a purchased add-on vs. a demographic
+#   budget), and is actionable (upsell warranties to high-budget segments).
+#   Relationship is linear + Gaussian noise tuned to |Pearson| ≈ TARGET_PEARSON.
+#
+#   Single natural pairing rule (no P "knob"): store_sales carries exactly ONE
+#   customer-demographic FK (ss_cdemo_sk) — unlike catalog_sales/web_sales, which
+#   split into bill_cdemo_sk / ship_cdemo_sk — so given (a1, a2) the pairing rule P
+#   is unambiguous. The 2-hop path store_sales -> customer -> customer_demographics
+#   is a chain of joins, not a single predicate, so it is not an alternative P.
+#
+#   The audit of the cleaned base (see _drop_correlated_columns) confirms that NO
+#   other native/native pair — same-table OR single FK->PK — reaches |corr| ≥ 0.8,
+#   so this planted pair is the unique strong correlation.
 
-SEED            = 20240608
-SIGNAL_COL      = "i_warranty_months"     # re-prefixed in de-identification
-TARGET_SPEARMAN = 0.90   # planted pair must dominate (≥0.85, vs ~0.72 next-highest)
-
-# Per-item sales-weighted average buyer income — the 3-join / 4-table sale-time path.
-_AVG_INCOME_SQL = """
-    SELECT i.i_item_sk AS item_sk, AVG(ib.ib_upper_bound) AS avg_inc
-    FROM item i
-    JOIN store_sales ss             ON i.i_item_sk         = ss.ss_item_sk
-    JOIN household_demographics hd  ON ss.ss_hdemo_sk      = hd.hd_demo_sk
-    JOIN income_band ib             ON hd.hd_income_band_sk = ib.ib_income_band_sk
-    GROUP BY i.i_item_sk
-"""
+SEED           = 20240608
+SIGNAL_TABLE   = "store_sales"
+SIGNAL_COL     = "ss_extended_warranty_months"  # re-prefixed to ptx_ in de-identification
+SIGNAL_FK      = "ss_cdemo_sk"                   # the single, natural FK->PK equijoin to the driver
+DRIVER_TABLE   = "customer_demographics"
+DRIVER_COL     = "cd_purchase_estimate"
+DRIVER_KEY     = "cd_demo_sk"
+TARGET_PEARSON = 0.93   # planted |Pearson|; lands ~0.93 after the 0..36 clip/round
+SIGNAL_LO, SIGNAL_HI = 0, 36   # warranty-month range; center/amp derived below
 
 
-def _inject_synthetic_correlation(db_path: Path) -> None:
-    import numpy as np
-    rng = np.random.default_rng(SEED)
+def _inject_extended_warranty(db_path: Path) -> None:
+    """Inject the ONE planted native column and its single-FK correlation.
+
+    Adds ``store_sales.ss_extended_warranty_months`` (INTEGER 0..36), generated per
+    sale as  standardize(cd_purchase_estimate) + Gaussian noise  with
+    ``sigma = sqrt(1/r^2 - 1)`` (so the row-level Pearson ≈ ``r``), then affine-mapped
+    into [SIGNAL_LO, SIGNAL_HI]. Done fully in SQL (Box-Muller noise) so it scales to
+    sf100 without pulling the multi-million-row fact into python. Sales with no
+    customer demographic get independent noise of the same overall spread (so they
+    do not stand out)."""
+    import math
+    r = TARGET_PEARSON
+    sigma = math.sqrt(1.0 / r**2 - 1.0)
+    inv_r = 1.0 / r
+    center = (SIGNAL_LO + SIGNAL_HI) / 2.0
+    amp = (SIGNAL_HI - SIGNAL_LO) / 4.5   # ~±2.25 sd of the signal fills the range
     con = duckdb.connect(str(db_path))
     try:
-        print("[setup] Injecting planted pair item.%s ~ income_band.ib_upper_bound ..." % SIGNAL_COL)
-        # 1. target signal = sales-weighted avg buyer income per item
-        inc_df = con.execute(_AVG_INCOME_SQL).df()
-        items  = con.execute("SELECT i_item_sk AS item_sk FROM item").df()
-        m   = items.merge(inc_df, on="item_sk", how="left")
-        inc = m["avg_inc"].to_numpy(dtype=float)
-        have = ~np.isnan(inc)
-
-        # 2. X = standardized income + Gaussian noise, scaled so corr ≈ target.
-        #    corr = 1/sqrt(1 + (sigma)^2)  →  sigma = sqrt(1/r^2 - 1)
-        z = np.zeros(len(inc))
-        z[have] = (inc[have] - inc[have].mean()) / inc[have].std()
-        sigma = float(np.sqrt(1.0 / TARGET_SPEARMAN**2 - 1.0))
-        x = np.empty(len(inc))
-        x[have]  = z[have] + rng.normal(0.0, sigma, int(have.sum()))
-        # items with no qualifying sales: independent noise (same spread), no signal
-        x[~have] = rng.normal(0.0, np.sqrt(1.0 + sigma**2), int((~have).sum()))
-        # map to a realistic warranty length in months (affine ⇒ corr unchanged;
-        # clipping at the bounds is negligible)
-        x = np.clip(np.round(30.0 + 9.0 * x), 3.0, 84.0).astype("int64")
-        m["xval"] = x
-
-        con.execute("CREATE TEMP TABLE _xmap AS SELECT * FROM m")
-        con.execute(f"ALTER TABLE item ADD COLUMN {SIGNAL_COL} INTEGER")
-        con.execute(
-            f"UPDATE item SET {SIGNAL_COL} = _xmap.xval "
-            f"FROM _xmap WHERE item.i_item_sk = _xmap.item_sk"
-        )
-        con.execute("DROP TABLE _xmap")
+        print(f"[setup] Injecting planted pair {SIGNAL_TABLE}.{SIGNAL_COL} ~ "
+              f"{DRIVER_TABLE}.{DRIVER_COL}\n"
+              f"        via single FK {SIGNAL_TABLE}.{SIGNAL_FK} = {DRIVER_TABLE}.{DRIVER_KEY} ...")
+        con.execute(f"ALTER TABLE {SIGNAL_TABLE} ADD COLUMN {SIGNAL_COL} INTEGER")
+        mean, std = con.execute(
+            f"SELECT avg({DRIVER_COL}), stddev_samp({DRIVER_COL}) "
+            f"FROM {SIGNAL_TABLE} ss JOIN {DRIVER_TABLE} cd "
+            f"ON ss.{SIGNAL_FK} = cd.{DRIVER_KEY}"
+        ).fetchone()
+        # Box-Muller draw ~ N(0,1) from two uniforms; +1e-12 guards ln(0).
+        bm = "sqrt(-2*ln(random()+1e-12))*cos(2*pi()*random())"
+        clip = f"greatest({SIGNAL_LO}, least({SIGNAL_HI}, cast(round("
+        # matched rows: standardized driver + noise, affine-mapped into the range
+        con.execute("SELECT setseed(0.42)")
+        con.execute(f"""
+            UPDATE {SIGNAL_TABLE} AS ss
+            SET {SIGNAL_COL} = {clip}
+                {center} + {amp} * (((cd.{DRIVER_COL} - {mean}) / {std}) + {sigma} * ({bm}))
+            ) as integer)))
+            FROM {DRIVER_TABLE} cd
+            WHERE ss.{SIGNAL_FK} = cd.{DRIVER_KEY}
+        """)
+        # unmatched rows (NULL / dangling fk): independent noise, same overall spread
+        con.execute("SELECT setseed(0.43)")
+        con.execute(f"""
+            UPDATE {SIGNAL_TABLE}
+            SET {SIGNAL_COL} = {clip} {center} + {amp} * ({inv_r} * ({bm})) ) as integer)))
+            WHERE {SIGNAL_COL} IS NULL
+        """)
         print("  Added 1 signal column (the only injected column).")
 
-        # 3. verify: planted pair strength + alternate path is dead
-        full = con.execute(
-            f"SELECT corr(i.{SIGNAL_COL}, t.avg_inc) "
-            f"FROM item i JOIN ({_AVG_INCOME_SQL}) t ON i.i_item_sk = t.item_sk"
-        ).fetchone()[0]
-        alt = con.execute(f"""
-            SELECT corr(i.{SIGNAL_COL}, s.avg_inc) FROM item i JOIN (
-                SELECT ss.ss_item_sk AS item_sk, AVG(ib.ib_upper_bound) AS avg_inc
-                FROM store_sales ss
-                JOIN customer c                ON ss.ss_customer_sk    = c.c_customer_sk
-                JOIN household_demographics hd ON c.c_current_hdemo_sk = hd.hd_demo_sk
-                JOIN income_band ib            ON hd.hd_income_band_sk = ib.ib_income_band_sk
-                GROUP BY ss.ss_item_sk
-            ) s ON i.i_item_sk = s.item_sk
-        """).fetchone()[0]
-        print(f"  planted corr (3-join, sale-time ss_hdemo path) = {full:+.3f}")
-        print(f"  alternate corr (customer current-hdemo path)   = {alt:+.3f}")
+        # verify: the intended correlation over the single natural FK join
+        corr, n = con.execute(
+            f"SELECT corr(ss.{SIGNAL_COL}, cd.{DRIVER_COL}), count(*) "
+            f"FROM {SIGNAL_TABLE} ss JOIN {DRIVER_TABLE} cd ON ss.{SIGNAL_FK} = cd.{DRIVER_KEY}"
+        ).fetchone()
+        print(f"  planted |Pearson| (ss_cdemo FK) = {corr:+.3f} over {n:,} value-pairs")
     finally:
         con.close()
 
@@ -332,27 +343,21 @@ def _deidentify(db_path: Path):
             assert "tpcds" not in (tn + cn).lower(), f"tpcds token: {tn}.{cn}"
             assert tn not in _PREFIX, f"original table name survived: {tn}"
 
-        # 3. re-verify the planted correlation under the NEW names
+        # 3. re-verify the planted correlation under the NEW names (single FK join)
         sm = schema_map
         def n(tbl, col): return sm[tbl]["columns"][col]
         q = f"""
-            SELECT corr(p.{n('item',SIGNAL_COL)}, t.avg_inc) FROM {TABLE_MAP['item']} p
-            JOIN (
-              SELECT x.{n('store_sales','ss_item_sk')} AS item_id,
-                     AVG(ib.{n('income_band','ib_upper_bound')}) AS avg_inc
-              FROM {TABLE_MAP['store_sales']} x
-              JOIN {TABLE_MAP['household_demographics']} h
-                ON x.{n('store_sales','ss_hdemo_sk')} = h.{n('household_demographics','hd_demo_sk')}
-              JOIN {TABLE_MAP['income_band']} ib
-                ON h.{n('household_demographics','hd_income_band_sk')} = ib.{n('income_band','ib_income_band_sk')}
-              GROUP BY x.{n('store_sales','ss_item_sk')}
-            ) t ON p.{n('item','i_item_sk')} = t.item_id
+            SELECT corr(cs.{n(SIGNAL_TABLE, SIGNAL_COL)}, cd.{n(DRIVER_TABLE, DRIVER_COL)}),
+                   count(*)
+            FROM {TABLE_MAP[SIGNAL_TABLE]} cs
+            JOIN {TABLE_MAP[DRIVER_TABLE]} cd
+              ON cs.{n(SIGNAL_TABLE, SIGNAL_FK)} = cd.{n(DRIVER_TABLE, DRIVER_KEY)}
         """
-        corr = con.execute(q).fetchone()[0]
+        corr, npairs = con.execute(q).fetchone()
         print(f"  Renamed {len(tables)} tables, re-prefixed all columns.")
-        print(f"  planted corr after de-identification = {corr:+.3f}  "
-              f"(pair: {TABLE_MAP['item']}.{n('item',SIGNAL_COL)} ~ "
-              f"{TABLE_MAP['income_band']}.{n('income_band','ib_upper_bound')})")
+        print(f"  planted corr after de-identification = {corr:+.3f} over {npairs:,} pairs  "
+              f"(pair: {TABLE_MAP[SIGNAL_TABLE]}.{n(SIGNAL_TABLE,SIGNAL_COL)} ~ "
+              f"{TABLE_MAP[DRIVER_TABLE]}.{n(DRIVER_TABLE,DRIVER_COL)})")
     finally:
         con.close()
     return schema_map
@@ -382,23 +387,73 @@ def _resolve_duckloop_prompt(duckloop_cfg: dict | None) -> str:
     return md
 
 
+def build_full_db(db_path: Path):
+    """Build the full task DB in place, from a copy of ``base_sf<sf>.duckdb``:
+    drop 39 derived columns, drop the 9-column correlation cover, inject the one
+    planted pair, then de-identify (rename tables + re-prefix columns). Returns
+    the de-identification ``schema_map``. Shared by ``setup`` and the persistent
+    cache primer (``prime_db_cache.py``)."""
+    _drop_derived_columns(db_path)         # strip derivation shortcuts (39 cols)
+    _drop_correlated_columns(db_path)      # clear residual >0.8 correlations (9 cols)
+    _inject_extended_warranty(db_path)     # plant the one cross-table signal column
+    return _deidentify(db_path)            # rename tables + re-prefix columns
+
+
 def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
           time_limit: str | None = None, duckloop_cfg: dict | None = None) -> None:
     db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
     if not db_src.exists():
         raise FileNotFoundError(f"Database not found: {db_src}")
 
-    db_dst = project_dir / "db.duckdb"
-    print(f"[setup] Copying {db_src.name} → db.duckdb ...")
-    shutil.copy2(db_src, db_dst)          # copy; original stays untouched
-    _drop_derived_columns(db_dst)         # strip derivation shortcuts (39 cols)
-    _drop_correlated_columns(db_dst)      # clear residual >0.8 correlations (9 cols)
-    _inject_synthetic_correlation(db_dst) # plant the one cross-table signal column
-    schema_map = _deidentify(db_dst)      # rename tables + re-prefix columns
-
-    # grading sidecar — kept in TASK_DIR, NEVER copied into the agent's project
     import json
-    (TASK_DIR / "schema_map.json").write_text(json.dumps(schema_map, indent=2))
+    db_dst = project_dir / "db.duckdb"
+    # Reuse a cached full DB (base + drops + injection + de-identify) if one exists
+    # for this (task, sf) — skips the ~27 GB copy + heavy pipeline. Falls back to
+    # building it (and populating the cache) if anything is missing/unavailable.
+    _reused = False
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(REPO_ROOT / "tasks"))
+        import _db_cache
+        # A --duckloop variant runs as --mode vanilla but opens db.duckdb READ-ONLY
+        # (the agent works off the sample), so it hardlinks the read-only cache
+        # instantly. Only PLAIN vanilla opens db.duckdb read-WRITE and needs a real
+        # writable copy.
+        _is_wrap = bool(duckloop_cfg and duckloop_cfg.get("variant"))
+        _reused = _db_cache.place_full_db("correlated_pairs", sf, db_dst,
+                                          writable=(mode == "vanilla" and not _is_wrap))
+        if _reused:
+            print(f"[setup] reused cached full db.duckdb "
+                  f"({_db_cache.full_db_path('correlated_pairs', sf)})")
+    except Exception as _e:
+        print(f"[setup] full-DB cache unavailable ({_e}); building fresh")
+        _reused = False
+
+    if _reused:
+        # De-identification is deterministic, so the committed schema_map.json
+        # already matches the cached DB; leave it as-is (nothing reads it at
+        # runtime — grading uses the de-identified ground_truth.sql / metric.sql).
+        if not (TASK_DIR / "schema_map.json").is_file():
+            print("[setup] WARNING: schema_map.json missing and full DB was reused "
+                  "from cache; grading sidecar not regenerated.")
+    else:
+        print(f"[setup] Copying {db_src.name} → db.duckdb ...")
+        shutil.copy2(db_src, db_dst)       # copy; original stays untouched
+        schema_map = build_full_db(db_dst)
+        # grading sidecar — kept in TASK_DIR, NEVER copied into the agent's project
+        (TASK_DIR / "schema_map.json").write_text(json.dumps(schema_map, indent=2))
+        try:
+            import _db_cache  # already on path if the import above worked
+            _db_cache.save_full_db("correlated_pairs", sf, db_dst)
+            print("[setup] cached full db.duckdb for future reuse")
+        except Exception as _e:
+            print(f"[setup] could not cache full db.duckdb ({_e})")
+
+    # ── metric definition the agent's answer is scored by ───────────────────────
+    metric_src = TASK_DIR / "metric.sql"
+    if not metric_src.exists():
+        raise FileNotFoundError(f"Metric definition not found: {metric_src}")
+    shutil.copy2(metric_src, project_dir / "metric.sql")
 
     # ── task description ───────────────────────────────────────────────────────
     if mode == "vanilla":

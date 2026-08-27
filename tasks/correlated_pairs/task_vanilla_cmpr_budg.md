@@ -1,38 +1,34 @@
 # Task: Identify the Correlated Columns
 
-Identify the most correlated pair of columns, using the `db.duckdb` database in this directory.
+Identify a highly correlated pair of columns, using the `db.duckdb` database in this directory.
 
 ---
 
 ## Objective
 
-Find the pair of columns that is most correlated. The most correlated pair is expected to have a Pearson correlation of at least 0.8.
+Find a pair of columns `(x, y)` whose values are highly correlated, where:
 
-**What the pair must be:**
-- Exactly TWO columns that physically exist in the database — one on each side. Do not synthesize a column by combining several.
-- At most ONE column may be aggregated; the other must be a raw value. Never aggregate both.
-- **Semantically meaningful and non-trivial.** The two columns must measure genuinely different quantities whose correlation is interesting and actionable — it should provide real insight I can base subsequent business decisions on. A pair that is technically correlated but uninteresting or useless for decision-making does not count.
-    - For example, surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (calendar-date, clock-time, or timestamp, including date/time surrogate keys) yield only trivial correlations, so never use them as a correlated column — keys are used solely for joining. (A numeric duration or count is NOT a date/time column.) These examples are not exhaustive: the data holds many other trivial correlations that clear the Pearson threshold yet teach me nothing, and those do not count either.
+- `x` and `y` are two different columns that **physically exist** in the database. Their values are paired into **value-pairs** as follows:
+    - if `x` and `y` are in the **same table**, each row contributes the value-pair `(x, y)`;
+    - if they are in **different tables**, the two tables must be linked by a single join predicate `P`, and each joined row contributes the value-pair `(x, y)`.
+- A value-pair counts only if **both** `x` and `y` are non-null — a pair is dropped when `x` or `y` is null, but no other column in the row needs to be non-null.
+- Over these value-pairs, the pair must reach an **absolute Pearson correlation of at least 0.9**, computed over **at least 10,000** of them, as evaluated by `metric.sql`.
 
-**Where the columns may live:**
-- They may be in different tables and require joins/aggregation.
-- The same two columns can be joined along multiple paths (different foreign keys or intermediate tables) that yield very different correlations.
+The pair must also be **semantically meaningful and non-trivial**: it should reveal an interesting, actionable insight I can base business decisions on. A pair that is technically correlated but useless for decision-making does not count. In particular:
 
-**How many entities the correlation must cover:**
-- The correlation must span at least 10,000 **distinct entities** at the grain the columns describe — i.e., the join key defining that grain must take 10,000+ distinct values. This keeps the correlation statistically meaningful and reliable: a high correlation over only a handful of entities is statistical noise I cannot act on, not the dependable insight required above. 
-- Do not meet this threshold trivially with a fan-out join: joining a small table to a large one merely duplicates the small table's rows, so the count grows without adding any genuinely distinct entities — the correlation is still based on just a few, and remains statistical noise.
-
-- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+- Surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (a calendar date, clock time, or timestamp, including their surrogate keys) give only trivial correlations.
+- A correlation computed over too few value-pairs (fewer than 10,000) is also trivial — it is merely noise.
+- These are only examples; the data holds many other trivial correlations that clear the threshold yet teach me nothing, and those do not count either.
 
 ---
 
 ## Deliverables
 
 - **SQL File**: `correlated_pairs.sql`
-    - A SQL file that calculates the size and Pearson correlation of your pair, which must be at least 10,000 and 0.8, respectively.
+    - A query that reports, for your chosen pair, the number of non-null value-pairs and their absolute Pearson correlation — build it from `metric.sql`.
 
 ---
 
 ## Requirements
 
-You must complete the task within {{time_limit}}. Be as comprehensive as possible to find the target pair within the time limit.
+You must complete the task within {{time_limit}}. Within that limit, search as comprehensively as possible to find the target pair.
