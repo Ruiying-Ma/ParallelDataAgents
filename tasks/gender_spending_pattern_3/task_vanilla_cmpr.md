@@ -12,6 +12,7 @@ Find a combination of shopping-related attributes that, when used to group all t
 - The grouping attributes and their binning must be **semantically meaningful and non-trivial** — they must reveal interesting and actionable insight that I can base subsequent business decisions on. Attributes that are technically correct but uninteresting or useless for decision-making do not count.
     - For example, using the same underlying attribute under two different binnings, or using a grouping attribute that is a gender column or derived from one (e.g. by binning), is trivial. Surrogate keys (`*_sk`) and identifiers (`*_id` / `*_number`) are also trivial. These examples are not exhaustive: the data holds many other trivial attributes and binnings that yield the difference yet teach me nothing, and those do not count either.
 - A candidate attribute need not be a literal column. *Sales channel* (store vs. catalog vs. web) is itself a shopping-related attribute — even though there is no single "channel" column — so include it among the attributes you search.
+- The binning must be data-derived: bin each attribute from its actual value distribution in the data.
 - All conclusions must be derived solely from the dataset. Do not rely on any external sources.
 
 ---
