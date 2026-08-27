@@ -109,9 +109,36 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
         raise FileNotFoundError(f"Database not found: {db_src}")
 
     db_dst = project_dir / "db.duckdb"
-    print(f"[setup] Copying {db_src.name} → db.duckdb ...")
-    shutil.copy2(db_src, db_dst)          # copy; original stays untouched
-    _inject_trend_spike(db_dst)           # inject synthetic anomaly into the copy
+    # Reuse a cached full DB (base + deterministic spike injection) if one exists
+    # for this (task, sf) — skips the ~27 GB copy + injection. Falls back to
+    # building it (and populating the cache) if anything is missing/unavailable.
+    _reused = False
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(REPO_ROOT / "tasks"))
+        import _db_cache
+        # The wrap/wrap_pool variants run as --mode vanilla but open db.duckdb
+        # READ-ONLY (the agent works off the sample), so they can hardlink the
+        # read-only cache instantly. Only PLAIN vanilla opens db.duckdb
+        # read-WRITE and needs a real writable copy.
+        _is_wrap = bool(duckloop_cfg and duckloop_cfg.get("variant"))
+        _reused = _db_cache.place_full_db(
+            "trend_diagnosis", sf, db_dst, writable=(mode == "vanilla" and not _is_wrap))
+        if _reused:
+            print(f"[setup] reused cached full db.duckdb ({_db_cache.full_db_path('trend_diagnosis', sf)})")
+    except Exception as _e:
+        print(f"[setup] full-DB cache unavailable ({_e}); building fresh")
+        _reused = False
+    if not _reused:
+        print(f"[setup] Copying {db_src.name} → db.duckdb ...")
+        shutil.copy2(db_src, db_dst)          # copy; original stays untouched
+        _inject_trend_spike(db_dst)           # inject synthetic anomaly into the copy
+        try:
+            import _db_cache  # already on path if the import above worked
+            _db_cache.save_full_db("trend_diagnosis", sf, db_dst)
+            print("[setup] cached full db.duckdb for future reuse")
+        except Exception as _e:
+            print(f"[setup] could not cache full db.duckdb ({_e})")
 
     # ── trend query the agent must explain ───────────────────────────────────
     trend_src = ASSETS_DIR / "trend.sql"
