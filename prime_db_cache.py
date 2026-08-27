@@ -26,10 +26,18 @@ REPO = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO / "tasks"))
 import _db_cache  # noqa: E402
 
-# The full-DB "injection" entry point on each task's run.py.
+# The full-DB "injection" entry point on each task's run.py (base + a single
+# deterministic in-place injection).
 _INJECT_FN = {
     "fd_hard": "_inject_visit_segment",
     "habitual_returner_discovery": "_inject_labels",
+}
+
+# Tasks whose full DB is a MULTI-step pipeline (not a single inject), exposed as
+# a ``build_full_db(db_path)`` fn on run.py — e.g. correlated_pairs does
+# drop-derived -> drop-cover -> inject -> de-identify.
+_FULL_BUILD_FN = {
+    "correlated_pairs": "build_full_db",
 }
 
 
@@ -52,25 +60,35 @@ def prime(task: str, sf: str, small, large) -> None:
     base = REPO / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
     if not base.is_file():
         sys.exit(f"[prime] base DB not found: {base}")
-    if task not in _INJECT_FN:
-        sys.exit(f"[prime] no injection registered for task {task!r}")
+    if task not in _INJECT_FN and task not in _FULL_BUILD_FN:
+        sys.exit(f"[prime] no full-DB builder registered for task {task!r}")
     cdir = _db_cache.cache_dir(task, sf)
     cdir.mkdir(parents=True, exist_ok=True)
 
     taskrun = _load(task, "run")
     builder = _load(task, "_sample_db")
-    inject = getattr(taskrun, _INJECT_FN[task])
+    # Full-DB build strategy: a MULTI-step pipeline (build_full_db) or a single
+    # deterministic inject fn.
+    if task in _FULL_BUILD_FN:
+        full_build = getattr(taskrun, _FULL_BUILD_FN[task]); inject = None
+        how = _FULL_BUILD_FN[task]
+    else:
+        inject = getattr(taskrun, _INJECT_FN[task]); full_build = None
+        how = _INJECT_FN[task]
 
-    # 1) full DB = base + deterministic injection -> cached read-only
+    # 1) full DB = base + deterministic build/injection -> cached read-only
     if _db_cache.cached_full_db(task, sf):
         print(f"[prime] full DB already cached: {_db_cache.full_db_path(task, sf)}")
     else:
         tmp = cdir / "db.duckdb.build"
         if tmp.exists():
             tmp.unlink()
-        print(f"[prime] copying {base.name} -> temp, injecting ({_INJECT_FN[task]}) ...")
+        print(f"[prime] copying {base.name} -> temp, building full DB ({how}) ...")
         shutil.copy2(str(base), str(tmp))
-        inject(tmp)
+        if inject is not None:
+            inject(tmp)
+        else:
+            full_build(tmp)
         _db_cache.save_full_db(task, sf, tmp)
         tmp.unlink()
         print(f"[prime] cached full DB -> {_db_cache.full_db_path(task, sf)}")
@@ -95,7 +113,7 @@ def prime(task: str, sf: str, small, large) -> None:
         "task": task, "sf": sf,
         "small": {"ratio": small[0], "min_rows": small[1], "max_rows": small[2]},
         "large": {"ratio": large[0], "min_rows": large[1], "max_rows": large[2]},
-        "note": f"full db.duckdb = base + {_INJECT_FN[task]} (deterministic)",
+        "note": f"full db.duckdb = base + {how} (deterministic)",
     })
     print(f"[prime] DONE in {time.time() - t0:.0f}s -> {cdir}")
 
