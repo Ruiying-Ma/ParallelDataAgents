@@ -84,7 +84,7 @@ from pathlib import Path
 import duckdb
 import pandas as _pd
 
-from . import _chunker, _materialize, _plan_cost
+from . import _chunker, _materialize, _plan_cost, _stddev
 
 
 # Parts within a chunk are fused with this fixed set operator.
@@ -1743,6 +1743,43 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         est_total, est_mat, est_query, mat_spill, query_spill = _estimate_loop_between(
             sample_conn, tier_conn, parts, survivors, per_q_est, prefix, mat_dur, sizes,
         )
+        # Cross-sample stddev of the TOP-1 query's result — shown on the
+        # small-sample pass only, immediately before the escalation prompt. The
+        # top-1 is the highest-ranked query when order_by is given, else the first
+        # query present. Its primary value is reused from `combined`; the SAME
+        # query is run on each replica by INLINING the prefix (WITH-CTE) into the
+        # top-1 part — one self-contained read-only query per replica, run in
+        # parallel (budget split across replicas). No pre-materialization; no held
+        # connections. Best-effort: never fatal.
+        try:
+            _qids = combined[_QIDX]
+            if order_cols:
+                _ranked_s = _rank(combined, order_cols)
+                _top1 = (int(_ranked_s[_QIDX].iloc[0])
+                         if _ranked_s is not None and not _ranked_s.empty
+                         else int(_qids.min()))
+            else:
+                _top1 = int(_qids.min())
+            _primary_top1 = (combined[combined[_QIDX] == _top1]
+                             .drop(columns=[_QIDX]).reset_index(drop=True))
+            # Skip the replicas entirely if the top-1 result has no numeric output
+            # column — there would be nothing to take a stddev over. `_primary_top1`
+            # is `combined` minus `_QIDX`, i.e. exactly the query's OUTPUT columns;
+            # the loop-parameter (candidate-tracker) columns are added only later in
+            # `_finalize`, so they are correctly absent here and never mistaken for a
+            # measure. A purely categorical/text result avoids re-running the top-1.
+            if _stddev.numeric_columns(_primary_top1):
+                _inlined = _stddev.inline_prefix(prefix, parts[_top1])
+                _rep_dfs = _stddev.run_query_on_replicas(
+                    _inlined, sql_params, memory_limit=memory_limit, threads=threads)
+                _line = _stddev.format_line(
+                    "the top-1 query", [_primary_top1] + _rep_dfs,
+                    ordered=_stddev.is_ordered(parts[_top1]))
+                if _line:
+                    print("\n" + _line, flush=True)
+        except Exception:
+            pass
+
         spill_note = " (possible disk spill)"
         proceed = _ask_proceed(
             f"Running {n_desc} on {named} is estimated at "
@@ -1800,6 +1837,39 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             dumped = _dump_full_result(result)
             if dumped:
                 print(f"The full result is stored in {dumped.path} (~{dumped.tokens} tokens, {dumped.lines} lines)", flush=True)
+        # Cross-sample stddev on the LARGER sample (sf>=100 terminal tier only).
+        # Re-rank the large-tier results to pick the large top-1, reuse its primary
+        # large rows, and run the inlined top-1 on the staged larger-sample replicas.
+        # Shown before returning (no further prompt for an sf>=100 loop). No-op on the
+        # full tier or when no large replicas are staged; never fatal.
+        if not tier["is_full"]:
+            try:
+                _lqids = combined_tier[_QIDX]
+                if order_cols:
+                    _lranked = _rank(combined_tier, order_cols)
+                    _ltop1 = (int(_lranked[_QIDX].iloc[0])
+                              if _lranked is not None and not _lranked.empty
+                              else int(_lqids.min()))
+                else:
+                    _ltop1 = int(_lqids.min())
+                _lprimary = (combined_tier[combined_tier[_QIDX] == _ltop1]
+                             .drop(columns=[_QIDX]).reset_index(drop=True))
+                # Same numeric-output gate as the small pass: no numeric column ->
+                # skip the larger-sample replicas. `_lprimary` is `combined_tier`
+                # minus `_QIDX` (query output columns only; no candidate-tracker
+                # columns), so the check sees exactly the measures.
+                if _stddev.numeric_columns(_lprimary):
+                    _linlined = _stddev.inline_prefix(prefix, parts[_ltop1])
+                    _lrep = _stddev.run_query_on_replicas(
+                        _linlined, sql_params, memory_limit=memory_limit, threads=threads,
+                        env=_stddev._LARGE_REPLICAS_ENV)
+                    _lline = _stddev.format_line(
+                        "the top-1 query", [_lprimary] + _lrep,
+                        ordered=_stddev.is_ordered(parts[_ltop1]), sample_word="larger")
+                    if _lline:
+                        print("\n" + _lline, flush=True)
+            except Exception:
+                pass
         return result
     except Exception as e:
         # A spill anywhere in the SMALL-sample pass (materialization / batches on
@@ -1838,6 +1908,13 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
               flush=True)
     sample_path = _database_path(sample_conn)
 
+    # Launch the cross-sample stddev queries on the replica small samples NOW, in
+    # background threads, so they OVERLAP the primary's small-sample execution
+    # below — exactly as con.loop overlaps replica prefix materialization with the
+    # primary's. Budget split across the replicas; joined + shown just before the
+    # first proceed prompt; closed on every return path. No-op without replicas.
+    _repl = _stddev.ReplicaExecRunner(query, parameters, memory_limit, threads)
+
     if logger is not None:
         logger.event("exec_start", kind="sample")
     t0 = time.perf_counter()
@@ -1847,11 +1924,13 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
         has_result = getattr(sample_conn, "description", None) is not None
         if not has_result:
             # Non-query statement (DDL/DML): it ran on the sample; nothing to show.
+            _repl.close()
             if logger is not None:
                 logger.event("exec_end", kind="sample")
             return _ExecResult(None)
         sample_df = cur.df()
     except Exception as e:
+        _repl.close()
         if _is_spill_error(e):
             print(f"\n{_spill_msg('the small sample')}", flush=True)
             return _ExecResult(None)
@@ -1882,12 +1961,27 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
                       "sidecar": prev_sc})
 
     if not tiers:
+        _repl.close()
         print(
             "This connection is in-memory; there is no full database to run on. "
             "The estimated result (shown above) is returned.",
             flush=True,
         )
         return _ExecResult(sample_df)
+
+    # Cross-sample stddev of THIS query's result — shown ONCE, on the small-sample
+    # pass only, immediately before the first proceed prompt. The replica queries
+    # were launched up front (ReplicaExecRunner) and ran in PARALLEL with the
+    # primary's small-sample execution above; here we just join them. Best-effort:
+    # a no-op if no replicas are configured, and never fatal.
+    try:
+        _rep_dfs = _repl.results()
+        _line = _stddev.format_line(
+            "this query", [sample_df] + _rep_dfs, ordered=_stddev.is_ordered(query))
+        if _line:
+            print("\n" + _line, flush=True)
+    except Exception:
+        _repl.close()
 
     to_close = []
     try:
@@ -1919,6 +2013,14 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
                     flush=True,
                 )
                 return _ExecResult(prev_df)
+            # LARGER tier only: launch the large-replica stddev queries NOW — after
+            # the agent escalated (lazy: nothing runs if declined) and just before
+            # the primary large execute below, so the 4 large replicas run IN
+            # PARALLEL with the primary large sample (the exact analog of the small
+            # pass, where the 4 small replicas overlap the primary small execute).
+            _ltier_repl = (_stddev.ReplicaExecRunner(
+                query, parameters, memory_limit, threads,
+                env=_stddev._LARGE_REPLICAS_ENV) if not tier["is_full"] else None)
             kind = "full" if tier["is_full"] else "large"
             if logger is not None:
                 logger.event("exec_start", kind=kind)
@@ -1930,6 +2032,8 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
                                 else tier_conn.execute(query)).df())
                     tier_dur = time.perf_counter() - t1
             except Exception as e:
+                if _ltier_repl is not None:
+                    _ltier_repl.close()
                 if _is_spill_error(e):
                     where = "the full data" if tier["is_full"] else "the larger sample"
                     print(f"\n{_spill_msg(where)}", flush=True)
@@ -1965,6 +2069,21 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
                     dumped = _dump_full_result(tier_df)
                     if dumped:
                         print(f"The full result is stored in {dumped.path} (~{dumped.tokens} tokens, {dumped.lines} lines)", flush=True)
+                # Cross-sample stddev on the LARGER sample — before the large->full
+                # prompt. The 4 large-replica queries were launched just above and
+                # ran IN PARALLEL with the primary large execute (analog of the small
+                # pass); here we join them. Primary large result reused (tier_df).
+                # No-op if no large replicas; never fatal.
+                try:
+                    _lrep = _ltier_repl.results()
+                    _lline = _stddev.format_line(
+                        "this query", [tier_df] + _lrep,
+                        ordered=_stddev.is_ordered(query), sample_word="larger")
+                    if _lline:
+                        print("\n" + _lline, flush=True)
+                except Exception:
+                    if _ltier_repl is not None:
+                        _ltier_repl.close()
                 next_prev_name = "the estimation on the larger sample"
             prev_conn, prev_ts, prev_df = tier_conn, tier_dur, tier_df
             prev_sidecar, prev_name = tier["sidecar"], next_prev_name
