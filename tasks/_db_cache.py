@@ -130,6 +130,47 @@ def place_sample(task: str, sf, out_name: str, ratio, minr, maxr, dst) -> bool:
     return True
 
 
+# ── replicate small samples (variance / cross-sample stddev) ──────────────────
+# Extra small samples built with the SAME method+params as the cached original
+# small sample, differing only by the random draw (see parallel_vms/
+# make_var_samples.py). Stored under ``samples_var/`` beside the keyed samples,
+# named ``<sample_key>.rep<i>[.seed<n>]`` (+ optional ``.sizes.json``). Consumed
+# by the wrap_pool stddev feature (DUCKLOOP_SAMPLE_DB_REPLICAS).
+def samples_var_dir(task: str, sf) -> Path:
+    return cache_dir(task, sf) / "samples_var"
+
+
+def cached_replicas(task: str, sf, out_name: str, ratio, minr, maxr) -> list:
+    """Cached replicate small samples matching (out_name, params), i.e.
+    ``samples_var/<sample_key>.rep*`` (``.sizes.json`` sidecars excluded). Params
+    must match so replicas are only used with the sample they replicate. Sorted;
+    ``[]`` if none."""
+    d = samples_var_dir(task, sf)
+    if not d.is_dir():
+        return []
+    key = _sample_key(out_name, ratio, minr, maxr)
+    return [p for p in sorted(d.glob(key + ".rep*"))
+            if not p.name.endswith(".sizes.json") and p.is_file()]
+
+
+def place_replicas(task: str, sf, out_name: str, ratio, minr, maxr, dst_dir,
+                   dst_prefix: str = "db.sample.rep") -> list:
+    """Copy each cached replicate sample for (out_name, params) into ``dst_dir`` as
+    ``<dst_prefix><i>.duckdb`` (writable copies). Default prefix is the small-sample
+    ``db.sample.rep``; pass ``db.sample.large.rep`` for the larger-sample replicas.
+    Returns the list of placed destination paths (``[]`` if none cached)."""
+    srcs = cached_replicas(task, sf, out_name, ratio, minr, maxr)
+    dst_dir = Path(dst_dir)
+    placed = []
+    for i, src in enumerate(srcs, 1):
+        dst = dst_dir / f"{dst_prefix}{i}.duckdb"
+        if dst.exists():
+            dst.unlink()
+        shutil.copy2(str(src), str(dst))
+        placed.append(dst)
+    return placed
+
+
 def write_manifest(task: str, sf, data: dict) -> None:
     d = cache_dir(task, sf)
     d.mkdir(parents=True, exist_ok=True)
