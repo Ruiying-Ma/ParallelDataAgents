@@ -216,8 +216,10 @@ _WRAP_POOL_DIR = (
 )
 # wrap_pool overrides these wrap/base files: _sample.py (regular-table + pooled
 # loop + per-query timeout), _loop.py (thread param combos), _render.py (return
-# combos/schema for the discard sentinel), __init__.py (open the sample rw).
-_WRAP_POOL_OVERLAY = ("_sample.py", "_loop.py", "_render.py", "__init__.py")
+# combos/schema for the discard sentinel), __init__.py (open the sample rw). It
+# also ships one NEW file: _stddev.py (cross-sample stddev of the result shown
+# before the small-sample-pass proceed prompt), imported by wrap_pool/_sample.py.
+_WRAP_POOL_OVERLAY = ("_sample.py", "_loop.py", "_render.py", "__init__.py", "_stddev.py")
 _WRAP_SITECUSTOMIZE = _WRAP_DIR / "sitecustomize.py"
 # The wrap variant's README, routed by scale factor: sf>=100 builds a second
 # (larger) sample and runs the three-tier flow (wrap_large.md); sf1/sf10 use the
@@ -878,6 +880,39 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         _build_and_place("db.sample.large.duckdb", rl, ml, xl)
     _build_and_place("db.sample.duckdb", sample_ratio, min_rows, max_rows)
 
+    # wrap_pool stddev feature: stage the REPLICATE small samples (built with the
+    # same method+params, differing only by the random draw; see
+    # parallel_vms/make_var_samples.py) beside the primary so the wrapper can
+    # report the result's standard deviation across samples before the
+    # small-sample-pass proceed prompt. Only for wrap_pool, and only when reps for
+    # THIS sample's exact params are cached (else a silent no-op — the wrapper
+    # stays dormant). Copied read-only; the cache is never modified.
+    if variant == "wrap_pool" and _dbcache is not None:
+        try:
+            _reps = _dbcache.place_replicas(
+                _ctask, sf, "db.sample.duckdb",
+                sample_ratio, min_rows, max_rows, sample_dir)
+            if _reps:
+                print(f"[duckloop] staged {len(_reps)} replicate small sample(s) "
+                      f"for cross-sample stddev -> {sample_dir}")
+        except Exception as e:
+            print(f"[duckloop] replica staging skipped ({e})")
+
+    # wrap_pool stddev feature (larger-sample pass, sf>=100 only): stage the
+    # REPLICATE LARGER samples as db.sample.large.rep*.duckdb so the wrapper can
+    # report the result's stddev across larger samples on the larger-sample pass.
+    # No-op when reps for the large params aren't cached; cache never modified.
+    if variant == "wrap_pool" and _dbcache is not None and two_sample:
+        try:
+            _lreps = _dbcache.place_replicas(
+                _ctask, sf, "db.sample.large.duckdb",
+                rl, ml, xl, sample_dir, dst_prefix="db.sample.large.rep")
+            if _lreps:
+                print(f"[duckloop] staged {len(_lreps)} replicate LARGER sample(s) "
+                      f"for cross-sample stddev -> {sample_dir}")
+        except Exception as e:
+            print(f"[duckloop] large-replica staging skipped ({e})")
+
     # 4. Append the README to work/task.md — the three-tier (large) manual for
     #    the two-sample sf>=100 layout, else the two-tier (small) manual.
     task_md = work / "task.md"
@@ -1013,6 +1048,15 @@ def duckloop_agent_env(folder, variant=None) -> dict:
         large = sample_dir / "db.sample.large.duckdb"
         if large.is_file():
             env["DUCKLOOP_SAMPLE_DB_LARGE"] = str(large)
+        # wrap_pool stddev: point the wrapper at the staged replicate small
+        # samples (db.sample.rep*.duckdb), if any were staged for this trial.
+        reps = sorted(sample_dir.glob("db.sample.rep*.duckdb"))
+        if reps:
+            env["DUCKLOOP_SAMPLE_DB_REPLICAS"] = os.pathsep.join(str(p) for p in reps)
+        # larger-sample replicas (sf>=100) for the larger-sample-pass stddev.
+        lreps = sorted(sample_dir.glob("db.sample.large.rep*.duckdb"))
+        if lreps:
+            env["DUCKLOOP_SAMPLE_DB_LARGE_REPLICAS"] = os.pathsep.join(str(p) for p in lreps)
         return env
     return {}
 
