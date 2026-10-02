@@ -48,6 +48,92 @@ _MAT_DISK_PENALTY = 100
 # are costed and their mean full/sample scale is applied to all survivors.
 _MAX_EXPLAIN = 100
 
+# ── spill-footprint refinement constants (see plan_cost_spill_refinement.md) ──
+# These sharpen the per-operator working-set estimate ``ws`` (the value compared
+# to ``budget``). They do NOT change the base cost ``e``; below the spill cliff
+# the returned cost is byte-identical to the pre-refinement model. Every term is
+# additive over the old ``ws`` and each per-row width is floored at the old flat
+# constant, so the refined ``ws`` is always strictly greater than the old ``ws``.
+_HT_ENTRY = 8           # ht_entry_t bytes (aggregate + join pointer array)
+_AGG_LOAD_FACTOR = 1.5  # aggregate_hashtable LOAD_FACTOR
+_JOIN_LOAD_FACTOR = 2.0  # join DEFAULT_LOAD_FACTOR
+_HASH_BYTES = 8         # stored per-row hash
+_NEXT_PTR = 8           # join build-row next pointer
+_SORT_OVERHEAD = 8      # per-row sort/run bookkeeping (validity + framing)
+_JOIN_FLAT = 16         # old join per-row width (kept as a floor)
+_SORT_FLAT = 16         # old sort per-row width (kept as a floor)
+
+
+def _next_pow2(n):
+    n = max(int(n), 1)
+    return 1 << (n - 1).bit_length()
+
+
+def _flag_width(ncols):
+    return (max(int(ncols), 1) + 7) // 8  # ceil(ncols/8), at least 1
+
+
+def _agg_fn_name(agg_text):
+    m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(", agg_text or "")
+    return m.group(1).lower() if m else ""
+
+
+def _agg_is_distinct(agg_text):
+    return "distinct" in (agg_text or "").lower()
+
+
+def _agg_state_bytes(agg_text):
+    """Fixed per-group state bytes for one aggregate. Exact-DISTINCT aggregates
+    return 0 here — their per-group cost is the separate ``per_group_distinct``
+    term already in ``plan_cost``, so counting it here would double-count."""
+    if _agg_is_distinct(agg_text):
+        return 0
+    fn = _agg_fn_name(agg_text)
+    if fn in ("count", "count_star"):
+        return 8
+    if fn in ("sum", "sumkahan"):
+        return 16  # integer sum -> hugeint (approx)
+    if fn == "avg":
+        return 16  # (count, sum) pair
+    if fn in ("stddev", "stddev_samp", "stddev_pop",
+              "var_samp", "var_pop", "variance"):
+        return 24
+    if fn in ("min", "max", "first", "last", "arg_min", "arg_max"):
+        return 8
+    if fn in ("string_agg", "listagg", "list", "array_agg"):
+        return 8  # pointer; heap ignored
+    if fn == "approx_count_distinct":
+        return 12288  # ~12 KB HLL sketch
+    return 8
+
+
+def _aggregates_of(node):
+    ei = node.get("extra_info")
+    aggs = ei.get("Aggregates") if isinstance(ei, dict) else None
+    if isinstance(aggs, str):
+        aggs = [aggs]
+    return aggs or []
+
+
+def _keys_from_extra(node, field, width_map):
+    """(#keys, summed base-column width) for the columns named in
+    ``extra_info[field]`` (e.g. join ``Conditions`` or sort ``Order By``) that
+    resolve to a base column in ``width_map``. Best-effort; ``(0, 0)`` on miss."""
+    ei = node.get("extra_info")
+    if not isinstance(ei, dict):
+        return 0, 0
+    text = ei.get(field)
+    if isinstance(text, list):
+        text = " ".join(str(t) for t in text)
+    if not text:
+        return 0, 0
+    seen, total = set(), 0
+    for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", str(text)):
+        if name in width_map and name not in seen:
+            seen.add(name)
+            total += width_map[name]
+    return len(seen), total
+
 
 # ── sidecar (row counts + per-column NDV + width) ────────────────────────────
 
@@ -264,8 +350,21 @@ def plan_cost(root, group_cols, ndv_map, width_map, dcol, dcol_ndv, budget, w=W)
                 # per-group distinct-hash state (rows of the distinct column that
                 # land in one group), bounded by that column's global NDV.
                 per_group_distinct = min(dcol_ndv, max(inp / g, 1)) if (dcol and dcol_ndv) else 0
-                group_row_width = key_width + per_group_distinct * dwidth
-                ws = g * group_row_width
+                # Refined working set: old per-group width + validity bitmap +
+                # fixed aggregate state + stored hash, plus the pointer array.
+                # Every added term is >= 0 (the array > 0), so ws is strictly
+                # greater than the old ``g * (key_width + pgd*dwidth)``.
+                try:
+                    aggs = _aggregates_of(node)
+                    flag = _flag_width(len(group_cols) + len(aggs))
+                    state = sum(_agg_state_bytes(a) for a in aggs)
+                except Exception:
+                    flag, state = 1, 0
+                group_row_width = (key_width + per_group_distinct * dwidth
+                                   + flag + state + _HASH_BYTES)
+                data = g * group_row_width
+                table = _next_pow2(g * _AGG_LOAD_FACTOR) * _HT_ENTRY
+                ws = data + table
                 if ws <= budget:
                     e = inp
                 else:
@@ -275,7 +374,18 @@ def plan_cost(root, group_cols, ndv_map, width_map, dcol, dcol_ndv, budget, w=W)
             elif name in _JOIN:
                 if ch:
                     build, probe = min(ch), max(ch)
-                    ws = build * 16  # build-side hash table (rough per-row width)
+                    # Refined build-row width: base-column key width + validity +
+                    # stored hash + next pointer, floored at the old flat 16 so it
+                    # never drops below the old baseline; plus the pointer table.
+                    try:
+                        nkeys, kw = _keys_from_extra(node, "Conditions", width_map)
+                        row_bytes = _flag_width(nkeys) + kw + _HASH_BYTES + _NEXT_PTR
+                    except Exception:
+                        row_bytes = 0
+                    row_bytes = max(row_bytes, _JOIN_FLAT)
+                    data = build * row_bytes
+                    table = _next_pow2(build * _JOIN_LOAD_FACTOR) * _HT_ENTRY
+                    ws = data + table  # strictly > old build*16 (table > 0)
                     if ws <= budget:
                         e = build + probe
                     else:
@@ -286,7 +396,16 @@ def plan_cost(root, group_cols, ndv_map, width_map, dcol, dcol_ndv, budget, w=W)
                     e = eff
             elif name in _SORT:
                 e = inp * max(math.log2(max(inp, 2)), 1.0)
-                ws = inp * 16
+                # Refined sort row width: base-column sort-key width + validity,
+                # floored at the old flat 16, plus a small per-row run overhead so
+                # ws is strictly greater than the old ``inp * 16``.
+                try:
+                    nkeys, kw = _keys_from_extra(node, "Order By", width_map)
+                    row_bytes = _flag_width(nkeys) + kw
+                except Exception:
+                    row_bytes = 0
+                row_bytes = max(row_bytes, _SORT_FLAT) + _SORT_OVERHEAD
+                ws = inp * row_bytes
                 if ws > budget:
                     runs = math.ceil(ws / budget)
                     e += inp * 2 * max(math.ceil(math.log2(max(runs, 2))), 1) * w
