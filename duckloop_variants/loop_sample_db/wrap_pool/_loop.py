@@ -50,23 +50,33 @@ def loop(
     Timing events are recorded automatically (see ``_log``); there is no
     caller-facing knob for this.
     """
-    parts, sql_params, param_keys, param_combos = _render_parts(
-        template, where=where, distinct=distinct, **kwargs
-    )
     # autofix (before any execution): repair DuckDB keyword-as-bare-alias parser
-    # errors in the prefix first, then in every rendered loop query, logging one
-    # compact line each. No-op on SQL that already parses (see _materialize).
+    # errors. The prefix is fixed directly; the loop queries are fixed ONCE at the
+    # TEMPLATE level (see _materialize.autofix_template) — every rendered part
+    # shares the template's static text, so a single parser probe repairs them all
+    # instead of re-parsing each of the (up to tens of thousands of) parts. No-op
+    # on SQL that already parses.
     prefix, _pfx_tokens, _pfx_ok = _materialize.autofix_sql(
         self._conn, prefix, is_prefix=True)
     if _pfx_tokens:
         print(_materialize.autofix_log_line(
             _pfx_tokens, _pfx_ok, target=" in the prefix"), flush=True)
     _lp_tokens, _lp_ok = [], True
-    for _i, _p in enumerate(parts):
-        parts[_i], _tok, _ok = _materialize.autofix_sql(self._conn, _p)
-        _lp_tokens.extend(_tok)
-        _lp_ok = _lp_ok and _ok
-    _lp_tokens = _materialize._dedup(_lp_tokens)
+    _tpl_fix = _materialize.autofix_template(self._conn, template)
+    if _tpl_fix is not None:
+        # fast path: template fixed as a unit; re-render already-fixed parts.
+        template, _lp_tokens, _lp_ok = _tpl_fix
+        parts, sql_params, param_keys, param_combos = _render_parts(
+            template, where=where, distinct=distinct, **kwargs)
+    else:
+        # fallback: template not fixable as a unit -> per-part autofix (old path).
+        parts, sql_params, param_keys, param_combos = _render_parts(
+            template, where=where, distinct=distinct, **kwargs)
+        for _i, _p in enumerate(parts):
+            parts[_i], _tok, _ok = _materialize.autofix_sql(self._conn, _p)
+            _lp_tokens.extend(_tok)
+            _lp_ok = _lp_ok and _ok
+        _lp_tokens = _materialize._dedup(_lp_tokens)
     if _lp_tokens:
         print(_materialize.autofix_log_line(
             _lp_tokens, _lp_ok, target=" in the loop queries",

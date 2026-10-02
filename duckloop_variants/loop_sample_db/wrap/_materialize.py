@@ -191,6 +191,69 @@ def autofix_sql(con, sql, *, is_prefix=False, max_iters=5):
     return fixed, _dedup(tokens), perr(fixed) is None     # cap hit (case 3)
 
 
+# Loop-template placeholder, e.g. ``{candidate}`` (matches ``_render._PLACEHOLDER_RE``).
+_TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_]\w*)\}")
+
+
+def autofix_template(con, template):
+    """Autofix a loop TEMPLATE once, BEFORE it is rendered into N parts.
+
+    Every rendered part shares the template's STATIC text, so the keyword-as-
+    bare-alias collisions :func:`autofix_sql` repairs (e.g. ``COUNT(*) rows``,
+    where ``rows`` is a DuckDB keyword) are IDENTICAL across all parts. Rather
+    than parse each of the (up to tens of thousands of) rendered parts through
+    DuckDB — the dominant, silent cost of a large sweep — render the template
+    ONCE with placeholder stand-ins, repair that single probe, and map the
+    ``AS`` insertions back onto the template. Re-rendering the returned template
+    then yields already-fixed parts at zero extra parser cost.
+
+    Returns ``(fixed_template, tokens, ok)`` — same ``tokens``/``ok`` contract as
+    :func:`autofix_sql`, the tokens being the (static) keyword aliases fixed — on
+    success, or ``None`` when the template cannot be handled as a unit (literal
+    ``{{``/``}}`` braces, a non-format/positional placeholder, or a stand-in that
+    already occurs in the template). The caller then falls back to per-part
+    autofix, so behaviour is never worse than the original loop.
+
+    Tradeoff: a collision introduced by a specific loop VALUE (a substituted
+    keyword used as a bare alias) is not seen here — only the static template is
+    probed — and would surface at execution instead of being pre-fixed. That is
+    a rare, pathological template shape; the common static case is fully covered.
+    """
+    if not template or not template.strip():
+        return template, [], True
+    # Literal braces survive str.format as single braces; we cannot reliably
+    # reverse-map the fix through that, so decline (rare in SQL text).
+    if "{{" in template or "}}" in template:
+        return None
+    names = sorted(set(_TEMPLATE_PLACEHOLDER_RE.findall(template)))
+    # A unique, non-keyword identifier stand-in per placeholder. Distinct full
+    # strings (index-prefixed) so reverse-substitution can never cross-match one
+    # stand-in inside another.
+    sentinels = {n: f"__dlph_{i}_{n}_sentinel__" for i, n in enumerate(names)}
+    if any(s in template for s in sentinels.values()):
+        return None
+    try:
+        probe = template.format(**sentinels)
+    except Exception:
+        return None  # positional/attribute/malformed placeholder -> per-part fallback
+    fixed_probe, tokens, ok = autofix_sql(con, probe)
+    if not tokens:
+        return template, [], True          # nothing to fix -> template untouched
+    fixed = fixed_probe
+    for n in names:
+        fixed = fixed.replace(sentinels[n], "{" + n + "}")
+    # Reversibility guard: re-rendering the recovered template with the same
+    # stand-ins must reproduce the repaired probe EXACTLY. This guarantees every
+    # ``AS`` insertion landed in static text (never adjacent to a stand-in), so
+    # the recovered ``{name}`` placeholders are intact for real rendering.
+    try:
+        if fixed.format(**sentinels) != fixed_probe:
+            return None
+    except Exception:
+        return None
+    return fixed, tokens, ok
+
+
 def autofix_log_line(tokens, ok, *, target="", running=None):
     """Build the one-line ``[autofix]`` stdout message. ``target`` names the
     location (e.g. `` in the prefix``); ``running`` names what we resume (`` the
