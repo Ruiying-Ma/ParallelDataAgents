@@ -1,0 +1,167 @@
+# CTE-materialization & sampling benchmark — task -> worker cache map
+#
+# SOURCE OF TRUTH: this map was derived by inspecting the actual ~/db_cache/
+# contents on each worker VM (NOT the worker names, which do not match what each
+# worker stores). Verified 2026-08-24: each listed worker holds the full sf100 DB
+# plus BOTH samples for the task:
+#     ~/db_cache/<task>/sf100/
+#         db.duckdb                 full DB (base_sf100 + deterministic injection)
+#         db.sample.duckdb          small sample  (+ .sizes.json sidecar)
+#         db.sample.large.duckdb    large sample  (+ .sizes.json sidecar)
+#
+# The cache is REPLICATED across two groups of three workers. Every task is held
+# identically on all three workers of its group (any one can serve it).
+#
+# GCP project : ruiyingm-260511
+# Zone        : us-central1-a
+# SSH         : gcloud compute ssh <vm> --project=ruiyingm-260511 --zone=us-central1-a
+#
+# vm (gcloud instance name)                     | internal_ip | group
+# ----------------------------------------------+-------------+------
+# parallel-worker-1-correlated-pairs            | 10.128.0.7  | A {1,2,3}
+# parallel-worker-2-fd-hard                     | 10.128.0.8  | A {1,2,3}
+# parallel-worker-3-gender-spending-pattern-3   | 10.128.0.9  | A {1,2,3}
+# parallel-worker-4-habitual-returner-discovery | 10.128.0.10 | B {4,5,6}
+# parallel-worker-5-trend-diagnosis             | 10.128.0.11 | B {4,5,6}
+# parallel-worker-6-view-reverse-engineering    | 10.128.0.12 | B {4,5,6}
+#
+# task                        | group | workers (any one serves the sf100 cache)
+# ----------------------------+-------+------------------------------------------
+fd_hard                       | A     | worker-1, worker-2, worker-3
+habitual_returner_discovery   | A     | worker-1, worker-2, worker-3
+trend_diagnosis               | A     | worker-1, worker-2, worker-3
+correlated_pairs              | B     | worker-4, worker-5, worker-6
+gender_spending_pattern       | B     | worker-4, worker-5, worker-6
+gender_spending_pattern_3     | B     | worker-4, worker-5, worker-6
+trend_diagnosis_hard          | A     | worker-1, worker-2, worker-3
+view_reverse_engineering      | B     | worker-4, worker-5, worker-6
+#
+# NOTE (updated 2026-10-05): view_reverse_engineering IS now cached (full DB +
+# pertable samples) on worker-4/5/6; trend_diagnosis_hard is cached on worker-1/2/3.
+# Full DB is replicated within a group, but SAMPLES/REPLICATES ARE NOT — see the
+# verified sample inventory at the end of this file.
+#
+# ============================================================================
+# VARIANCE-SAMPLE CREATION assignment (added 2026-08-27)
+# ----------------------------------------------------------------------------
+# Goal: build 4 NEW small samples per task (rep1..rep4), same method+params as
+# the original cached small sample (which becomes rep0), so a query can be run
+# over 5 draws for variance. Persist into the cache under a NEW subfolder
+# (e.g. ~/db_cache/<task>/sf100/samples_var/) WITHOUT touching existing files.
+# NOT built yet — this is the pinned worker->task assignment only.
+#
+# All tasks: small-sample params ratio=0.001, min_rows=1000, max_rows=50000
+#   (authoritative source = each worker's cached db.sample.duckdb__r..._min..._max...
+#    filename; parse it before building in case a worker drifted to 100k/1M).
+#
+# worker (pinned) | task                        | method / how to vary the 4 reps
+# ----------------+-----------------------------+---------------------------------
+# worker-1        | fd_hard                     | generic stratified; unseeded USING SAMPLE -> re-call build() 4x
+# worker-2        | habitual_returner_discovery | customer-level, DETERMINISTIC -> vary seed = 2,4,6,8 (orig used 0/1)
+# worker-3        | trend_diagnosis             | SKIP for now
+# worker-4        | correlated_pairs            | generic stratified + de-identified FK edges; unseeded -> re-call build() 4x
+# worker-5        | gender_spending_pattern     | generic stratified + equal-frac on {store,catalog,web}_sales; unseeded -> re-call build() 4x
+# worker-6        | gender_spending_pattern_3   | same sampler as gsp (equal-frac); == gsp_hard (shared cache); unseeded -> re-call build() 4x
+#
+# min/max semantics: ROW counts for all EXCEPT habitual_returner, where they are
+# CUSTOMER counts. gsp_hard shares gsp_3's sampler+cache (identical samples).
+#
+# ============================================================================
+# SAMPLE INVENTORY (verified 2026-10-05 by read-only `ls ~/db_cache/*/sf100` on
+# all 6 workers). Paths relative to ~/db_cache/<task>/sf100/. "FK" = FK-closure
+# stratified sampler (tasks/<task>/_sample_db.py); "pertable" = per-table flat-N
+# reservoir (test_cte_sampling/build_pertable_sample.py).
+# ----------------------------------------------------------------------------
+# PINNED worker -> task: the 5 small + 5 large draws used for the stddev tiers
+#
+# worker-1 | fd_hard (FK)
+#   small: db.sample.duckdb__r0.001_min1000_max50000
+#          samples_var/db.sample.duckdb__r0.001_min1000_max50000.rep{1..4}
+#   large: db.sample.large.duckdb__r0.01_min10000_max500000
+#          samples_var/db.sample.large.duckdb__r0.01_min10000_max500000.rep{1..4}
+# worker-2 | habitual_returner_discovery (FK, customer-level, seeded)
+#   small: db.sample.duckdb__r0.001_min1000_max50000
+#          samples_var/db.sample.duckdb__r0.001_min1000_max50000.rep{1..4}.seed{2,4,6,8}
+#   large: db.sample.large.duckdb__r0.01_min10000_max500000
+#          samples_var/db.sample.large.duckdb__r0.01_min10000_max500000.rep{1..4}.seed{2,4,6,8}
+# worker-3 | trend_diagnosis (pertable)
+# worker-4 | correlated_pairs (pertable)
+# worker-5 | gender_spending_pattern (pertable)
+# worker-6 | gender_spending_pattern_3 (pertable; == gsp_hard)
+#   pertable small: db.sample.pertable100k.rep{0..4}.duckdb
+#   pertable large: db.sample.pertable1m.duckdb, db.sample.pertable1m.rep{1..4}.duckdb
+#
+# Non-pinned extras / divergences (samples are NOT identical across a group):
+#   fd_hard     : w1 small+large reps; w2 small reps only (different draws); w3 none
+#   habitual    : w2 seeds 2,4,6,8; w3 seeds 10,12,14,16 (small+large); w1 none
+#   trend_diag  : pertable on w1, w2, w3 (independent draws)
+#   trend_hard  : FK r0.001/0.003/0.01 small + r0.01/0.05 large on w1-3; pertable on w3 only
+#   cp/gsp/gsp_3: FK small+large + small reps1..4 on w4,w5,w6 (cp small reps on w4 only)
+#                 pertable ONLY on its pinned worker
+#   gsp (w5)    : also regime-B drift orphans (min100000_max1000000 / min1000000_max10000000)
+#   view_rev_eng: pertable on w4, w5, w6 (independent draws)
+#
+# Hardware (all 6): e2-highmem-4 (4 vCPU, 31 GB RAM), 256 GB pd boot disk.
+#
+# ============================================================================
+# POSTGRES CACHE (added 2026-10-05). One task per pinned worker, on a SEPARATE
+# pd-ssd disk mounted at /mnt/pg (Postgres 16, data dir /mnt/pg/data, localhost
+# TCP only). Config recorded in ./postgres_config/<worker>/ in this repo.
+# Databases per task: <task>_sf100_full, <task>_sf100_s1..s5 (small draws, in the
+# order listed above), <task>_sf100_l1..l5 (large draws). Built by
+# parallel_vms/build_pg_cache.py. PRIMARY KEYS ONLY (TPC-DS tpcds.sql PKs).
+#
+# worker   | task (sf)              | pg status
+# ---------+------------------------+--------------------------------------------
+# worker-2 | fd_hard (sf10)         | DONE 2026-10-05: 11 DBs verified; full 20 GB,
+#          |                        |   l* 711 MB, s* 195 MB; disk pg-worker-2-fd-hard
+#          |                        |   (pd-ssd 100 GB); snapshot pg-worker-2-fd-hard-sf10-20261005
+# worker-5 | gender_spending_pattern| DONE 2026-10-05: 11 DBs verified; full 20 GB,
+#          |   (sf10)               |   l* 230 MB, s* 34 MB; disk pg-worker-5-gender-spending-pattern
+#          |                        |   (pd-ssd 100 GB); snapshot pg-worker-5-gsp-sf10-20261005
+# worker-4 | correlated_pairs       | DONE 2026-10-05 22:50 (re-run): 11 DBs verified; full 98 GB,
+#          |   (sf100)              |   l* 1.4 GB, s* 204 MB; snapshot
+#          |                        |   pg-worker-4-correlated-pairs-sf100-20261005. History below:
+#          |                        | FAILED 2026-10-05 20:02 (not a data error): Ubuntu
+#          |   (sf100)              |   unattended-upgrades restarted postgresql mid-COPY.
+#          |                        |   Stale correlated_pairs_sf100_full_building left (19 GB);
+#          |                        |   disk pg-worker-4-correlated-pairs (pd-ssd 400 GB).
+#          |                        | RE-RUN started 2026-10-05 21:15 after disabling
+#          |                        |   auto-updates on w2/w4/w5 (see postgres_config/*/README.md).
+# worker-1 | fd_hard (sf100)        | DONE 2026-10-06 01:10: 11 DBs verified; full 131 GB, l* 1.0 GB,
+#          |                        |   s* 254 MB (FK samples); disk pg-worker-1-fd-hard (pd-ssd
+#          |                        |   400 GB); snapshot pg-worker-1-fd-hard-sf100-20261006
+# worker-5 | gender_spending_pattern| DONE 2026-10-06 00:56: 11 DBs verified; full 130 GB, l* 1.7 GB,
+#          |   (sf100)              |   s* 232 MB; disk grown 100->400 GB in place (sf10 DBs kept,
+#          |                        |   still readable); snapshot pg-worker-5-gsp-sf10-sf100-20261006
+# worker-6 | gender_spending_pattern| DONE 2026-10-06 00:43: 11 DBs verified; full 130 GB, l* 1.7 GB,
+#          |   _3 (sf100)           |   s* 232 MB; disk pg-worker-6-gender-spending-pattern-3 (pd-ssd
+#          |                        |   400 GB); snapshot pg-worker-6-gsp3-sf100-20261006
+# worker-2 | habitual_returner_     | DONE 2026-10-06 01:10: 11 DBs verified; full 130 GB, l* 1.35 GB,
+#          |   discovery (sf100)    |   s* 216 MB; disk grown 100->400 GB in place (fd_hard sf10 kept,
+#          |                        |   still readable); snapshot pg-worker-2-fdhard-sf10-habitual-sf100-20261006
+#          |                        | NOTE: worker-2's cached DuckDB full db.duckdb (mtime 08-14) holds 9
+#          |                        |   NON-task tables (events, pair_events, rich_events, rich_small,
+#          |                        |   event_bounds, role_events, role_rich, role_rich_small, role_bounds),
+#          |                        |   apparently left by an earlier experiment; the seeded replicas
+#          |                        |   s2..s5 / l2..l5 (built 08-27 from that file) carry them too, s1/l1
+#          |                        |   (08-11) do not. Copied faithfully into PG (no index); not cleaned.
+# worker-3 | trend_diagnosis        | SKIPPED for now (user, 2026-10-05)
+#
+# POSTGRES IS OFF DURING DUCKDB TRIALS (2026-10-05): on every PG worker start.conf=manual
+# and the postgresql units are disabled (no autostart at boot), and every
+# parallel_vms/worker_*.sh trial script has a [no-postgres] guard. Start PG only
+# for PG work: sudo pg_ctlcluster 16 main start; stop it afterwards.
+#
+# sf10 DuckDB sources (built 2026-10-05):
+#   fd_hard sf10 (w2): db.duckdb (base_sf10 + _inject_visit_segment), FK small
+#     db.sample.duckdb__r0.01_min1000_max50000 + samples_var/...rep{1..4},
+#     FK large db.sample.large.duckdb__r0.1_min10000_max500000 + samples_var/...rep{1..4}
+#   gsp sf10 (w5): db.duckdb (cached 2026-08-24), pertable small
+#     db.sample.pertable10k.rep{0..4}.duckdb, pertable large
+#     db.sample.pertable100k.duckdb + db.sample.pertable100k.rep{1..4}.duckdb
+#     (NOTE: at sf10 "pertable100k" is the LARGE tier; at sf100 it is the SMALL tier)
+#
+# Postgres roles per worker: pgadmin (superuser, build only), duckloop (wrapper):
+#   SELECT on all base tables; CREATE (scratch schemas) on full, s1, l1 only;
+#   s2..s5 / l2..l5 have default_transaction_read_only = on.
