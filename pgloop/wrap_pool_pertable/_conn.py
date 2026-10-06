@@ -1,0 +1,229 @@
+"""PostgreSQL connections, resource budgets and tier/sidecar lookup for pgloop.
+
+Every connection pgloop opens goes through ``connect_tier``:
+
+* ``autocommit=True`` -- a failed statement never leaves the session in an
+  aborted transaction, and scratch DDL is immediately visible to the worker
+  connections of the pool;
+* ``numeric`` is loaded as Python ``float`` (not ``Decimal``) on ALL connections;
+* the budget is applied per session: ``work_mem`` = the memory share and
+  ``max_parallel_workers_per_gather`` = threads - 1 (the backend itself is one
+  thread).
+
+Budget split: a caller budget ``(m, t)`` shared by ``w`` concurrent sessions
+gives each ``(ceil(m / w), ceil(t / w))`` (``share``) -- used for the loop worker
+pool (``w = min(8, #queries)``) and for running one query on several samples
+(``w = #samples``).
+
+Tiers are separate PostgreSQL databases named by the harness through env vars:
+``DUCKLOOP_PG_SMALL`` / ``DUCKLOOP_PG_LARGE`` (comma lists, primary first) and
+``DUCKLOOP_PG_FULL``. Sidecars (``<db>.sizes.json``) live in
+``DUCKLOOP_PG_SIDECAR_DIR``. Host / port / user / password come from libpq's
+own ``PG*`` env vars (``PGHOST``, ``PGPORT``, ``PGUSER``, ``PGPASSFILE``).
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import os
+import re
+from pathlib import Path
+
+import pandas as _pd
+import psycopg as _pg   # the GENUINE psycopg (imported before the shim rebinds it)
+from psycopg import sql as _sql
+from psycopg.types.numeric import FloatLoader as _FloatLoader
+
+_SMALL_ENV = "DUCKLOOP_PG_SMALL"
+_LARGE_ENV = "DUCKLOOP_PG_LARGE"
+_FULL_ENV = "DUCKLOOP_PG_FULL"
+_SIDECAR_ENV = "DUCKLOOP_PG_SIDECAR_DIR"
+# Loop prefix sub-sample row counts "small,large" (sf100: 10k/100k; sf10: 1k/10k).
+_SUBSAMPLE_ENV = "DUCKLOOP_PG_SUBSAMPLE"
+
+_MAX_WORK_MEM_KB = 2147483647          # PostgreSQL's work_mem ceiling (INT_MAX kB)
+
+
+# ── tiers / sidecars ─────────────────────────────────────────────────────────
+def _env_list(name):
+    raw = os.environ.get(name, "") or ""
+    return [s.strip() for s in raw.split(",") if s.strip()]
+
+
+def tiers():
+    """``{"small": [S1..S5], "large": [L1..L5], "full": dbname | None}`` from the
+    env. ``small[0]`` / ``large[0]`` are the primaries, the rest replicas."""
+    return {
+        "small": _env_list(_SMALL_ENV),
+        "large": _env_list(_LARGE_ENV),
+        "full": (os.environ.get(_FULL_ENV) or "").strip() or None,
+    }
+
+
+def subsample_sizes():
+    """``(small_rows, large_rows)`` for the con.loop prefix sub-sample."""
+    vals = _env_list(_SUBSAMPLE_ENV)
+    if len(vals) == 2:
+        return int(vals[0]), int(vals[1])
+    return 10_000, 100_000
+
+
+def sidecar(dbname):
+    """Parsed ``<sidecar dir>/<dbname>.sizes.json`` (``{"sample": {table: rows},
+    "full": {table: rows}, ...}``), or ``None`` if absent/unreadable."""
+    d = os.environ.get(_SIDECAR_ENV)
+    if not d or not dbname:
+        return None
+    p = Path(d) / f"{dbname}.sizes.json"
+    try:
+        return json.loads(p.read_text())
+    except Exception:
+        return None
+
+
+def sample_pct(dbname):
+    """Sample size / full size of a sample tier, by total rows over all tables
+    (from its sidecar): ``"0.x%"`` (one decimal) below 1%, else ``"x%"``.
+    ``None`` without a sidecar."""
+    sc = sidecar(dbname)
+    if not sc:
+        return None
+    try:
+        s = sum(int(v) for v in (sc.get("sample") or {}).values())
+        f = sum(int(v) for v in (sc.get("full") or {}).values())
+    except Exception:
+        return None
+    if f <= 0:
+        return None
+    pct = 100.0 * s / f
+    return f"{pct:.1f}%" if pct < 1 else f"{pct:.0f}%"
+
+
+# ── budgets ──────────────────────────────────────────────────────────────────
+_UNITS = {"": 1, "b": 1,
+          "kb": 1000, "mb": 1000 ** 2, "gb": 1000 ** 3, "tb": 1000 ** 4,
+          "kib": 1024, "mib": 1024 ** 2, "gib": 1024 ** 3, "tib": 1024 ** 4}
+
+
+def parse_mem(v):
+    """Bytes for a memory budget given as an int (bytes) or a string such as
+    ``"8GB"`` / ``"8GiB"`` / ``"512 MB"`` (DuckDB's convention: KB/MB/GB are
+    powers of 1000, KiB/MiB/GiB powers of 1024). ``None`` passes through."""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    m = re.match(r"\s*([\d.]+)\s*([a-zA-Z]*)\s*$", str(v))
+    if not m or m.group(2).lower() not in _UNITS:
+        raise ValueError(f"pgloop: cannot parse memory_limit {v!r} "
+                         f"(use e.g. '8GB', '8GiB' or a byte count).")
+    return int(float(m.group(1)) * _UNITS[m.group(2).lower()])
+
+
+def default_mem_bytes():
+    """DuckDB's default memory_limit: 80% of physical RAM."""
+    try:
+        return int(0.8 * os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    except Exception:
+        return 4 * 1024 ** 3
+
+
+def default_threads():
+    """DuckDB's default thread count: the number of CPU cores."""
+    return max(1, os.cpu_count() or 1)
+
+
+def share(mem_bytes, threads, w):
+    """Per-session budget when ``w`` sessions share ``(mem_bytes, threads)``:
+    ``(ceil(mem / w), ceil(threads / w))``."""
+    w = max(1, int(w))
+    return int(math.ceil(mem_bytes / w)), max(1, int(math.ceil(threads / w)))
+
+
+def _work_mem_kb(mem_bytes):
+    return max(64, min(_MAX_WORK_MEM_KB, int(math.ceil(mem_bytes / 1024))))
+
+
+# ── connections ──────────────────────────────────────────────────────────────
+def configure(conn, mem_bytes, threads, *, search_path=None, timeout_s=None):
+    """Apply a budget (and optionally a ``search_path`` / per-statement timeout)
+    to an open session. ``timeout_s=None`` leaves ``statement_timeout`` alone;
+    ``0`` disables it."""
+    conn.execute(_sql.SQL("SET work_mem = {}").format(
+        _sql.Literal(f"{_work_mem_kb(mem_bytes)}kB")))
+    conn.execute(_sql.SQL("SET max_parallel_workers_per_gather = {}").format(
+        _sql.Literal(max(0, int(threads) - 1))))
+    if search_path:
+        conn.execute(_sql.SQL("SET search_path TO {}").format(
+            _sql.SQL(", ").join(_sql.Identifier(s) for s in search_path)))
+    if timeout_s is not None:
+        conn.execute(_sql.SQL("SET statement_timeout = {}").format(
+            _sql.Literal(int(max(0.0, timeout_s) * 1000))))
+
+
+def connect_tier(dbname, mem_bytes, threads, *, search_path=None, timeout_s=None):
+    """Open an autocommit session on tier database ``dbname`` with the given
+    budget (numeric -> float). Host/user/password come from the ``PG*`` env."""
+    conn = _pg.connect(dbname=dbname, autocommit=True)
+    try:
+        conn.adapters.register_loader("numeric", _FloatLoader)
+        configure(conn, mem_bytes, threads, search_path=search_path,
+                  timeout_s=timeout_s)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def _show(conn, name):
+    return conn.execute("SELECT current_setting(%s)", [name]).fetchone()[0]
+
+
+@contextlib.contextmanager
+def budget(conn, mem_bytes, threads):
+    """Temporarily run ``conn`` at ``(mem_bytes, threads)``; restore the
+    session's previous ``work_mem`` / ``max_parallel_workers_per_gather`` on
+    exit (used to throttle the agent's own connection for an equal-budget run
+    and for planning that run's cost)."""
+    prev_wm = _show(conn, "work_mem")
+    prev_pw = _show(conn, "max_parallel_workers_per_gather")
+    configure(conn, mem_bytes, threads)
+    try:
+        yield conn
+    finally:
+        with contextlib.suppress(Exception):
+            conn.execute(_sql.SQL("SET work_mem = {}").format(_sql.Literal(prev_wm)))
+            conn.execute(_sql.SQL("SET max_parallel_workers_per_gather = {}").format(
+                _sql.Literal(prev_pw)))
+
+
+def mem_settings(conn):
+    """``(work_mem_kb, hash_mem_multiplier)`` of a session (for the spill tests)."""
+    wm = int(conn.execute(
+        "SELECT setting::bigint FROM pg_settings WHERE name = 'work_mem'").fetchone()[0])
+    hm = float(_show(conn, "hash_mem_multiplier"))
+    return wm, hm
+
+
+def fetch_df(cur):
+    """The cursor's current result as a DataFrame (``None`` if the statement
+    returned no result set)."""
+    if cur.description is None:
+        return None
+    cols = [d.name for d in cur.description]
+    return _pd.DataFrame(cur.fetchall(), columns=cols)
+
+
+def params_or_none(params):
+    """psycopg parses ``%`` placeholders whenever params are passed (even an
+    empty dict), which would break a literal ``%`` in the SQL -- pass ``None``
+    when there is nothing to bind."""
+    return params if params else None
+
+
+def close_quietly(conn):
+    if conn is None:
+        return
+    with contextlib.suppress(Exception):
+        conn.close()
