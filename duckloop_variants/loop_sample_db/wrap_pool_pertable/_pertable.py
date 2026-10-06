@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import math
 import threading
 import time
 import uuid
@@ -36,6 +37,8 @@ from pathlib import Path
 import duckdb
 
 from . import _materialize, _sample, _stddev, cost_estimate as _ce
+from .cost_estimate.config import _parse_bytes as _ce_parse_bytes
+from .cost_estimate.constants import BUDGET_FRACTION as _CE_BUDGET_FRACTION
 
 _pd = _sample._pd
 
@@ -396,6 +399,49 @@ def _estimate_loop_between(es_conn, ef_conn, parts, survivor_idx, per_q, prefix,
     return est_mat + est_query, est_mat, est_query, False, False
 
 
+# ── con.execute tier estimate (cost_estimate, per-side resources) ───────────
+def _tier_resources(conn, memory_limit, threads, share):
+    """``(budget_bytes, threads)`` a tier run has at an equal ``1/share`` split of
+    the caller's ``memory_limit`` / ``threads`` -- the same ceiling split
+    ``_stddev._apply_cfg`` applies. Derived from the caller's settings, NOT read
+    back from ``conn`` (whose settings may still be throttled from its own run);
+    ``conn`` is consulted only for a setting the caller left unset (never
+    throttled, so its current value is what the run had)."""
+    share = max(1, int(share))
+    mem = _stddev._scale_mem(memory_limit, share)
+    nbytes = _ce_parse_bytes(mem) if mem is not None else None
+    budget = (_CE_BUDGET_FRACTION * nbytes) if nbytes else _ce.effective_budget(conn)
+    thr = (max(1, math.ceil(int(threads) / share)) if threads is not None
+           else _ce.thread_count(conn))
+    return budget, thr
+
+
+def _estimate_exec_tiers(es_conn, ef_conn, query, ts, sizes, res_s, res_f):
+    """``(time, spill)`` on the Ef tier for ``query`` measured on Es
+    (``ts * Ef / Es``), costed with ``cost_estimate`` -- the same model as the loop
+    estimate -- with each side at its OWN resources: ``res_s`` = what the Es run
+    had, ``res_f`` = what the Ef run will have (``(budget_bytes, threads)``).
+    Product-of-ratios fallback (``spill=False``); ``(None, False)`` if neither
+    works."""
+    try:
+        if sizes and sizes.get("full_ndv"):
+            tf, spill = _ce.estimate_exec_time(
+                es_conn, ef_conn, query, ts, sizes, res_s[0],
+                budget_f=res_f[0], threads_s=res_s[1], threads_f=res_f[1])
+            if tf is not None:
+                return tf, spill
+    except Exception:
+        pass
+    try:
+        s = {k: int(v) for k, v in (sizes.get("sample") or {}).items()}
+        f = {k: int(v) for k, v in (sizes.get("full") or {}).items()}
+        if s and f:
+            return ts * _sample._scale_factor(es_conn, query, s, f), False
+    except Exception:
+        pass
+    return None, False
+
+
 # ── con.execute (single query) ───────────────────────────────────────────────
 def run_exec(sample_conn, query, parameters=None, *, original_path=None,
              large_path=None, threads=None, memory_limit=None, logger=None):
@@ -499,6 +545,7 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
     try:
         prev_conn, prev_ts, prev_df = sample_conn, dur, sample_df
         prev_sidecar, prev_name = small_sidecar, "the estimation"
+        prev_share = share_small          # the small pass ran at an equal 1/share split
         for tier in tiers:
             tier_conn = _sample._open_full_connection(
                 tier["path"], threads, memory_limit, forbid_spill=True)
@@ -507,8 +554,15 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
             target = "the full data" if tier["is_full"] else "a larger sample"
             named = f"{target} {tier_name}" if tier["is_full"] else target
             sizes = _sample._tier_sizes(prev_sidecar, tier["sidecar"], tier["is_full"])
-            est, est_spill = _sample._estimate_exec_between(
-                prev_conn, tier_conn, query, prev_ts, sizes)
+            # Each side at its own resources: Es = what the previous run had (its
+            # 1/share split), Ef = what this tier's run will have (1/share for the
+            # larger tier's L1..L5, the whole budget for the full data).
+            tier_share = (1 if tier["is_full"] else
+                          len(_stddev.replica_paths(_stddev._LARGE_REPLICAS_ENV)) + 1)
+            est, est_spill = _estimate_exec_tiers(
+                prev_conn, tier_conn, query, prev_ts, sizes,
+                _tier_resources(prev_conn, memory_limit, threads, prev_share),
+                _tier_resources(tier_conn, memory_limit, threads, tier_share))
             proceed = _sample._ask_proceed(
                 f"Elapsed on {prev_name}: {_sample._fmt_dur(prev_ts)}. Estimated time on "
                 f"{named}: {_sample._fmt_est(est)}"
@@ -588,6 +642,7 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
                 next_prev_name = "the estimation on the larger sample"
             prev_conn, prev_ts, prev_df = tier_conn, tier_dur, tier_df
             prev_sidecar, prev_name = tier["sidecar"], next_prev_name
+            prev_share = tier_share
         return _sample._ExecResult(prev_df)
     finally:
         _restore_primary()

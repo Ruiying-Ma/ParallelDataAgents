@@ -54,14 +54,20 @@ def _contexts(sample_conn, sizes, budget):
 
 
 def estimate_exec_time(sample_conn, full_conn, sql, ts, sizes, budget,
-                       full_sql=None):
+                       full_sql=None, budget_f=None, threads_s=None,
+                       threads_f=None):
     """Full-data time for a standalone query: ``(tf, spilled)`` with
     ``tf = ts * Ef / Es``. ``spilled`` is True if the FULL plan overflows M on any
     breaker. ``(None, False)`` on any failure (missing NDV, degenerate cost).
 
     ``full_sql`` (optional): the statement to cost on the Ef side when it differs
     from what ran on the Es side (e.g. a 100k vs 10k reservoir sub-sample);
-    default = ``sql`` (unchanged behavior)."""
+    default = ``sql`` (unchanged behavior).
+
+    Per-side resources (optional): ``budget`` / ``threads_s`` are what the Es run
+    actually had, ``budget_f`` / ``threads_f`` what the Ef run will have (e.g. a
+    sample run at 1/5 of the budget vs the full run at the whole budget). Each
+    defaults to the shared ``budget`` / the sample connection's thread count."""
     if sizes is None or not sizes.get("full_ndv"):
         return None, False
     try:
@@ -69,9 +75,12 @@ def estimate_exec_time(sample_conn, full_conn, sql, ts, sizes, budget,
         dcol = plan.distinct_agg_column(sample_conn, sql)
         wmap, ndv_s, ndv_f, rows_s, rows_f, p = _contexts(
             sample_conn, sizes, budget)
-        ctx_s = Context(ndv_s, wmap, rows_s, budget, p, group_cols=gcols,
+        p_s = max(int(threads_s), 1) if threads_s else p
+        p_f = max(int(threads_f), 1) if threads_f else p
+        b_f = budget_f if budget_f is not None else budget
+        ctx_s = Context(ndv_s, wmap, rows_s, budget, p_s, group_cols=gcols,
                         dcol=dcol, dcol_ndv=(ndv_s.get(dcol, 0) if dcol else 0))
-        ctx_f = Context(ndv_f, wmap, rows_f, budget, p, group_cols=gcols,
+        ctx_f = Context(ndv_f, wmap, rows_f, b_f, p_f, group_cols=gcols,
                         dcol=dcol, dcol_ndv=(ndv_f.get(dcol, 0) if dcol else 0))
         es, _ = plan_estimate(plan.explain_tree(sample_conn, sql), ctx_s)
         ef, ef_ops = plan_estimate(
