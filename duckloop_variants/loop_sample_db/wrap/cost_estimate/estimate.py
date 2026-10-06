@@ -164,7 +164,10 @@ def estimate_loop_time(sample_conn, full_conn, parts, survivor_idx, per_q,
                     plan.explain_tree(full_conn, qp_f))
                 es_q, _ = plan_estimate(q_tree_s, ctx_s)
                 ef_q, ef_ops = plan_estimate(q_tree_f, ctx_f)
-                if ef_ops & {"agg", "sort"}:
+                # q_tree_f is the query's OWN sub-plan (the CTE body was cut out
+                # by extract_query_from_cte_plan), so any breaker that spills
+                # here -- agg, join, sort or materialize -- is a query-phase spill.
+                if ef_ops:
                     query_spill = True
                 if (es_q > 0 and math.isfinite(es_q) and math.isfinite(ef_q)):
                     scales.append(ef_q / es_q)
