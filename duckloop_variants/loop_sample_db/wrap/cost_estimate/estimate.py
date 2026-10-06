@@ -53,10 +53,15 @@ def _contexts(sample_conn, sizes, budget):
     return wmap, ndv_s, ndv_f, rows_s, rows_f, p
 
 
-def estimate_exec_time(sample_conn, full_conn, sql, ts, sizes, budget):
+def estimate_exec_time(sample_conn, full_conn, sql, ts, sizes, budget,
+                       full_sql=None):
     """Full-data time for a standalone query: ``(tf, spilled)`` with
     ``tf = ts * Ef / Es``. ``spilled`` is True if the FULL plan overflows M on any
-    breaker. ``(None, False)`` on any failure (missing NDV, degenerate cost)."""
+    breaker. ``(None, False)`` on any failure (missing NDV, degenerate cost).
+
+    ``full_sql`` (optional): the statement to cost on the Ef side when it differs
+    from what ran on the Es side (e.g. a 100k vs 10k reservoir sub-sample);
+    default = ``sql`` (unchanged behavior)."""
     if sizes is None or not sizes.get("full_ndv"):
         return None, False
     try:
@@ -69,7 +74,8 @@ def estimate_exec_time(sample_conn, full_conn, sql, ts, sizes, budget):
         ctx_f = Context(ndv_f, wmap, rows_f, budget, p, group_cols=gcols,
                         dcol=dcol, dcol_ndv=(ndv_f.get(dcol, 0) if dcol else 0))
         es, _ = plan_estimate(plan.explain_tree(sample_conn, sql), ctx_s)
-        ef, ef_ops = plan_estimate(plan.explain_tree(full_conn, sql), ctx_f)
+        ef, ef_ops = plan_estimate(
+            plan.explain_tree(full_conn, full_sql or sql), ctx_f)
     except Exception:
         return None, False
     if not (es > 0 and ef > 0 and math.isfinite(es) and math.isfinite(ef)):
@@ -81,7 +87,8 @@ def estimate_exec_time(sample_conn, full_conn, sql, ts, sizes, budget):
 
 
 def estimate_loop_time(sample_conn, full_conn, parts, survivor_idx, per_q,
-                       cte_name, cte_body, mat_dur, sizes, budget):
+                       cte_name, cte_body, mat_dur, sizes, budget,
+                       query_body_s=None, query_body_f=None):
     """Two-phase materialize-then-loop estimate, in the simple model.
 
     Returns ``(total, est_mat, est_query, mat_spill, query_spill)`` — three time
@@ -98,7 +105,12 @@ def estimate_loop_time(sample_conn, full_conn, parts, survivor_idx, per_q,
     DISABLED (so ``q`` is a clean subtree that scans ``base`` via CTE_SCAN),
     extract ``q``'s sub-plan, and take its full/sample scale
     ``a_q = Ef_q / Es_q``. The mean scale times the survivors' total sample query
-    time is ``est_query``. The disabled optimizers are restored afterward."""
+    time is ``est_query``. The disabled optimizers are restored afterward.
+
+    ``query_body_s`` / ``query_body_f`` (optional): the terminal CTE body the LOOP
+    actually reads on each side (e.g. reservoir-sub-sampled to 10k / 100k rows).
+    Phase 1 always costs the full ``cte_body``; phase 2 uses these when given,
+    else ``cte_body`` (unchanged behavior)."""
     if sizes is None or not sizes.get("full_ndv"):
         return None, None, None, False, False
     try:
@@ -127,7 +139,8 @@ def estimate_loop_time(sample_conn, full_conn, parts, survivor_idx, per_q,
             plan.set_disabled_optimizers(full_conn, plan.CTE_DISABLE)
             for i in costed:
                 q = parts[i]
-                qp = f'WITH "{cte_name}" AS ({cte_body}) {q}'
+                qp_s = f'WITH "{cte_name}" AS ({query_body_s or cte_body}) {q}'
+                qp_f = f'WITH "{cte_name}" AS ({query_body_f or cte_body}) {q}'
                 gcols = plan.group_columns(sample_conn, q)
                 dcol = plan.distinct_agg_column(sample_conn, q)
                 ctx_s = Context(ndv_s, wmap, rows_s, budget, p, group_cols=gcols,
@@ -137,9 +150,9 @@ def estimate_loop_time(sample_conn, full_conn, parts, survivor_idx, per_q,
                                 dcol=dcol,
                                 dcol_ndv=(ndv_f.get(dcol, 0) if dcol else 0))
                 q_tree_s = plan.extract_query_from_cte_plan(
-                    plan.explain_tree(sample_conn, qp))
+                    plan.explain_tree(sample_conn, qp_s))
                 q_tree_f = plan.extract_query_from_cte_plan(
-                    plan.explain_tree(full_conn, qp))
+                    plan.explain_tree(full_conn, qp_f))
                 es_q, _ = plan_estimate(q_tree_s, ctx_s)
                 ef_q, ef_ops = plan_estimate(q_tree_f, ctx_f)
                 if ef_ops & {"agg", "sort"}:
