@@ -171,6 +171,67 @@ def place_replicas(task: str, sf, out_name: str, ratio, minr, maxr, dst_dir,
     return placed
 
 
+# ── per-table flat-N samples (wrap_pool_pertable variant) ─────────────────────
+# Reservoir 100k-rows-per-table ("pertable100k") and 1M-rows-per-table
+# ("pertable1m") samples built by test_cte_sampling/build_pertable_sample.py and
+# cached directly under cache_dir as:
+#     db.sample.pertable100k.rep{0..4}.duckdb   (rep0 = primary S1; +.sizes.json)
+#     db.sample.pertable1m.duckdb               (plain = primary L1; +.sizes.json)
+#     db.sample.pertable1m.rep{1..4}.duckdb     (large replicas L2..L5; +.sizes.json)
+def pertable_files(task: str, sf, kind: str):
+    """``(primary_path_or_None, [replica_paths])`` for the cached pertable samples
+    of ``kind`` (``"100k"`` or ``"1m"``). The primary is S1/L1; replicas are the
+    remaining draws. ``.sizes.json`` sidecars are excluded from the lists."""
+    d = cache_dir(task, sf)
+    if str(kind) == "100k":
+        primary = d / "db.sample.pertable100k.rep0.duckdb"
+        reps = [p for p in sorted(d.glob("db.sample.pertable100k.rep*.duckdb"))
+                if p.name != primary.name]
+    elif str(kind) == "1m":
+        primary = d / "db.sample.pertable1m.duckdb"
+        reps = list(sorted(d.glob("db.sample.pertable1m.rep*.duckdb")))
+    else:
+        raise ValueError(f"unknown pertable kind {kind!r} (expected '100k' or '1m')")
+    return (primary if primary.is_file() else None), reps
+
+
+def place_pertable_sample(task: str, sf, kind: str, dst) -> bool:
+    """Copy the cached pertable primary (+ its ``.sizes.json`` sidecar) to ``dst``
+    (writable copy). Returns True if a primary was found and placed."""
+    primary, _ = pertable_files(task, sf, kind)
+    if primary is None:
+        return False
+    dst = Path(dst)
+    if dst.exists():
+        dst.unlink()
+    shutil.copy2(str(primary), str(dst))
+    sc = Path(str(primary) + ".sizes.json")
+    if sc.is_file():
+        sc_dst = Path(str(dst) + ".sizes.json")
+        if sc_dst.exists():
+            sc_dst.unlink()
+        shutil.copy2(str(sc), str(sc_dst))
+    return True
+
+
+def place_pertable_replicas(task: str, sf, kind: str, dst_dir,
+                            dst_prefix: str = "db.sample.rep") -> list:
+    """Copy each cached pertable replica of ``kind`` into ``dst_dir`` as
+    ``<dst_prefix><i>.duckdb`` (writable copies). Default prefix is the small-sample
+    ``db.sample.rep``; pass ``db.sample.large.rep`` for the larger-sample replicas.
+    Returns the list of placed destination paths (``[]`` if none)."""
+    _, reps = pertable_files(task, sf, kind)
+    dst_dir = Path(dst_dir)
+    placed = []
+    for i, src in enumerate(reps, 1):
+        dst = dst_dir / f"{dst_prefix}{i}.duckdb"
+        if dst.exists():
+            dst.unlink()
+        shutil.copy2(str(src), str(dst))
+        placed.append(dst)
+    return placed
+
+
 def write_manifest(task: str, sf, data: dict) -> None:
     d = cache_dir(task, sf)
     d.mkdir(parents=True, exist_ok=True)

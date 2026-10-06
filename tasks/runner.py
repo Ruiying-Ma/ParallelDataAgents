@@ -178,7 +178,7 @@ _DUCKLOOP_PRIMITIVES: dict[str, Path] = {}
 #     ships its own ``__init__.py`` (overriding the base one) plus a
 #     ``sitecustomize.py`` dropped in the project root, so that even a bare
 #     ``import duckdb`` resolves to the wrapper (see ``duckloop_agent_env``).
-DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap", "wrap_pool")
+DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap", "wrap_pool", "wrap_pool_pertable")
 
 # The variant-specific files that override / extend the base ``duckloop/``
 # skeleton (``_DUCKLOOP_ALWAYS_FILES`` above), plus its README. NOTE: the sample
@@ -230,11 +230,23 @@ _WRAP_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_large.md"
 # pass); fall back to the wrap READMEs if a wrap_pool one is missing.
 _WRAP_POOL_README_SMALL = REPO_ROOT / "duckloop_readmes" / "wrap_pool_small.md"
 _WRAP_POOL_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_large.md"
+# ``wrap_pool_pertable`` is ``wrap_pool`` backed by the per-table flat-N samples
+# (pertable100k S1..S5 / pertable1m L1..L5). It overlays its own __init__.py (adds
+# the _pertable import hook), _pertable.py (equal-budget execute + reservoir
+# sub-sampled loop + apples-to-apples stddev), and _stddev.py (share= override +
+# sub-sampled replica runner) ON TOP of the wrap_pool overlay; every other file is
+# reused from wrap_pool. sf100-only.
+_WRAP_POOL_PERTABLE_DIR = (
+    REPO_ROOT / "duckloop_variants" / "loop_sample_db" / "wrap_pool_pertable"
+)
+_WRAP_POOL_PERTABLE_OVERLAY = ("__init__.py", "_pertable.py", "_stddev.py")
+_WRAP_POOL_PERTABLE_README_SMALL = REPO_ROOT / "duckloop_readmes" / "wrap_pool_pertable_small.md"
+_WRAP_POOL_PERTABLE_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_pertable_large.md"
 
 # Variants whose agent process must run with the project dir on PYTHONPATH so
 # the shipped ``sitecustomize.py`` is imported at interpreter startup (before
 # any agent code) and rebinds ``import duckdb`` to the wrapper.
-_PYTHONPATH_VARIANTS = ("wrap", "wrap_pool")
+_PYTHONPATH_VARIANTS = ("wrap", "wrap_pool", "wrap_pool_pertable")
 
 # One sentence tying the task to the duckloop manual. The manual is inlined into
 # the user prompt (below this connector) by build_agent_prompt, so the connector
@@ -694,7 +706,7 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
     if variant not in DUCKLOOP_VARIANTS:
         raise ValueError(f"unknown duckloop variant: {variant!r}")
 
-    if variant in ("wrap", "wrap_pool"):
+    if variant in ("wrap", "wrap_pool", "wrap_pool_pertable"):
         _setup_wrap_variant(folder, variant=variant, sample_ratio=sample_ratio,
                             min_rows=min_rows, max_rows=max_rows, sf=sf,
                             ratio_large=ratio_large,
@@ -788,12 +800,25 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         shutil.copy2(src_root / name, dst / name)
     for name in _WRAP_FILES:
         shutil.copy2(_WRAP_DIR / name, dst / name)
-    # wrap_pool: overlay its own _sample.py on top of the assembled wrap package
-    # (regular in-memory prefix table + worker pool for the sample passes).
-    if variant == "wrap_pool":
+    # wrap_pool (and its pertable variant): overlay wrap_pool's files on top of the
+    # assembled wrap package (regular in-memory prefix table + worker pool).
+    if variant in ("wrap_pool", "wrap_pool_pertable"):
         for name in _WRAP_POOL_OVERLAY:
             shutil.copy2(_WRAP_POOL_DIR / name, dst / name)
         print(f"[duckloop] overlaid wrap_pool files {list(_WRAP_POOL_OVERLAY)} -> {dst}")
+    # wrap_pool_pertable: overlay its own __init__/_pertable/_stddev ON TOP of
+    # wrap_pool (equal-budget execute + reservoir sub-sampled loop). Every other
+    # file (_sample.py, _loop.py, _render.py, ...) is reused from wrap_pool.
+    if variant == "wrap_pool_pertable":
+        for name in _WRAP_POOL_PERTABLE_OVERLAY:
+            shutil.copy2(_WRAP_POOL_PERTABLE_DIR / name, dst / name)
+        # pertable's loop estimate uses the cost_estimate package (a subdirectory,
+        # not in the flat _WRAP_FILES list).
+        shutil.copytree(_WRAP_DIR / "cost_estimate", dst / "cost_estimate",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                        dirs_exist_ok=True)
+        print(f"[duckloop] overlaid wrap_pool_pertable files "
+              f"{list(_WRAP_POOL_PERTABLE_OVERLAY)} -> {dst}")
     shutil.copy2(_WRAP_SITECUSTOMIZE, folder / "sitecustomize.py")
     print(f"[duckloop] assembled {variant} package -> {dst} (outside agent cwd {work})")
 
@@ -807,8 +832,10 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     if not db.is_file():
         raise FileNotFoundError(f"{db} not found; cannot build the sample database")
     task_name = resolve_task_name(folder)
+    # wrap_pool_pertable places prebuilt cached pertable samples — it never invokes
+    # a per-task builder, so a missing builder must not be fatal for it.
     builder = _load_task_sample_db(task_name) if task_name else None
-    if builder is None or not hasattr(builder, "build"):
+    if variant != "wrap_pool_pertable" and (builder is None or not hasattr(builder, "build")):
         raise ValueError(
             f"no per-task sample_db builder for task {task_name!r} (folder "
             f"{folder.name!r}). Add tasks/{task_name}/_sample_db.py exposing "
@@ -823,7 +850,7 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     # a hidden work/.sample/ keeps it writable in place (no "Read-only file system"
     # error) while staying out of the agent's way. wrap (read-only sample, never
     # written) keeps it at the <folder> root, outside work/.
-    sample_dir = (work / ".sample") if variant == "wrap_pool" else folder
+    sample_dir = (work / ".sample") if variant in ("wrap_pool", "wrap_pool_pertable") else folder
     sample_dir.mkdir(parents=True, exist_ok=True)
 
     # Persistent sample cache (survives paragent_projects cleanup + reboots), so a
@@ -876,49 +903,91 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         rl = ratio_large if ratio_large is not None else sample_ratio * 10
         ml = min_rows_large if min_rows_large is not None else min_rows * 10
         xl = max_rows_large if max_rows_large is not None else max_rows * 10
-        print(f"[duckloop] sf={sf} >= 100: building two samples (larger first)")
-        _build_and_place("db.sample.large.duckdb", rl, ml, xl)
-    _build_and_place("db.sample.duckdb", sample_ratio, min_rows, max_rows)
 
-    # wrap_pool stddev feature: stage the REPLICATE small samples (built with the
-    # same method+params, differing only by the random draw; see
-    # parallel_vms/make_var_samples.py) beside the primary so the wrapper can
-    # report the result's standard deviation across samples before the
-    # small-sample-pass proceed prompt. Only for wrap_pool, and only when reps for
-    # THIS sample's exact params are cached (else a silent no-op — the wrapper
-    # stays dormant). Copied read-only; the cache is never modified.
-    if variant == "wrap_pool" and _dbcache is not None:
-        try:
-            _reps = _dbcache.place_replicas(
-                _ctask, sf, "db.sample.duckdb",
-                sample_ratio, min_rows, max_rows, sample_dir)
-            if _reps:
-                print(f"[duckloop] staged {len(_reps)} replicate small sample(s) "
-                      f"for cross-sample stddev -> {sample_dir}")
-        except Exception as e:
-            print(f"[duckloop] replica staging skipped ({e})")
+    if variant == "wrap_pool_pertable":
+        # No building: the per-table flat-N samples are prebuilt + cached
+        # (test_cte_sampling/build_pertable_sample.py). Place them under the names
+        # the wrapper expects — pertable100k rep0 -> db.sample.duckdb (S1), rep1..4
+        # -> db.sample.rep*.duckdb (S2..S5); pertable1m plain -> db.sample.large.duckdb
+        # (L1), rep1..4 -> db.sample.large.rep*.duckdb (L2..L5) — plus their sidecars.
+        if not two_sample:
+            raise ValueError(
+                "wrap_pool_pertable requires sf>=100 (the pertable100k / pertable1m "
+                "samples exist only at sf100).")
+        if _dbcache is None:
+            raise RuntimeError("wrap_pool_pertable needs tasks/_db_cache.py to locate "
+                               "the cached pertable samples.")
+        if not _dbcache.place_pertable_sample(_ctask, sf, "1m",
+                                              sample_dir / "db.sample.large.duckdb"):
+            raise FileNotFoundError(
+                f"no cached pertable1m primary (db.sample.pertable1m.duckdb) for "
+                f"task {_ctask!r} sf{sf}; build it with "
+                f"test_cte_sampling/build_pertable_sample.py.")
+        if not _dbcache.place_pertable_sample(_ctask, sf, "100k",
+                                              sample_dir / "db.sample.duckdb"):
+            raise FileNotFoundError(
+                f"no cached pertable100k primary (db.sample.pertable100k.rep0.duckdb) "
+                f"for task {_ctask!r} sf{sf}; build it with "
+                f"test_cte_sampling/build_pertable_sample.py.")
+        _sreps = _dbcache.place_pertable_replicas(
+            _ctask, sf, "100k", sample_dir, dst_prefix="db.sample.rep")
+        _lreps = _dbcache.place_pertable_replicas(
+            _ctask, sf, "1m", sample_dir, dst_prefix="db.sample.large.rep")
+        print(f"[duckloop] wrap_pool_pertable: placed pertable100k primary + "
+              f"{len(_sreps)} replica(s) and pertable1m primary + {len(_lreps)} "
+              f"replica(s) -> {sample_dir}")
+    else:
+        if two_sample:
+            print(f"[duckloop] sf={sf} >= 100: building two samples (larger first)")
+            _build_and_place("db.sample.large.duckdb", rl, ml, xl)
+        _build_and_place("db.sample.duckdb", sample_ratio, min_rows, max_rows)
 
-    # wrap_pool stddev feature (larger-sample pass, sf>=100 only): stage the
-    # REPLICATE LARGER samples as db.sample.large.rep*.duckdb so the wrapper can
-    # report the result's stddev across larger samples on the larger-sample pass.
-    # No-op when reps for the large params aren't cached; cache never modified.
-    if variant == "wrap_pool" and _dbcache is not None and two_sample:
-        try:
-            _lreps = _dbcache.place_replicas(
-                _ctask, sf, "db.sample.large.duckdb",
-                rl, ml, xl, sample_dir, dst_prefix="db.sample.large.rep")
-            if _lreps:
-                print(f"[duckloop] staged {len(_lreps)} replicate LARGER sample(s) "
-                      f"for cross-sample stddev -> {sample_dir}")
-        except Exception as e:
-            print(f"[duckloop] large-replica staging skipped ({e})")
+        # wrap_pool stddev feature: stage the REPLICATE small samples (built with the
+        # same method+params, differing only by the random draw; see
+        # parallel_vms/make_var_samples.py) beside the primary so the wrapper can
+        # report the result's standard deviation across samples before the
+        # small-sample-pass proceed prompt. Only for wrap_pool, and only when reps for
+        # THIS sample's exact params are cached (else a silent no-op — the wrapper
+        # stays dormant). Copied read-only; the cache is never modified.
+        if variant == "wrap_pool" and _dbcache is not None:
+            try:
+                _reps = _dbcache.place_replicas(
+                    _ctask, sf, "db.sample.duckdb",
+                    sample_ratio, min_rows, max_rows, sample_dir)
+                if _reps:
+                    print(f"[duckloop] staged {len(_reps)} replicate small sample(s) "
+                          f"for cross-sample stddev -> {sample_dir}")
+            except Exception as e:
+                print(f"[duckloop] replica staging skipped ({e})")
+
+        # wrap_pool stddev feature (larger-sample pass, sf>=100 only): stage the
+        # REPLICATE LARGER samples as db.sample.large.rep*.duckdb so the wrapper can
+        # report the result's stddev across larger samples on the larger-sample pass.
+        # No-op when reps for the large params aren't cached; cache never modified.
+        if variant == "wrap_pool" and _dbcache is not None and two_sample:
+            try:
+                _lreps = _dbcache.place_replicas(
+                    _ctask, sf, "db.sample.large.duckdb",
+                    rl, ml, xl, sample_dir, dst_prefix="db.sample.large.rep")
+                if _lreps:
+                    print(f"[duckloop] staged {len(_lreps)} replicate LARGER sample(s) "
+                          f"for cross-sample stddev -> {sample_dir}")
+            except Exception as e:
+                print(f"[duckloop] large-replica staging skipped ({e})")
 
     # 4. Append the README to work/task.md — the three-tier (large) manual for
     #    the two-sample sf>=100 layout, else the two-tier (small) manual.
     task_md = work / "task.md"
     if not task_md.is_file():
         raise FileNotFoundError(f"{task_md} not found; cannot append the duckloop README")
-    if variant == "wrap_pool":
+    if variant == "wrap_pool_pertable":
+        # Prefer the variant's own README; fall back to wrap_pool's, then wrap's.
+        readme_path = _WRAP_POOL_PERTABLE_README_LARGE if two_sample else _WRAP_POOL_PERTABLE_README_SMALL
+        if not readme_path.is_file():
+            readme_path = _WRAP_POOL_README_LARGE if two_sample else _WRAP_POOL_README_SMALL
+        if not readme_path.is_file():
+            readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
+    elif variant == "wrap_pool":
         readme_path = _WRAP_POOL_README_LARGE if two_sample else _WRAP_POOL_README_SMALL
         if not readme_path.is_file():   # fall back to the wrap README if absent
             readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
@@ -1510,7 +1579,7 @@ def run_task(
         # wrapper — so its connector says "the interface" instead. The manual is
         # inlined into the prompt right after this connector by build_agent_prompt,
         # so every connector points "described below".
-        if args.duckloop in ("wrap", "wrap_pool"):
+        if args.duckloop in ("wrap", "wrap_pool", "wrap_pool_pertable"):
             connector = "To be efficient, you must use the interface described below."
             if args.vanilla_prompt == "cmpr_budg" and time_limit:
                 connector = (
