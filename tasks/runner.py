@@ -178,7 +178,8 @@ _DUCKLOOP_PRIMITIVES: dict[str, Path] = {}
 #     ships its own ``__init__.py`` (overriding the base one) plus a
 #     ``sitecustomize.py`` dropped in the project root, so that even a bare
 #     ``import duckdb`` resolves to the wrapper (see ``duckloop_agent_env``).
-DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap", "wrap_pool", "wrap_pool_pertable")
+DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap", "wrap_pool", "wrap_pool_pertable",
+                     "wrap_pool_noprefix", "wrap_pool_pertable_noprefix")
 
 # The variant-specific files that override / extend the base ``duckloop/``
 # skeleton (``_DUCKLOOP_ALWAYS_FILES`` above), plus its README. NOTE: the sample
@@ -230,6 +231,22 @@ _WRAP_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_large.md"
 # pass); fall back to the wrap READMEs if a wrap_pool one is missing.
 _WRAP_POOL_README_SMALL = REPO_ROOT / "duckloop_readmes" / "wrap_pool_small.md"
 _WRAP_POOL_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_large.md"
+# ``*_noprefix`` variants (wrap_pool_noprefix / wrap_pool_pertable_noprefix) behave
+# EXACTLY like their base but ship a README that never mentions the ``prefix``
+# parameter — so the agent never learns it exists and every con.loop runs with the
+# default empty prefix. sf100-only (only the large no-prefix manual exists).
+_WRAP_POOL_LARGE_NOPREFIX = REPO_ROOT / "duckloop_readmes" / "wrap_pool_large_noprefix.md"
+_NOPREFIX_SUFFIX = "_noprefix"
+
+
+def _base_variant(v):
+    """Strip the ``_noprefix`` suffix so a ``*_noprefix`` variant drives the same
+    behavior (assembly / samples / layout) as its base; the full name is kept only
+    for the README choice and the trial name."""
+    if v and v.endswith(_NOPREFIX_SUFFIX):
+        return v[: -len(_NOPREFIX_SUFFIX)]
+    return v
+
 # ``wrap_pool_pertable`` is ``wrap_pool`` backed by the per-table flat-N samples
 # (pertable100k S1..S5 / pertable1m L1..L5). It overlays its own __init__.py (adds
 # the _pertable import hook), _pertable.py (equal-budget execute + reservoir
@@ -246,7 +263,8 @@ _WRAP_POOL_PERTABLE_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_p
 # Variants whose agent process must run with the project dir on PYTHONPATH so
 # the shipped ``sitecustomize.py`` is imported at interpreter startup (before
 # any agent code) and rebinds ``import duckdb`` to the wrapper.
-_PYTHONPATH_VARIANTS = ("wrap", "wrap_pool", "wrap_pool_pertable")
+_PYTHONPATH_VARIANTS = ("wrap", "wrap_pool", "wrap_pool_pertable",
+                        "wrap_pool_noprefix", "wrap_pool_pertable_noprefix")
 
 # One sentence tying the task to the duckloop manual. The manual is inlined into
 # the user prompt (below this connector) by build_agent_prompt, so the connector
@@ -706,7 +724,7 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
     if variant not in DUCKLOOP_VARIANTS:
         raise ValueError(f"unknown duckloop variant: {variant!r}")
 
-    if variant in ("wrap", "wrap_pool", "wrap_pool_pertable"):
+    if _base_variant(variant) in ("wrap", "wrap_pool", "wrap_pool_pertable"):
         _setup_wrap_variant(folder, variant=variant, sample_ratio=sample_ratio,
                             min_rows=min_rows, max_rows=max_rows, sf=sf,
                             ratio_large=ratio_large,
@@ -775,6 +793,11 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     ``work/`` is on the agent's ``cwd``; ``<folder>`` is on its ``PYTHONPATH``
     (so ``import duckloop`` / the ``duckdb`` shim resolve) but is otherwise
     invisible to it and — under the workspace-write sandbox — unwritable."""
+    # ``*_noprefix`` variants behave identically to their base — normalize the name
+    # for all the assembly / sample / layout branches below, and remember to ship
+    # the no-prefix README instead of the base one.
+    _noprefix = str(variant).endswith(_NOPREFIX_SUFFIX)
+    variant = _base_variant(variant)
     work = folder / "work"
     work.mkdir(parents=True, exist_ok=True)
 
@@ -980,7 +1003,15 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     task_md = work / "task.md"
     if not task_md.is_file():
         raise FileNotFoundError(f"{task_md} not found; cannot append the duckloop README")
-    if variant == "wrap_pool_pertable":
+    if _noprefix:
+        # No-prefix manual (never mentions the prefix parameter). Only the large
+        # (sf>=100) no-prefix README exists; fall back to the base READMEs if absent.
+        readme_path = _WRAP_POOL_LARGE_NOPREFIX
+        if not readme_path.is_file():
+            readme_path = _WRAP_POOL_README_LARGE if two_sample else _WRAP_POOL_README_SMALL
+        if not readme_path.is_file():
+            readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
+    elif variant == "wrap_pool_pertable":
         # Prefer the variant's own README; fall back to wrap_pool's, then wrap's.
         readme_path = _WRAP_POOL_PERTABLE_README_LARGE if two_sample else _WRAP_POOL_PERTABLE_README_SMALL
         if not readme_path.is_file():
@@ -1579,7 +1610,7 @@ def run_task(
         # wrapper — so its connector says "the interface" instead. The manual is
         # inlined into the prompt right after this connector by build_agent_prompt,
         # so every connector points "described below".
-        if args.duckloop in ("wrap", "wrap_pool", "wrap_pool_pertable"):
+        if _base_variant(args.duckloop) in ("wrap", "wrap_pool", "wrap_pool_pertable"):
             connector = "To be efficient, you must use the interface described below."
             if args.vanilla_prompt == "cmpr_budg" and time_limit:
                 connector = (
