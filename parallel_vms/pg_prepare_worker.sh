@@ -10,6 +10,8 @@
 #        - SELECT on all base tables (USAGE on schema public);
 #        - CREATE on the database (per-call scratch schemas) only on full / s1 / l1;
 #        - TEMP is left as is (PUBLIC default);
+#      (the grant session turns default_transaction_read_only off for itself:
+#      the replica databases s2..s5 / l2..l5 have it on, which stays as is);
 #      plus role settings: client_connection_check_interval = 1s (a query whose
 #      client died stops), idle_in_transaction_session_timeout = 10min;
 #   3. checks that unattended upgrades are disabled (they once restarted
@@ -48,6 +50,7 @@ echo \"tier databases: \$(echo \$DBS | wc -w)\"
 for db in \$DBS; do
   case \"\$db\" in *_full|*_s1|*_l1) create=GRANT; dir=TO;; *) create=REVOKE; dir=FROM;; esac
   sudo -u postgres psql -XAtq -v ON_ERROR_STOP=1 -d \"\$db\" \
+    -c \"SET default_transaction_read_only = off\" \
     -c \"REVOKE CONNECT ON DATABASE \\\"\$db\\\" FROM PUBLIC\" \
     -c \"GRANT CONNECT ON DATABASE \\\"\$db\\\" TO duckloop\" \
     -c \"\$create CREATE ON DATABASE \\\"\$db\\\" \$dir duckloop\" \
