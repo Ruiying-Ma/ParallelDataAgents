@@ -241,8 +241,7 @@
       "i_units": "prd_units",
       "i_container": "prd_container",
       "i_manager_id": "prd_manager_id",
-      "i_product_name": "prd_product_name",
-      "i_warranty_months": "prd_warranty_months"
+      "i_product_name": "prd_product_name"
     }
   },
   "promotion": {
@@ -359,7 +358,8 @@
       "ss_quantity": "ptx_quantity",
       "ss_wholesale_cost": "ptx_wholesale_cost",
       "ss_sales_price": "ptx_sales_price",
-      "ss_coupon_amt": "ptx_coupon_amt"
+      "ss_coupon_amt": "ptx_coupon_amt",
+      "ss_extended_warranty_months": "ptx_extended_warranty_months"
     }
   },
   "time_dim": {
