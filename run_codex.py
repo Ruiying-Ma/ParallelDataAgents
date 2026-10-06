@@ -74,6 +74,8 @@ from run_claude import (
     resolve_trials_dir,
     setup_duckloop_variant,
 )
+# wrap_pool_pertable_pg (PostgreSQL) hooks; tasks/ is on sys.path via run_claude.
+from runner import adapt_agent_prompt, pg_cleanup  # noqa: E402
 
 REPO_ROOT = Path(__file__).parent
 TRACES_DIR = REPO_ROOT / "traces"
@@ -276,6 +278,11 @@ def archive_run_codex(folder: Path, trace_src: Path, final_response, run_name: s
     """
     folder = folder.resolve()
 
+    # wrap_pool_pertable_pg: stop the trial's PostgreSQL queries (a killed agent
+    # leaves them running in the server) and drop leftover scratch schemas.
+    # No-op for every other run.
+    pg_cleanup(folder)
+
     # Fold the wrap layout's sandbox-written loop log (work/.loop_events.jsonl)
     # into <folder>/duckloop_events.jsonl before archiving. No-op otherwise.
     fold_wrap_loop_events(folder)
@@ -442,7 +449,7 @@ def main():
     # already includes the read-confinement access note and the always-on 24GB
     # DuckDB memory note. --python-only and --sf are accepted for backward
     # compatibility but no longer alter the prompt.
-    prompt = build_agent_prompt(folder)
+    prompt = adapt_agent_prompt(folder, build_agent_prompt(folder))
 
     TRACES_DIR.mkdir(exist_ok=True)
     out_file = TRACES_DIR / f"{args.name}.jsonl"

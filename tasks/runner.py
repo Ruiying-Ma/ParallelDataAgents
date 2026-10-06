@@ -1248,6 +1248,45 @@ def _pg_agent_env(parent, marker) -> dict:
     return env
 
 
+def adapt_agent_prompt(folder, prompt: str) -> str:
+    """The shared AGENT_PROMPT tells the agent to set DuckDB's memory_limit; a
+    ``wrap_pool_pertable_pg`` run says the same for psycopg.connect instead.
+    Unchanged for every other run."""
+    if _pg_marker(Path(folder).resolve()) is None:
+        return prompt
+    old = "set DuckDB's memory_limit in your DuckDB calls"
+    if old not in prompt:
+        raise ValueError("adapt_agent_prompt: the DuckDB memory note was not found")
+    return prompt.replace(old, "set memory_limit in your psycopg.connect calls")
+
+
+def pg_cleanup(folder) -> None:
+    """After a ``wrap_pool_pertable_pg`` run: terminate the trial's PostgreSQL
+    backends (they are children of the postmaster, not of the agent, so a killed
+    agent leaves its queries running) and drop scratch schemas left by a killed
+    process. No-op for other runs; best-effort, never fatal."""
+    marker = _pg_marker(Path(folder).resolve())
+    if marker is None:
+        return
+    try:
+        with _pg_connect("postgres") as c:
+            n = c.execute("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity "
+                          "WHERE application_name = %s", [marker["appname"]]).fetchone()[0]
+        print(f"[pgloop] terminated {n} PostgreSQL backend(s) of this trial")
+        for db in (marker["small"][0], marker["large"][0], marker["full"]):
+            with _pg_connect(db) as c:
+                live = {r[0] for r in c.execute("SELECT pid FROM pg_stat_activity").fetchall()}
+                for (nm,) in c.execute(
+                        "SELECT nspname FROM pg_namespace "
+                        "WHERE nspname LIKE 'duckloop\\_scratch\\_%'").fetchall():
+                    pid = nm.split("_")[2]
+                    if pid.isdigit() and int(pid) not in live:
+                        c.execute(f'DROP SCHEMA IF EXISTS "{nm}" CASCADE')
+                        print(f"[pgloop] dropped leftover scratch schema {db}.{nm}")
+    except Exception as e:
+        print(f"[pgloop] cleanup skipped ({type(e).__name__}: {e})")
+
+
 def _is_wrap_layout(folder) -> bool:
     """True if ``folder`` is a prepared ``wrap`` layout (agent cwd is ``work/``,
     artifacts in the parent). Detected structurally — the ``work/`` subdir plus
