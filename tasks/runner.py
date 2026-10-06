@@ -1276,7 +1276,7 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
         if agent == "codex" and model == "gpt-5.5":
             return _CORRELATED_PAIRS_CODEX_GPT55_LIMITS.get(str(sf))
         return None
-    if task_name == "trend_diagnosis":
+    if task_name in ("trend_diagnosis", "trend_diagnosis_hard"):
         if agent == "codex" and model == "gpt-5.5":
             return _TREND_DIAGNOSIS_CODEX_GPT55_LIMITS.get(str(sf))
         return None
