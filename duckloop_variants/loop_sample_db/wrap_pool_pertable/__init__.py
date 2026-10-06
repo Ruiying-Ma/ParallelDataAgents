@@ -1,8 +1,8 @@
 """``duckdb``, transparently redirected onto an up-front *sample* database.
 
 wrap_pool_pertable variant: identical wiring to ``wrap_pool`` (a drop-in duckdb
-replacement backed by an up-front sample, opened read-write so the pooled loop
-can materialize a regular prefix table), EXCEPT that ``con.execute`` /
+replacement backed by an up-front sample; the sample is opened READ-ONLY and the
+pooled loop materializes its prefix into a per-call in-memory catalog), EXCEPT that ``con.execute`` /
 ``con.loop`` are re-implemented in ``_pertable`` to (a) run every sample at an
 EQUAL ceil(budget/5) rather than a full-budget primary, and (b) loop over a
 reservoir SUB-sample (10k small / 100k large) of the prefix. Importing
@@ -147,15 +147,11 @@ def connect(
     if target is None:
         conn = _duckdb.connect(*rest_args, **kwargs)
     else:
-        # wrap_pool: open the sample READ-WRITE. The pooled loop materializes a
-        # REGULAR `name` table into the sample and runs the parts on this
-        # connection's cursors (a TEMP table would be invisible to sibling
-        # cursors; a regular table needs a writable connection). The sample is a
-        # disposable per-trial copy and the loop only issues SELECTs after the one
-        # materialization, so overriding the agent's read_only is safe and — per
-        # the rw-vs-ro benchmark — cheaper than reopening a read-only handle.
-        rw_kwargs = {k: v for k, v in kwargs.items() if k != "read_only"}
-        conn = _duckdb.connect(target, *rest_args, read_only=False, **rw_kwargs)
+        # Open the base sample READ-ONLY (physically immutable). A pooled con.loop
+        # materializes its prefix into its own per-call in-memory catalog
+        # (_pertable._attach_scratch), never into this file.
+        ro_kwargs = {k: v for k, v in kwargs.items() if k != "read_only"}
+        conn = _duckdb.connect(target, *rest_args, read_only=True, **ro_kwargs)
 
     if memory_limit is not None:
         conn.execute(f"PRAGMA memory_limit='{memory_limit}'")

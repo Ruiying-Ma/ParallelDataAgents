@@ -9,9 +9,12 @@ print/finalize/trim/escalate); only the two orchestration entry points differ:
   overlapping the primary. Same for the larger tier L1..L5. The full-data tier
   keeps full budget.
 
-* ``run_passes`` (con.loop): materialize the prefix as a REGULAR table then
-  reservoir-SUB-sample the terminal CTE to 10k rows (small) / 100k rows (large)
-  and loop over that; the top-1 stddev runs on the replicas over THEIR OWN
+* ``run_passes`` (con.loop): with >1 query, materialize the prefix into a
+  per-call IN-MEMORY catalog (the base sample is read-only) then reservoir-
+  SUB-sample the terminal CTE to 10k rows (small) / 100k rows (large) and loop
+  over that via the worker pool (the larger tier has only a 1-hour safety cap per
+  query); a single query instead inlines the sub-sampled prefix (no table, no
+  pool), like wrap_pool's single-query shortcut; the top-1 stddev runs on the replicas over THEIR OWN
   same-size reservoir sub-sample (apples-to-apples), budget split across the
   replicas (÷4).
 
@@ -22,18 +25,27 @@ these versions without further wiring.
 from __future__ import annotations
 
 import contextlib
+import functools
+import threading
 import time
+import uuid
+from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import duckdb
 
-from . import _materialize, _sample, _stddev
+from . import _materialize, _sample, _stddev, cost_estimate as _ce
 
 _pd = _sample._pd
 
 # Reservoir row targets for the con.loop prefix sub-sample, per tier.
 _SMALL_SUBSAMPLE = 10_000
 _LARGE_SUBSAMPLE = 100_000
+
+# Per-query cap on the larger-sample pool. A safety net only, not a budget: the
+# small-sample pass keeps its dynamic _SMALL_PASS_LIMIT-derived limit.
+_LARGE_TIER_TIMEOUT_S = 3600.0
 
 
 # ── shared small helpers ─────────────────────────────────────────────────────
@@ -48,13 +60,11 @@ def _restore_cfg(con, memory_limit, threads):
             con.execute(f"PRAGMA threads={int(threads)}")
 
 
-def _open_rw_sample(path, threads, memory_limit):
-    """Open a (writable) sample database READ-WRITE for the pooled loop — the
-    larger-sample tier materializes a REGULAR prefix table + sub-sample, exactly
-    like the small sample, so it must be writable (``_open_full_connection`` opens
-    read-only, which is right only for the immutable full-data tier). Spilling is
-    forbidden; the progress bar is silenced."""
-    con = duckdb.connect(str(path), read_only=False)
+def _open_sample(path, threads, memory_limit):
+    """Open the larger-tier sample READ-ONLY. Its pooled prefix + sub-sample go to
+    a per-call in-memory catalog (``_attach_scratch``), never into this file.
+    Spilling is forbidden; the progress bar is silenced."""
+    con = duckdb.connect(str(path), read_only=True)
     if threads is not None:
         with contextlib.suppress(Exception):
             con.execute(f"PRAGMA threads={int(threads)}")
@@ -67,37 +77,323 @@ def _open_rw_sample(path, threads, memory_limit):
     return con
 
 
-def _subsample_terminal(conn, prefix, n_rows):
-    """After the prefix's CTE(s) are materialized as REGULAR tables, replace the
-    terminal CTE table with a reservoir sub-sample of ``n_rows`` rows (so the
-    pooled loop runs over a small, fixed-size draw of the prefix). Returns the
-    extra elapsed seconds. No-op for a non-CTE / empty prefix."""
+# ── per-call in-memory scratch catalog for the pooled prefix ────────────────
+_Scratch = namedtuple("_Scratch", "name search_path cur")
+
+
+def _attach_scratch(conn):
+    """Attach a FRESH, uniquely-named ':memory:' catalog for ONE pooled pass and
+    return it with a dedicated cursor whose search_path resolves bare names
+    scratch-first, then the (read-only) base. Unique per call so concurrent calls,
+    even on a shared DuckDB instance, never share or clobber a prefix.
+    (READ_WRITE) is mandatory: the default ':memory:' ATTACH fails on a read-only
+    primary."""
+    name = f"duckloop_scratch_{uuid.uuid4().hex[:12]}"
+    conn.execute(f"ATTACH ':memory:' AS \"{name}\" (READ_WRITE)")
+    basedb = conn.execute("SELECT current_database()").fetchone()[0]
+    sp = f'"{name}","{basedb}"'
+    cur = conn.cursor()
+    cur.execute(f"SET search_path='{sp}'")
+    return _Scratch(name, sp, cur)
+
+
+def _detach_scratch(conn, scratch):
+    """Close the scratch cursor and DETACH the catalog (frees the prefix's RAM)."""
+    if scratch is None:
+        return
+    with contextlib.suppress(Exception):
+        scratch.cur.close()
+    with contextlib.suppress(Exception):
+        conn.execute(f'DETACH "{scratch.name}"')
+
+
+def _materialize_ctes_mem(scratch, ctes):
+    """Materialize EVERY CTE into the scratch catalog in declaration order (a later
+    body reads an earlier CTE by bare name -> resolved in scratch through the
+    scratch cursor's search_path). A recursive body is retried under
+    WITH RECURSIVE. Pertable copy of ``_materialize._materialize_one_cte`` with a
+    catalog-qualified target."""
+    for name, body, aliases in ctes:
+        cols = ("(" + ", ".join(f'"{a}"' for a in aliases) + ")") if aliases else ""
+        tgt = f'"{scratch.name}"."{name}"'
+        try:
+            sel = f'SELECT * FROM ({body}) AS _dl{cols}' if aliases else body
+            scratch.cur.execute(f'CREATE OR REPLACE TABLE {tgt} AS ({sel})')
+        except Exception:
+            scratch.cur.execute(
+                f'CREATE OR REPLACE TABLE {tgt} AS '
+                f'(WITH RECURSIVE "{name}"{cols} AS ({body}) SELECT * FROM "{name}")')
+
+
+def _materialize_pool_mem(conn, prefix, where, scratch):
+    """Pertable copy of ``_sample._materialize_pool``: the prefix's CTE tables go
+    to the per-call in-memory scratch catalog, not the sample file. Returns
+    ``(eff_prefix, mat_dur)``."""
+    text = prefix.strip() if prefix else ""
+    if not text:
+        return prefix, 0.0
     ctes = _materialize.parse_ctes(conn, prefix)
+    if not ctes:
+        # bare existing-table name (or a clear error): referenced directly, no write
+        eff, _tbl = _materialize.materialize_prefix(scratch.cur, prefix, temp=False)
+        return eff, 0.0
+    names = ", ".join(n for n, _b, _a in ctes)
+    print(f"Materializing prefix as in-memory table(s) {names} for the {where} run...",
+          flush=True)
+    t0 = time.perf_counter()
+    _materialize_ctes_mem(scratch, ctes)
+    dur = time.perf_counter() - t0
+    print(f"\t{_sample._fmt_dur(dur)}", flush=True)
+    return "", dur
+
+
+def _subsample_terminal(prefix, n_rows, scratch):
+    """Replace the terminal CTE's scratch table with a reservoir sub-sample of
+    ``n_rows`` rows (the pooled loop then runs over a small, fixed-size draw of the
+    prefix). Returns the extra elapsed seconds. No-op for a non-CTE prefix."""
+    ctes = _materialize.parse_ctes(scratch.cur, prefix)
     if not ctes:
         return 0.0
     term = ctes[-1][0]
     t0 = time.perf_counter()
-    conn.execute(
-        f'CREATE OR REPLACE TABLE "{term}" AS '
-        f'SELECT * FROM "{term}" USING SAMPLE reservoir({int(n_rows)} ROWS)')
-    dur = time.perf_counter() - t0
-    return dur
+    scratch.cur.execute(
+        f'CREATE OR REPLACE TABLE "{scratch.name}"."{term}" AS '
+        f'SELECT * FROM "{scratch.name}"."{term}" '
+        f'USING SAMPLE reservoir({int(n_rows)} ROWS)')
+    return time.perf_counter() - t0
+
+
+def _prepare_prefix(conn, prefix, where, n_queries, n_rows):
+    """Set up the prefix for one tier pass; returns ``(eff_prefix, mat_dur, scratch)``.
+
+    * 1 query  -> INLINE the prefix with its terminal CTE reservoir-sub-sampled to
+      ``n_rows`` (``_stddev.inline_prefix_subsample``): no table, no pool,
+      ``scratch=None``. Same shortcut as wrap_pool, but sub-sampled.
+      ``n_rows=None`` inlines the prefix unsampled (full-data tier).
+    * >1 query -> materialize every CTE into a fresh per-call in-memory catalog,
+      then reservoir-sub-sample the terminal table to ``n_rows``."""
+    if n_queries <= 1:
+        if n_rows is None:
+            return _stddev.inline_prefix(prefix, ""), 0.0, None
+        return _stddev.inline_prefix_subsample(conn, prefix, "", n_rows), 0.0, None
+    scratch = _attach_scratch(conn)
+    try:
+        eff, mat_dur = _materialize_pool_mem(conn, prefix, where, scratch)
+        if n_rows is not None:
+            mat_dur += _subsample_terminal(prefix, n_rows, scratch)
+    except Exception:
+        _detach_scratch(conn, scratch)
+        raise
+    return eff, mat_dur, scratch
+
+
+def _run_pool_mem(conn, eff_prefix, indexed_chunks, sql_params, *, total_queries,
+                  logger, kind, scratch, timeout=None,
+                  workers=_sample._POOL_WORKERS, start_ran=0, start_elapsed=0.0,
+                  batch_index_offset=0):
+    """Pertable copy of ``_sample._run_pool``. Differences: (1) every worker cursor
+    gets the call's scratch ``search_path`` (cursors do NOT inherit it), so bare
+    prefix names resolve in the in-memory catalog; (2) an explicit ``timeout``
+    overrides the dynamic small-pass limit (used for the larger tier).
+    Returns ``(combined_df_or_None, ran, elapsed_wall, per_q, discarded)``."""
+    items = [(idx, part) for chunk in indexed_chunks for (idx, part) in chunk]
+    results, per_q, discarded = {}, {}, []
+    lock = threading.Lock()
+    _tl = threading.local()
+    if timeout is None:
+        timeout = _sample._per_query_timeout(total_queries, workers)
+
+    def _run_one(item):
+        idx, part = item
+        if getattr(_tl, "cur", None) is None:
+            _tl.cur = conn.cursor()
+            _tl.cur.execute(f"SET search_path='{scratch.search_path}'")
+        cur = _tl.cur
+        fired = {"v": False}
+        def _kill():
+            fired["v"] = True
+            try:
+                cur.interrupt()
+            except Exception:
+                pass
+        timer = threading.Timer(timeout, _kill)
+        t0 = time.perf_counter()
+        timer.start()
+        try:
+            df = cur.execute(eff_prefix + _sample._wrap(idx, part), sql_params).df()
+            dt = time.perf_counter() - t0
+            with lock:
+                results[idx] = df
+                per_q[idx] = dt
+            if fired["v"]:          # timer fired in the finish window -> drop cursor
+                _tl.cur = None       # (a pending interrupt would hit the next query)
+        except Exception:
+            if fired["v"]:
+                with lock:
+                    discarded.append(idx)
+                _tl.cur = None
+            else:
+                raise
+        finally:
+            timer.cancel()
+
+    def _row(ran_now, elapsed_now):   # one progress-table row (incl. running kills)
+        avg = elapsed_now / ran_now if ran_now else 0.0
+        eta = max(total_queries - ran_now, 0) * avg
+        print(f"\t{f'{ran_now}/{total_queries}':>9}  {_sample._fmt_dur(elapsed_now):>10}  "
+              f"{_sample._fmt_dur(avg):>10}  {_sample._fmt_dur(eta):>10}  "
+              f"{len(discarded):>7}", flush=True)
+
+    if batch_index_offset == 0:   # header once, before the first row
+        print(f"\t{'done':>9}  {'elapsed':>10}  {'avg/q':>10}  {'ETA':>10}  "
+              f"{'killed':>7}", flush=True)
+    t_wall = time.perf_counter()
+    done = 0
+    last_print = t_wall
+    if items:
+        if logger is not None:
+            logger.event("batch_start", kind=kind,
+                         batch_index=batch_index_offset, n_parts=len(items))
+        with ThreadPoolExecutor(max_workers=min(workers, len(items))) as pool:
+            futs = [pool.submit(_run_one, it) for it in items]
+            for fut in as_completed(futs):
+                fut.result()   # propagate a non-timeout error (e.g. spill)
+                done += 1
+                now = time.perf_counter()
+                if now - last_print >= _sample._PROGRESS_PRINT_INTERVAL_S:
+                    _row(start_ran + done, start_elapsed + (now - t_wall))
+                    last_print = now
+        if logger is not None:
+            logger.event("batch_end", kind=kind,
+                         batch_index=batch_index_offset, n_parts=len(items))
+    wall = time.perf_counter() - t_wall
+    ran = start_ran + len(items)
+    elapsed = start_elapsed + wall
+    _row(ran, elapsed)   # final row always prints, so completion shows immediately
+    if not results:
+        return None, ran, elapsed, per_q, discarded
+    dfs = [results[i] for i in sorted(results)]
+    combined = _pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
+    return combined, ran, elapsed, per_q, discarded
 
 
 def _run_survivor_pool(conn, prefix, run_indices, parts, sql_params, *,
                        logger, kind, where, n_rows):
-    """Larger-tier analog of wrap_pool's ``_run_survivor_batches``, but symmetric
-    with the small pass: materialize the prefix as a REGULAR table, reservoir
-    sub-sample the terminal CTE to ``n_rows``, and loop the survivors via the
-    worker pool. Returns ``(combined_or_None, per_q, mat_dur, discarded)``."""
-    eff, mat_dur = _sample._materialize_pool(conn, prefix, where)
-    mat_dur += _subsample_terminal(conn, prefix, n_rows)
-    indexed = _sample._index_survivors(run_indices, parts)
-    combined, _ran, _elapsed, per_q, discarded = _sample._run_pool(
-        conn, eff, indexed, sql_params, total_queries=len(run_indices),
-        logger=logger, kind=kind,
-    )
+    """Larger-tier pass, symmetric with the small pass. A single survivor is run
+    INLINE (sub-sampled prefix, one batch, no pool); several survivors are run via
+    the worker pool over the in-memory, reservoir-sub-sampled prefix, with only the
+    1-hour safety cap per query. Returns ``(combined_or_None, per_q, mat_dur,
+    discarded)``."""
+    n = len(run_indices)
+    eff, mat_dur, scratch = _prepare_prefix(conn, prefix, where, n, n_rows)
+    try:
+        indexed = _sample._index_survivors(run_indices, parts)
+        if scratch is None:          # single survivor -> inline, one batch, no pool
+            combined, _ran, _el, per_q = _sample._run_batches(
+                conn, eff, indexed, sql_params, total_queries=n,
+                logger=logger, kind=kind)
+            discarded = []
+        else:
+            combined, _ran, _el, per_q, discarded = _run_pool_mem(
+                conn, eff, indexed, sql_params, total_queries=n,
+                logger=logger, kind=kind, scratch=scratch,
+                timeout=_LARGE_TIER_TIMEOUT_S)
+    finally:
+        _detach_scratch(conn, scratch)
     return combined, per_q, mat_dur, discarded
+
+
+# ── loop estimate (cost_estimate, on the bodies the loop actually reads) ─────
+def _terminal_body(conn, prefix):
+    """``(name, body)`` for the TERMINAL CTE, made SELF-CONTAINED: earlier CTEs are
+    attached as a leading WITH, so the body plans on a connection where they do not
+    exist as tables (the prefix lives in a per-call in-memory catalog, and on the
+    larger sample nothing is materialized yet at estimate time). Column aliases are
+    applied as ``_materialize_one_cte`` does. ``None`` for a non-CTE prefix."""
+    ctes = _materialize.parse_ctes(conn, prefix)
+    if not ctes:
+        return None
+    name, body, aliases = ctes[-1]
+    if aliases:
+        cols = "(" + ", ".join(f'"{a}"' for a in aliases) + ")"
+        body = f"SELECT * FROM ({body}) AS _dl{cols}"
+    if len(ctes) > 1:
+        decls = [f'"{n}"' + (f'({", ".join(a)})' if a else "") + f" AS ({b})"
+                 for n, b, a in ctes[:-1]]
+        body = "WITH RECURSIVE " + ",\n".join(decls) + "\n" + body
+    return name, body
+
+
+def _subsampled(body, n_rows):
+    """The terminal body as the LOOP reads it: a reservoir draw of ``n_rows`` rows
+    (the planner estimates this as ``min(n_rows, |body|)``). ``None`` -> unsampled."""
+    if n_rows is None:
+        return body
+    return (f"SELECT * FROM ({body}) AS _dls "
+            f"USING SAMPLE reservoir({int(n_rows)} ROWS)")
+
+
+def _estimate_loop_between(es_conn, ef_conn, parts, survivor_idx, per_q, prefix,
+                           mat_dur, sizes, *, n_rows_s, n_rows_f, inline_s):
+    """Pertable two-phase loop estimate ``(total, mat, query, mat_spill,
+    query_spill)``, costed with ``cost_estimate`` on the bodies the loop ACTUALLY
+    reads on each side.
+
+    * pooled -> pooled  : mat = CTAS(full body); query = mean(Ef_q/Es_q) x sum(per_q),
+                          q planned over the n_rows_s / n_rows_f sub-sample per side.
+    * pooled -> inlined : same estimate, reported as mat=0, query=mat+query (the
+                          inlined statement computes the prefix itself).
+    * inlined -> inlined: the WHOLE inlined statement is one query:
+                          est = per_q x Ef(inlined_f) / Es(inlined_s).
+    Falls back to a product-of-ratios on a non-CTE prefix or an estimator error."""
+    tb = _terminal_body(es_conn, prefix)
+    inline_f = len(survivor_idx) == 1
+    if tb and sizes and sizes.get("full_ndv"):
+        name, body = tb
+        try:
+            budget = _ce.effective_budget(es_conn)
+            if inline_s:                                      # inlined -> inlined
+                i = survivor_idx[0]
+                head_s = _stddev.inline_prefix_subsample(es_conn, prefix, "", n_rows_s)
+                head_f = (_stddev.inline_prefix_subsample(es_conn, prefix, "", n_rows_f)
+                          if n_rows_f is not None else _stddev.inline_prefix(prefix, ""))
+                q = _sample._wrap(i, parts[i])                # exactly what ran
+                est, spill = _ce.estimate_exec_time(
+                    es_conn, ef_conn, head_s + q, per_q.get(i, 0.0), sizes, budget,
+                    full_sql=head_f + q)
+                if est is not None:
+                    return est, 0.0, est, False, spill
+            else:
+                total, est_mat, est_query, mat_spill, query_spill = \
+                    _ce.estimate_loop_time(
+                        es_conn, ef_conn, parts, survivor_idx, per_q, name, body,
+                        mat_dur, sizes, budget,
+                        query_body_s=_subsampled(body, n_rows_s),
+                        query_body_f=_subsampled(body, n_rows_f))
+                if total is not None:
+                    if inline_f:                              # pooled -> inlined
+                        return total, 0.0, total, False, (mat_spill or query_spill)
+                    return total, est_mat, est_query, mat_spill, query_spill
+        except Exception:
+            pass
+    # fallback: product-of-ratios, on the self-contained body for the prefix scale
+    try:
+        s = {k: int(v) for k, v in (sizes.get("sample") or {}).items()}
+        f = {k: int(v) for k, v in (sizes.get("full") or {}).items()}
+    except Exception:
+        return None, None, None, False, False
+    est_mat, extra_ratios = 0.0, {}
+    if tb:
+        name, body = tb
+        pf = _sample._scale_factor(es_conn, body, s, f)
+        est_mat = (mat_dur or 0.0) * pf
+        extra_ratios[name] = (1.0 / pf) if pf > 0 else 1.0
+    est_query = sum(
+        per_q.get(i, 0.0) * _sample._scale_factor(es_conn, parts[i], s, f, extra_ratios)
+        for i in survivor_idx)
+    if inline_f:
+        return est_mat + est_query, 0.0, est_mat + est_query, False, False
+    return est_mat + est_query, est_mat, est_query, False, False
 
 
 # ── con.execute (single query) ───────────────────────────────────────────────
@@ -338,18 +634,23 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         logger.event("loop_start")
 
     to_close = []
+    scratch = None
     try:
         sample_path = _sample._database_path(conn)
 
         # ---- 1. materialize the prefix on the sample, then sub-sample to 10k ----
-        # Variant: ALWAYS materialize the prefix as a REGULAR table + reservoir
-        # sub-sample + run via the pool, even for a single query — so a
-        # single-query con.loop sub-samples exactly like a multi-candidate sweep
-        # (wrap_pool's n_queries==1 inline path would skip the sub-sample).
-        use_pool = True
-        eff_sample, mat_dur = _sample._materialize_pool(conn, prefix, where="estimation")
-        mat_dur += _subsample_terminal(conn, prefix, _SMALL_SUBSAMPLE)
-        _run = _sample._run_pool
+        # >1 query: in-memory prefix + reservoir sub-sample + pool (dynamic small-pass
+        # time limit). 1 query: inline the sub-sampled prefix, run as one batch (no
+        # table, no pool, no timeout) -- wrap_pool's single-query shortcut.
+        use_pool = n_queries > 1
+        eff_sample, mat_dur, scratch = _prepare_prefix(
+            conn, prefix, "estimation", n_queries, _SMALL_SUBSAMPLE)
+        if use_pool:
+            _run = functools.partial(_run_pool_mem, scratch=scratch)
+        else:
+            def _run(*a, **k):   # inline path: same 5-tuple contract, no discards
+                c, r, e, pq = _sample._run_batches(*a, **k)
+                return c, r, e, pq, []
         sample_conn = conn
         print("\nEstimating the sweep on a sample...", flush=True)
 
@@ -508,15 +809,14 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         tier_name = Path(tier["path"]).name
         target = tier["target"]
         named = f"{target} {tier_name}" if tier["is_full"] else target
-        # The larger-sample tier loops over a REGULAR sub-sample table (pool), so
-        # it must be opened READ-WRITE; only the immutable full-data tier stays
-        # read-only. (This variant is sf100-only, so the tier is always the larger
+        # Both tiers are opened READ-ONLY; the larger-sample tier's pooled prefix +
+        # sub-sample live in a per-call in-memory catalog (_attach_scratch). (This variant is sf100-only, so the tier is always the larger
         # sample — the read-only branch is a sf<100 safety fallback.)
         if tier["is_full"]:
             tier_conn = _sample._open_full_connection(
                 tier["path"], threads, memory_limit, forbid_spill=True)
         else:
-            tier_conn = _open_rw_sample(tier["path"], threads, memory_limit)
+            tier_conn = _open_sample(tier["path"], threads, memory_limit)
         to_close.append(tier_conn)
 
         # ---- estimate the tier from the small sample, then ask ----
@@ -527,9 +827,11 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             factor = work / elapsed
             if factor > 1:
                 per_q_est = {i: t / factor for i, t in per_q.items()}
-        est_total, est_mat, est_query, mat_spill, query_spill = _sample._estimate_loop_between(
+        est_total, est_mat, est_query, mat_spill, query_spill = _estimate_loop_between(
             sample_conn, tier_conn, parts, survivors, per_q_est, prefix, mat_dur, sizes,
-        )
+            n_rows_s=_SMALL_SUBSAMPLE,
+            n_rows_f=None if tier["is_full"] else _LARGE_SUBSAMPLE,   # full tier: unsampled
+            inline_s=not use_pool)
         # Cross-sample stddev of the TOP-1 query — primary value reused from the
         # 10k loop `combined`; replicas run the top-1 over their OWN 10k reservoir
         # sub-sample of the prefix (apples-to-apples), budget split across the
@@ -660,6 +962,7 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             return _pd.DataFrame()
         raise
     finally:
+        _detach_scratch(conn, scratch)
         for c in to_close:
             with contextlib.suppress(Exception):
                 c.close()
