@@ -259,6 +259,13 @@ _WRAP_POOL_PERTABLE_DIR = (
 _WRAP_POOL_PERTABLE_OVERLAY = ("__init__.py", "_pertable.py", "_stddev.py")
 _WRAP_POOL_PERTABLE_README_SMALL = REPO_ROOT / "duckloop_readmes" / "wrap_pool_pertable_small.md"
 _WRAP_POOL_PERTABLE_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_pertable_large.md"
+# Tasks whose wrap_pool_pertable runs stage the ORIGINAL ratio samples (+ their cached
+# replicas), exactly as wrap_pool does, instead of per-table flat-N samples: per-table
+# sampling is unsound for their deep FK joins, so no pertable samples are built for
+# them. The pertable CODE (equal-budget execute, in-memory sub-sampled loop) is used
+# unchanged on top of these samples. Any other task without pertable samples still
+# fails loudly (no silent fallback).
+_PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "habitual_returner_discovery"})
 
 # Variants whose agent process must run with the project dir on PYTHONPATH so
 # the shipped ``sitecustomize.py`` is imported at interpreter startup (before
@@ -858,7 +865,11 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     # wrap_pool_pertable places prebuilt cached pertable samples — it never invokes
     # a per-task builder, so a missing builder must not be fatal for it.
     builder = _load_task_sample_db(task_name) if task_name else None
-    if variant != "wrap_pool_pertable" and (builder is None or not hasattr(builder, "build")):
+    # wrap_pool_pertable on a ratio-sample task stages ratio samples like wrap_pool.
+    pertable_ratio = (variant == "wrap_pool_pertable"
+                      and task_name in _PERTABLE_RATIO_SAMPLE_TASKS)
+    if ((variant != "wrap_pool_pertable" or pertable_ratio)
+            and (builder is None or not hasattr(builder, "build"))):
         raise ValueError(
             f"no per-task sample_db builder for task {task_name!r} (folder "
             f"{folder.name!r}). Add tasks/{task_name}/_sample_db.py exposing "
@@ -927,7 +938,10 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         ml = min_rows_large if min_rows_large is not None else min_rows * 10
         xl = max_rows_large if max_rows_large is not None else max_rows * 10
 
-    if variant == "wrap_pool_pertable":
+    if pertable_ratio:
+        print(f"[duckloop] wrap_pool_pertable on {task_name!r}: staging the ORIGINAL "
+              f"ratio samples + cached replicas (no per-table samples for this task)")
+    if variant == "wrap_pool_pertable" and not pertable_ratio:
         # No building: the per-table flat-N samples are prebuilt + cached
         # (test_cte_sampling/build_pertable_sample.py). Place them under the names
         # the wrapper expects — pertable100k rep0 -> db.sample.duckdb (S1), rep1..4
@@ -972,7 +986,7 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         # small-sample-pass proceed prompt. Only for wrap_pool, and only when reps for
         # THIS sample's exact params are cached (else a silent no-op — the wrapper
         # stays dormant). Copied read-only; the cache is never modified.
-        if variant == "wrap_pool" and _dbcache is not None:
+        if variant in ("wrap_pool", "wrap_pool_pertable") and _dbcache is not None:
             try:
                 _reps = _dbcache.place_replicas(
                     _ctask, sf, "db.sample.duckdb",
@@ -987,7 +1001,8 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         # REPLICATE LARGER samples as db.sample.large.rep*.duckdb so the wrapper can
         # report the result's stddev across larger samples on the larger-sample pass.
         # No-op when reps for the large params aren't cached; cache never modified.
-        if variant == "wrap_pool" and _dbcache is not None and two_sample:
+        if (variant in ("wrap_pool", "wrap_pool_pertable") and _dbcache is not None
+                and two_sample):
             try:
                 _lreps = _dbcache.place_replicas(
                     _ctask, sf, "db.sample.large.duckdb",
