@@ -363,6 +363,10 @@ def _dump_discarded(rows, cols, results_csv):
         return None
 
 
+_Column = namedtuple("Column", "name type_code display_size internal_size "
+                                "precision scale null_ok")
+
+
 class _ExecResult:
     """A minimal, duckdb-cursor-like holder for the DataFrame chosen by an
     interactive ``con.execute`` (sample result, or full result if the caller
@@ -380,6 +384,20 @@ class _ExecResult:
 
     fetchdf = df
     fetch_df = df
+
+    # pgloop: the DB-API (psycopg) cursor attributes, derived from the frame.
+    @property
+    def description(self):
+        """One ``Column`` per result column (``.name`` / index 0 = the name),
+        ``None`` for a statement with no result set."""
+        if self._df is None:
+            return None
+        return [_Column(str(c), None, None, None, None, None, None)
+                for c in self._df.columns]
+
+    @property
+    def rowcount(self):
+        return -1 if self._df is None else len(self._df)
 
     def _materialize_rows(self):
         if self._rows is None:
