@@ -179,7 +179,8 @@ _DUCKLOOP_PRIMITIVES: dict[str, Path] = {}
 #     ``sitecustomize.py`` dropped in the project root, so that even a bare
 #     ``import duckdb`` resolves to the wrapper (see ``duckloop_agent_env``).
 DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap", "wrap_pool", "wrap_pool_pertable",
-                     "wrap_pool_noprefix", "wrap_pool_pertable_noprefix")
+                     "wrap_pool_noprefix", "wrap_pool_pertable_noprefix",
+                     "wrap_pool_pertable_pg")
 
 # The variant-specific files that override / extend the base ``duckloop/``
 # skeleton (``_DUCKLOOP_ALWAYS_FILES`` above), plus its README. NOTE: the sample
@@ -271,7 +272,36 @@ _PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "habitual_returner_discover
 # the shipped ``sitecustomize.py`` is imported at interpreter startup (before
 # any agent code) and rebinds ``import duckdb`` to the wrapper.
 _PYTHONPATH_VARIANTS = ("wrap", "wrap_pool", "wrap_pool_pertable",
-                        "wrap_pool_noprefix", "wrap_pool_pertable_noprefix")
+                        "wrap_pool_noprefix", "wrap_pool_pertable_noprefix",
+                        "wrap_pool_pertable_pg")
+
+# ``wrap_pool_pertable_pg`` is the PostgreSQL port of wrap_pool_pertable
+# (pgloop/wrap_pool_pertable): the agent's ``import psycopg`` is rebound to the
+# pgloop package, and every tier is a prebuilt PostgreSQL database on this
+# worker (``parallel_vms/build_pg_cache.py``): <task>_sf<sf>_{s1..s5,l1..l5,full},
+# with sidecars in ~/pg_cache/<task>/sf<sf>/. Setup copies nothing -- it only
+# checks that the databases exist. Every later step (agent env, prompt, archive
+# cleanup) keys off the marker file ``_PG_MARKER`` that setup writes, since the
+# delegated run_codex.py is launched without ``--duckloop``.
+_PG_VARIANTS = ("wrap_pool_pertable_pg",)
+_PGLOOP_DIR = REPO_ROOT / "pgloop" / "wrap_pool_pertable"
+_PGLOOP_README_SMALL = REPO_ROOT / "pgloop" / "readmes" / "wrap_pool_pertable_pg_small.md"
+_PGLOOP_README_LARGE = REPO_ROOT / "pgloop" / "readmes" / "wrap_pool_pertable_pg_large.md"
+_PG_CACHE_ROOT = Path.home() / "pg_cache"
+_PG_MARKER = ".duckloop_backend.json"
+_PG_HOST, _PG_PORT = "localhost", 5432
+_PG_AGENT_ROLE, _PG_AGENT_PASSFILE = "duckloop", _PG_CACHE_ROOT / ".pgpass_duckloop"
+_PG_ADMIN_ROLE, _PG_ADMIN_PASSFILE = "pgadmin", _PG_CACHE_ROOT / ".pgpass_admin"
+# con.loop prefix sub-sample rows (small, large) per sf.
+_PG_SUBSAMPLE = {"100": (10_000, 100_000), "10": (1_000, 10_000)}
+# The name the agent is told to connect to (display only: pgloop always opens S1).
+_PG_DISPLAY_DB = "warehouse"
+# task.md wording -> the PostgreSQL database (longest phrase first).
+_PG_DB_PHRASES = (
+    ("the `db.duckdb` database in this directory", f"the PostgreSQL database `{_PG_DISPLAY_DB}`"),
+    ("`db.duckdb` in this directory", f"the PostgreSQL database `{_PG_DISPLAY_DB}`"),
+    ("`db.duckdb`", f"the PostgreSQL database `{_PG_DISPLAY_DB}`"),
+)
 
 # One sentence tying the task to the duckloop manual. The manual is inlined into
 # the user prompt (below this connector) by build_agent_prompt, so the connector
@@ -731,6 +761,10 @@ def setup_duckloop_variant(folder: Path, variant: str, *,
     if variant not in DUCKLOOP_VARIANTS:
         raise ValueError(f"unknown duckloop variant: {variant!r}")
 
+    if variant in _PG_VARIANTS:
+        _setup_pg_variant(folder, sf=sf, connector=connector)
+        return
+
     if _base_variant(variant) in ("wrap", "wrap_pool", "wrap_pool_pertable"):
         _setup_wrap_variant(folder, variant=variant, sample_ratio=sample_ratio,
                             min_rows=min_rows, max_rows=max_rows, sf=sf,
@@ -1065,6 +1099,155 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     print(f"[duckloop] wrote loop_augmented_duckdb.md (from {readme_path.name}) + connector -> {task_md}")
 
 
+# ── wrap_pool_pertable_pg (PostgreSQL) ─────────────────────────────────────────
+def _pg_connect(dbname, role=None, passfile=None):
+    """An autocommit psycopg connection to a database on this worker's server
+    (as the admin role unless told otherwise)."""
+    import psycopg
+    return psycopg.connect(host=_PG_HOST, port=_PG_PORT, user=role or _PG_ADMIN_ROLE,
+                           dbname=dbname, passfile=str(passfile or _PG_ADMIN_PASSFILE),
+                           autocommit=True)
+
+
+def _pg_tiers(ctask, sf):
+    base = f"{ctask}_sf{sf}"
+    return {"small": [f"{base}_s{i}" for i in range(1, 6)],
+            "large": [f"{base}_l{i}" for i in range(1, 6)],
+            "full": f"{base}_full"}
+
+
+def _pg_sample_pct(sidecar_path):
+    """A sample tier's size as a share of the full data, by total rows over all
+    tables (its sidecar): ``"0.x%"`` (one decimal) below 1%, else ``"x%"``."""
+    sc = json.loads(Path(sidecar_path).read_text())
+    s = sum(int(v) for v in (sc.get("sample") or {}).values())
+    f = sum(int(v) for v in (sc.get("full") or {}).values())
+    pct = 100.0 * s / f
+    return f"{pct:.1f}%" if pct < 1 else f"{pct:.0f}%"
+
+
+def _task_row_cap(task_name):
+    """Result-row display cap for con.loop / con.execute (top N rows shown; the
+    rest is written to a CSV). 50 for habitual_returner_discovery +
+    gender_spending_pattern(_hard), 100 else."""
+    return 50 if task_name in (
+        "habitual_returner_discovery", "gender_spending_pattern_hard",
+        "gender_spending_pattern") else 100
+
+
+def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
+    """Prepare the ``wrap_pool_pertable_pg`` layout (same shape as ``wrap``)::
+
+        <folder>/                 (NOT the agent's cwd)
+          work/                   (the agent's cwd: task.md + task files; no DB file)
+          pgloop/                 (the psycopg wrapper package, outside cwd)
+          sitecustomize.py        (rebinds ``import psycopg`` to pgloop)
+          .duckloop_backend.json  (tier databases, sidecars, app name)
+
+    Nothing is copied or built: the tier databases are prebuilt on this worker
+    and only CHECKED (read-only). The task's DuckDB full database, hardlinked
+    into the folder by the task's setup(), is removed so the agent cannot read
+    it. task.md is pointed at the PostgreSQL database."""
+    if sf is None or str(sf) not in _PG_SUBSAMPLE:
+        raise ValueError(f"wrap_pool_pertable_pg needs sf in {sorted(_PG_SUBSAMPLE)} (got {sf!r})")
+    sf = str(sf)
+    work = folder / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    for entry in list(folder.iterdir()):
+        if entry != work:
+            shutil.move(str(entry), str(work / entry.name))
+    db = work / "db.duckdb"
+    if db.exists():
+        db.unlink()      # a hardlink to the read-only cache; the cache is untouched
+        print(f"[pgloop] removed {db} (the agent works on PostgreSQL only)")
+
+    dst = folder / "pgloop"
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(_PGLOOP_DIR, dst, ignore=shutil.ignore_patterns(
+        "__pycache__", "*.pyc", "sitecustomize.py"))
+    shutil.copy2(_PGLOOP_DIR / "sitecustomize.py", folder / "sitecustomize.py")
+    print(f"[pgloop] assembled pgloop package -> {dst} (outside agent cwd {work})")
+
+    task_name = resolve_task_name(folder)
+    ctask = _DB_CACHE_ALIAS.get(task_name, task_name)
+    tiers = _pg_tiers(ctask, sf)
+    names = tiers["small"] + tiers["large"] + [tiers["full"]]
+    with _pg_connect("postgres") as c:
+        have = {r[0] for r in c.execute(
+            "SELECT datname FROM pg_database WHERE datname = ANY(%s)", [names]).fetchall()}
+    missing = [n for n in names if n not in have]
+    if missing:
+        raise FileNotFoundError(
+            f"wrap_pool_pertable_pg: missing PostgreSQL database(s) {missing}; build "
+            f"them with parallel_vms/build_pg_cache.py --task {ctask} --sf {sf}.")
+    sidecar_dir = _PG_CACHE_ROOT / ctask / f"sf{sf}"
+    no_sc = [n for n in tiers["small"] + tiers["large"]
+             if not (sidecar_dir / f"{n}.sizes.json").is_file()]
+    if no_sc:
+        raise FileNotFoundError(f"wrap_pool_pertable_pg: missing sidecar(s) in "
+                                f"{sidecar_dir}: {no_sc}")
+    import hashlib
+    marker = {
+        "backend": "pg", "variant": "wrap_pool_pertable_pg",
+        "task": task_name, "ctask": ctask, "sf": sf, **tiers,
+        "sidecar_dir": str(sidecar_dir),
+        "subsample": list(_PG_SUBSAMPLE[sf]),
+        # application_name is cut at 63 chars: a short, unique, stable tag
+        "appname": "duckloop:" + hashlib.sha1(folder.name.encode()).hexdigest()[:12],
+    }
+    (folder / _PG_MARKER).write_text(json.dumps(marker, indent=2))
+    print(f"[pgloop] tiers checked: {names[0]} .. {names[-1]} (sidecars {sidecar_dir})")
+
+    task_md = work / "task.md"
+    text = task_md.read_text()
+    for old, new in _PG_DB_PHRASES:
+        text = text.replace(old, new)
+    if "duckdb" in text.lower():
+        raise ValueError(f"wrap_pool_pertable_pg: {task_md} still mentions DuckDB "
+                         f"after the PostgreSQL rewrite; add its phrasing to _PG_DB_PHRASES.")
+    task_md.write_text(text)
+
+    readme = _PGLOOP_README_LARGE.read_text()
+    readme = (readme
+              .replace("{{sample_ratio}}", _pg_sample_pct(sidecar_dir / f"{tiers['small'][0]}.sizes.json"))
+              .replace("{{sample_ratio_large}}", _pg_sample_pct(sidecar_dir / f"{tiers['large'][0]}.sizes.json"))
+              .replace("{{row_cap}}", str(_task_row_cap(task_name))))
+    if "{{" in readme:
+        raise ValueError(f"wrap_pool_pertable_pg: unfilled README placeholder in {_PGLOOP_README_LARGE}")
+    (work / "loop_augmented_duckdb.md").write_text(readme)
+    with open(task_md, "a") as f:
+        f.write(f"\n\n---\n\n{connector}")
+    print(f"[pgloop] wrote loop_augmented_duckdb.md (from {_PGLOOP_README_LARGE.name}) "
+          f"+ connector -> {task_md}")
+
+
+def _pg_marker(folder):
+    p = Path(folder) / _PG_MARKER
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def _pg_agent_env(parent, marker) -> dict:
+    """The agent env of a ``wrap_pool_pertable_pg`` run: pgloop on PYTHONPATH,
+    libpq settings for the ``duckloop`` role, and the tier databases."""
+    env = {
+        "PYTHONPATH": str(parent),
+        "PGHOST": _PG_HOST, "PGPORT": str(_PG_PORT),
+        "PGUSER": _PG_AGENT_ROLE, "PGPASSFILE": str(_PG_AGENT_PASSFILE),
+        "PGAPPNAME": marker["appname"],
+        "DUCKLOOP_PG_SMALL": ",".join(marker["small"]),
+        "DUCKLOOP_PG_LARGE": ",".join(marker["large"]),
+        "DUCKLOOP_PG_FULL": marker["full"],
+        "DUCKLOOP_PG_SIDECAR_DIR": marker["sidecar_dir"],
+        "DUCKLOOP_PG_SUBSAMPLE": ",".join(str(n) for n in marker["subsample"]),
+        "DUCKLOOP_ROW_CAP": str(_task_row_cap(marker["task"])),
+        "DUCKLOOP_LOG": str(parent / "work" / ".loop_events.jsonl"),
+        "TIKTOKEN_CACHE_DIR": str(_TIKTOKEN_CACHE_DIR),
+    }
+    _prewarm_tiktoken_cache(_TIKTOKEN_CACHE_DIR)
+    return env
+
+
 def _is_wrap_layout(folder) -> bool:
     """True if ``folder`` is a prepared ``wrap`` layout (agent cwd is ``work/``,
     artifacts in the parent). Detected structurally — the ``work/`` subdir plus
@@ -1127,6 +1310,9 @@ def duckloop_agent_env(folder, variant=None) -> dict:
     caller merges this over the agent process's environment (prepending to any
     existing ``PYTHONPATH``)."""
     parent = Path(folder).resolve()
+    marker = _pg_marker(parent)
+    if marker is not None:
+        return _pg_agent_env(parent, marker)
     if variant in ("wrap", "wrap_pool") or _is_wrap_layout(parent):
         # wrap_pool keeps its sample(s) in a writable work/.sample/ subdir (see
         # _setup_wrap_variant); wrap keeps them at <folder> root. Follow wherever
@@ -1135,12 +1321,7 @@ def duckloop_agent_env(folder, variant=None) -> dict:
         sample_dir = parent / "work" / ".sample"
         if not (sample_dir / "db.sample.duckdb").is_file():
             sample_dir = parent
-        # Result-row display cap for con.loop / con.execute (top N rows shown; the
-        # rest is written to a CSV). Task-specific: 50 for
-        # habitual_returner_discovery + gender_spending_pattern(_hard), 100 else.
-        _row_cap = 50 if resolve_task_name(parent) in (
-            "habitual_returner_discovery", "gender_spending_pattern_hard",
-            "gender_spending_pattern") else 100
+        _row_cap = _task_row_cap(resolve_task_name(parent))
         env = {
             "PYTHONPATH": str(parent),
             "DUCKLOOP_SAMPLE_DB": str(sample_dir / "db.sample.duckdb"),
@@ -1625,7 +1806,8 @@ def run_task(
         # wrapper — so its connector says "the interface" instead. The manual is
         # inlined into the prompt right after this connector by build_agent_prompt,
         # so every connector points "described below".
-        if _base_variant(args.duckloop) in ("wrap", "wrap_pool", "wrap_pool_pertable"):
+        if _base_variant(args.duckloop) in ("wrap", "wrap_pool", "wrap_pool_pertable",
+                                            "wrap_pool_pertable_pg"):
             connector = "To be efficient, you must use the interface described below."
             if args.vanilla_prompt == "cmpr_budg" and time_limit:
                 connector = (
