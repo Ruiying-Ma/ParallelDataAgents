@@ -66,7 +66,7 @@ def run_pool(dbname, eff_prefix, indexed_chunks, sql_params, *, total_queries,
         try:
             with c.cursor() as cur:
                 cur.execute(eff_prefix + _sql.wrap(idx, part), params)
-                df = _conn.fetch_df(cur)
+                df = _conn.fetch_df(cur, typed_numeric=True)
         except _errors.QueryCanceled:
             with lock:
                 discarded.append(idx)
@@ -140,7 +140,7 @@ def run_inline(conn, eff_prefix, indexed_chunks, sql_params, *, total_queries,
         t0 = time.perf_counter()
         with conn.cursor() as cur:
             cur.execute(eff_prefix + _sql.wrap(idx, part), params)
-            df = _conn.fetch_df(cur)
+            df = _conn.fetch_df(cur, typed_numeric=True)
         per_q[idx] = time.perf_counter() - t0
         if df is not None:
             results[idx] = df

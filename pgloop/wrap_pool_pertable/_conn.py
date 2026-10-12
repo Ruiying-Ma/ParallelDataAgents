@@ -206,13 +206,25 @@ def mem_settings(conn):
     return wm, hm
 
 
-def fetch_df(cur):
+# PostgreSQL numeric type OIDs: int2, int4, int8, oid, float4, float8, numeric.
+_NUMERIC_OIDS = frozenset({21, 23, 20, 26, 700, 701, 1700})
+
+
+def fetch_df(cur, *, typed_numeric=False):
     """The cursor's current result as a DataFrame (``None`` if the statement
-    returned no result set)."""
+    returned no result set). ``typed_numeric``: give every numeric-typed column
+    a numeric dtype, NULL -> NaN (as DuckDB's ``.df()`` does). Without it a
+    numeric column that is NULL in every row stays an object column of ``None``,
+    which pandas warns about when per-query results are concatenated."""
     if cur.description is None:
         return None
     cols = [d.name for d in cur.description]
-    return _pd.DataFrame(cur.fetchall(), columns=cols)
+    df = _pd.DataFrame(cur.fetchall(), columns=cols)
+    if typed_numeric:
+        for i, d in enumerate(cur.description):
+            if d.type_code in _NUMERIC_OIDS:
+                df.isetitem(i, _pd.to_numeric(df.iloc[:, i], errors="coerce"))
+    return df
 
 
 def params_or_none(params):

@@ -167,10 +167,16 @@ def _per_row_stddev(dfs, cols):
             mat = _np.vstack([_col_floats(df, c, r) for df in dfs])  # (n_samples, R)
         except Exception:
             continue
-        with _np.errstate(all="ignore"):
-            cnt = _np.sum(_np.isfinite(mat), axis=0)
-            sd = _np.nanstd(mat, axis=0, ddof=_DDOF)
-        out[c] = _np.where(cnt >= 2, sd, _np.nan)
+        # Only positions with >= 2 finite values get a std; asking nanstd for one
+        # with fewer emits "Degrees of freedom <= 0" (a Python warning that
+        # errstate does not silence) for a value that is discarded anyway.
+        cnt = _np.sum(_np.isfinite(mat), axis=0)
+        sd = _np.full(mat.shape[1], _np.nan)
+        ok = cnt >= 2
+        if ok.any():
+            with _np.errstate(all="ignore"):
+                sd[ok] = _np.nanstd(mat[:, ok], axis=0, ddof=_DDOF)
+        out[c] = sd
     return out, r
 
 
