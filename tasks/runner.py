@@ -1401,6 +1401,22 @@ def _setup_pg_vanilla(folder: Path, *, sf) -> None:
     task_md.write_text(text)
 
 
+def _drop_os_cache() -> None:
+    """Start every agent with a cold OS page cache: setup may have just copied
+    the database (vanilla) or the samples (duckloop), leaving them cached.
+    ``sync`` first (drop_caches only drops clean pages). Needs passwordless sudo
+    (the workers); elsewhere it warns and the run continues."""
+    t0 = time.time()
+    try:
+        subprocess.run(["sync"], check=True)
+        subprocess.run(["sudo", "-n", "tee", "/proc/sys/vm/drop_caches"], input=b"3",
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+        print(f"[run] dropped the OS page cache ({time.time() - t0:.1f}s)")
+    except Exception as e:
+        print(f"[warn] could not drop the OS page cache ({type(e).__name__}: {e}); "
+              f"the agent may start with a warm cache")
+
+
 def _pg_marker(folder):
     p = Path(folder) / _PG_MARKER
     return json.loads(p.read_text()) if p.is_file() else None
@@ -2191,6 +2207,7 @@ def run_task(
     print(f"[run] agent={args.agent} task={task_name} {mode_seg} sf={args.sf} "
           f"model={args.model} run_id={args.run_id}")
     print(f"[run] delegating -> {' '.join(cmd)}")
+    _drop_os_cache()
     proc = subprocess.run(cmd)
     sys.exit(proc.returncode)
 
