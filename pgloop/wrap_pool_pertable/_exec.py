@@ -9,14 +9,22 @@
    [Y/N], run it.
 Each estimate plans the Es side at the budget it RAN with and the Ef side at
 the budget it WILL run with. Returns an ``_ExecResult`` of the last tier run.
+
+The tiers run as a chain (``_speculate.run_chain``): from the first [Y/N] prompt
+on, every remaining step (each tier's run, results and next estimate, up to the
+full-data run) runs in the background while the agent decides, as if each
+prompt were answered yes; the agent sees each part only after its yes. A chain
+stopped by the speculation budget keeps the replica queries that already
+finished; the primary query (one SQL statement cannot be paused) runs again.
 """
 from __future__ import annotations
 
 import contextlib
 import re
 import time
+import types
 
-from . import _conn, _estimate, _stddev
+from . import _conn, _estimate, _speculate, _stddev
 from ._ui import (_ExecResult, _ask_proceed, _dump_full_result, _fmt_dur,
                   _fmt_est, _print_results_capped)
 
@@ -123,53 +131,64 @@ def run_exec(lc, query, parameters=None, *, logger=None):
     except Exception:
         repl.close()
 
+    # The tiers as a chain of steps (``_speculate.run_chain``): per tier, the
+    # estimate (ending in its [Y/N] prompt), the run, and its results. The first
+    # estimate runs live; from its prompt on, every remaining step -- including
+    # the full-data run -- runs in the background while the agent decides.
     to_close = []
-    try:
-        # Es side of the first estimate: the agent's session planned at the
-        # equal share it ran with (it is back at the whole budget now).
-        prev_conn, prev_res, prev_ts, prev_df = conn, res_small, dur, sample_df
-        prev_sidecar, prev_name = small_sidecar, "the estimation"
-        for tier in plan:
-            tres = _conn.share(m, t, tier["share"])
-            tier_conn = _conn.connect_tier(tier["db"], *tres)
-            to_close.append(tier_conn)
-            target = "the full data" if tier["is_full"] else "a larger sample"
-            named = f"{target} {lc._display}" if tier["is_full"] else target
-            sizes = _estimate.tier_sizes(prev_sidecar, tier["sidecar"], tier["is_full"])
-            est, est_spill = _estimate.estimate_exec(
-                prev_conn, tier_conn, query, prev_ts, params, sizes,
-                res_s=prev_res, res_f=None)
-            proceed = _ask_proceed(
-                f"Elapsed on {prev_name}: {_fmt_dur(prev_ts)}. Estimated time on "
-                f"{named}: {_fmt_est(est)}"
-                f"{' (possible disk spill)' if est_spill else ''}. "
-                f"Proceed to run this query on {target}? [Y/N]: ")
-            if not proceed:
+    # Es side of the first estimate: the agent's session planned at the equal
+    # share it ran with (it is back at the whole budget now).
+    P = types.SimpleNamespace(conn=conn, res=res_small, ts=dur, df=sample_df,
+                              sidecar=small_sidecar, name="the estimation")
+
+    def _steps(tier):
+        target = "the full data" if tier["is_full"] else "a larger sample"
+        named = f"{target} {lc._display}" if tier["is_full"] else target
+        kind = "full" if tier["is_full"] else "large"
+        T = {"conn": None, "stage": None, "st": None}
+
+        def s_estimate(ctl):
+            if T["conn"] is None:
+                T["conn"] = _conn.connect_tier(tier["db"], *_conn.share(m, t, tier["share"]))
+                to_close.append(T["conn"])
+                T["stage"] = _tier_stage(tier, T["conn"], query, params, m, t, kind,
+                                         logger)
+            sizes = _estimate.tier_sizes(P.sidecar, tier["sidecar"], tier["is_full"])
+            with _speculate.interruptible(ctl, T["conn"].cancel_safe):
+                est, est_spill = _estimate.estimate_exec(
+                    P.conn, T["conn"], query, P.ts, params, sizes,
+                    res_s=P.res, res_f=None)
+            _speculate.check(ctl)    # a stop may have cut an EXPLAIN: estimate again
+            prev_df = P.df
+
+            def on_no():
                 print(f"Not proceeding to {target}; the results shown above are "
                       f"returned.", flush=True)
                 return _ExecResult(prev_df)
-            ltier_repl = None
-            if not tier["is_full"]:
-                ltier_repl = _stddev.ReplicaExecRunner(
-                    query, params, m, t, tier["replicas"], share=tier["share"])
-            kind = "full" if tier["is_full"] else "large"
-            if logger is not None:
-                logger.event("exec_start", kind=kind)
+
+            return _speculate.Prompt(
+                f"Elapsed on {P.name}: {_fmt_dur(P.ts)}. Estimated time on "
+                f"{named}: {_fmt_est(est)}"
+                f"{' (possible disk spill)' if est_spill else ''}. "
+                f"Proceed to run this query on {target}? [Y/N]: ",
+                on_no, label=f"exec_{kind}")
+
+        def s_run(ctl):
             try:
-                t1 = time.perf_counter()
-                cur = tier_conn.execute(query, params)
-                tier_df = _conn.fetch_df(cur)
-                tier_dur = time.perf_counter() - t1
+                T["st"] = T["stage"](ctl)
+            except _speculate.Stopped:
+                raise
             except Exception as e:
-                if ltier_repl is not None:
-                    ltier_repl.close()
                 if is_resource_error(e):
                     where = "the full data" if tier["is_full"] else "the larger sample"
                     print(f"\n{resource_msg(e, where)}", flush=True)
-                    return _ExecResult(prev_df)
+                    return _speculate.Done(_ExecResult(P.df))
                 raise
-            if logger is not None:
-                logger.event("exec_end", kind=kind)
+            return _speculate.NEXT
+
+        def s_print(ctl):
+            st = T["st"]
+            tier_df, tier_dur = st["df"], st["dur"]
             print(flush=True)
             if tier["is_full"]:
                 n = len(tier_df) if tier_df is not None else 0
@@ -182,22 +201,74 @@ def run_exec(lc, query, parameters=None, *, logger=None):
                 _print_df("Estimated query results (estimated on a larger sample)",
                           tier_df)
                 try:
+                    reps = [st["reps"][d] for d in tier["replicas"]
+                            if st["reps"].get(d) is not None]
                     lline = _stddev.format_line(
-                        "this query", [tier_df] + ltier_repl.results(),
+                        "this query", [tier_df] + reps,
                         ordered=_stddev.is_ordered(query), sample_word="larger")
                     if lline:
                         print("\n" + lline, flush=True)
                 except Exception:
-                    ltier_repl.close()
+                    pass
                 next_prev_name = "the estimation on the larger sample"
             # the tier session is already at the budget it ran with
-            prev_conn, prev_res, prev_ts, prev_df = tier_conn, None, tier_dur, tier_df
-            prev_sidecar, prev_name = tier["sidecar"], next_prev_name
-        return _ExecResult(prev_df)
+            P.conn, P.res, P.ts, P.df = T["conn"], None, tier_dur, tier_df
+            P.sidecar, P.name = tier["sidecar"], next_prev_name
+            return _speculate.NEXT
+
+        return [s_estimate, s_run, s_print]
+
+    steps = [s for tier in plan for s in _steps(tier)]
+    steps.append(lambda ctl: _speculate.Done(_ExecResult(P.df)))
+    try:
+        return _speculate.run_chain(_ask_proceed, steps, logger=logger, label="exec")
     finally:
         for c in to_close:
             with contextlib.suppress(Exception):
                 c.close()
+
+
+def _tier_stage(tier, tier_conn, query, params, m, t, kind, logger):
+    """The run of one escalation tier as a resumable speculation stage: the
+    primary query on ``tier_conn`` plus, on the larger sample, the replicas
+    (each at the tier's equal share). Returns the stage's state dict
+    ``{"df", "dur", "reps"}``; a stop keeps the replicas that finished."""
+    st = {"done": False, "df": None, "dur": None, "reps": {}}
+
+    def stage(ctl):
+        repl = None
+        missing = [d for d in tier["replicas"] if d not in st["reps"]]
+        if not tier["is_full"] and missing:
+            repl = _stddev.ReplicaExecRunner(query, params, m, t, missing,
+                                             share=tier["share"])
+        try:
+            with _speculate.interruptible(ctl, repl.close if repl else (lambda: None)):
+                if not st["done"]:
+                    if logger is not None:
+                        logger.event("exec_start", kind=kind)
+                    try:
+                        with _speculate.interruptible(ctl, tier_conn.cancel_safe):
+                            t1 = time.perf_counter()
+                            cur = tier_conn.execute(query, params)
+                            df = _conn.fetch_df(cur)
+                            dur = time.perf_counter() - t1
+                    except Exception:
+                        _speculate.check(ctl)
+                        raise
+                    if logger is not None:
+                        logger.event("exec_end", kind=kind)
+                    st.update(done=True, df=df, dur=dur)
+                if repl is not None:
+                    st["reps"].update(repl.results_by_db())
+        except BaseException:
+            if repl is not None:
+                repl.close()
+                st["reps"].update(repl.results_by_db())   # keep the finished ones
+            raise
+        _speculate.check(ctl)
+        return st
+
+    return stage
 
 
 def _print_cap():

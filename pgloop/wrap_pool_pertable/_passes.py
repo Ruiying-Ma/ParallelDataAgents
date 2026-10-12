@@ -12,14 +12,23 @@ scratch schema on the tier + pool (larger sample: terminal sub-sampled to 100k /
 10k, 1-hour per-query safety cap; full data: unsampled, no timeout); one ->
 inlined. The top-1 cross-sample stddev runs on the replicas over their own
 same-size sub-sample. Every scratch schema is dropped in ``finally``.
+
+The call is a chain of steps (``_speculate.run_chain``): live up to the first
+[Y/N] prompt, then every remaining step -- the rest of the small pass, the
+summary, the tier estimate, the small-sample stddev, the tier pass and its
+results -- runs in the background while the agent decides, as if each prompt
+were answered yes; the agent sees each part only after its yes. A chain stopped
+by the speculation budget keeps what it finished (finished steps, the pool's
+finished queries, the materialized scratch prefix) and a late yes resumes it.
 """
 from __future__ import annotations
 
 import contextlib
+import types
 
 import pandas as _pd
 
-from . import _conn, _estimate, _pool, _rank, _scratch, _sql, _stddev
+from . import _conn, _estimate, _pool, _rank, _scratch, _speculate, _sql, _stddev
 from ._exec import is_resource_error, resource_msg
 from ._ui import (_DISCARD_PREVIEW, _QIDX, _ROW_DISPLAY_CAP, _ask_proceed,
                   _dump_discarded, _dump_full_result, _fmt_dur, _fmt_est,
@@ -120,200 +129,279 @@ def run_passes(lc, prefix, chunks, sql_params, logger=None,
     small_db = tiers["small"][0]
     to_close = []
     scratches = []          # (session, schema) to drop in finally
-    try:
-        # ---- 1. the prefix on the small sample (sub-sampled) ----
-        use_pool = n_queries > 1
-        eff_sample, mat_dur, schema = _prepare_prefix(
+    S = types.SimpleNamespace(discarded=[], tier_conn=None, rest_blank=False,
+                              tier_header=False)
+
+    def _run(items, ctl=None, state=None, **k):
+        if S.use_pool:
+            k.update(ctl=ctl, state=state)
+            return _pool.run_pool(small_db, S.eff_sample, items, sql_params,
+                                  mem_bytes=m, threads=t, schema=S.schema, **k)
+        return _pool.run_inline(conn, S.eff_sample, items, sql_params, ctl=ctl, **k)
+
+    # ---- steps (``_speculate.run_chain``: live up to the first prompt, then
+    # ---- chained in the background through every remaining step) ----
+    def s_first(ctl):
+        """The prefix on the small sample (sub-sampled) + the first batch."""
+        S.use_pool = n_queries > 1
+        S.eff_sample, S.mat_dur, S.schema = _prepare_prefix(
             conn, small_db, prefix, "estimation", n_queries, n_small_rows)
-        if schema:
-            scratches.append((conn, schema))
-
-        def _run(items, **k):
-            if use_pool:
-                return _pool.run_pool(small_db, eff_sample, items, sql_params,
-                                      mem_bytes=m, threads=t, schema=schema, **k)
-            return _pool.run_inline(conn, eff_sample, items, sql_params, **k)
-
+        if S.schema:
+            scratches.append((conn, S.schema))
         print("\nEstimating the sweep on a sample...", flush=True)
-        discarded = []
-        combined, ran, elapsed, per_q, disc0 = _run(
+        S.combined, S.ran, S.elapsed, S.per_q, disc0 = _run(
             indexed[:1], total_queries=n_queries, logger=logger, kind="sample")
-        discarded += disc0
-
-        if combined is None:
+        S.discarded += disc0
+        if S.combined is None:
             print(flush=True)
-            print(f"All {ran} queries in the first sample batch were killed for "
+            print(f"All {S.ran} queries in the first sample batch were killed for "
                   f"exceeding the {per_q_timeout:.3g}s per-query limit -- too "
                   f"expensive to estimate even on the sample, so no results can be "
                   f"produced. Stop.", flush=True)
-            _report_discards(discarded, param_keys, param_combos, None, None)
-            return _pd.DataFrame()
-
+            _report_discards(S.discarded, param_keys, param_combos, None, None)
+            return _speculate.Done(_pd.DataFrame())
+        S.rest = indexed[1:]
+        if not S.rest:
+            return _speculate.NEXT
         # ---- INTERACTION 1: pause after the first batch ----
-        rest = indexed[1:]
-        if rest:
-            print(flush=True)
-            _print_results_capped(
-                f"Estimated results for the first batch "
-                f"({ran} of {n_queries} queries)",
-                _rank._finalize(combined, order_cols, param_keys, param_combos))
-            avg = elapsed / ran if ran else 0.0
-            eta = max(n_queries - ran, 0) * avg
-            proceed = _ask_proceed(
-                f"Finishing the remaining {n_queries - ran} queries on the sample "
-                f"is estimated at ~{_fmt_dur(eta)} (see the ETA column above). "
-                f"Proceed with the rest of the estimation pass? [Y/N]: ")
-            if not proceed:
-                print("Stopping after the first batch; its estimated results "
-                      "(shown above) are returned.", flush=True)
-                return _rank._finalize(combined, order_cols, param_keys, param_combos)
-            print(flush=True)
-            df_rest, ran, elapsed, per_q_rest, disc1 = _run(
-                rest, total_queries=n_queries, logger=logger, kind="sample",
-                start_ran=ran, start_elapsed=elapsed, batch_index_offset=1)
-            per_q.update(per_q_rest)
-            discarded += disc1
-            if df_rest is not None:
-                combined = _pd.concat([combined, df_rest], ignore_index=True)
+        print(flush=True)
+        first = _rank._finalize(S.combined, order_cols, param_keys, param_combos)
+        _print_results_capped(f"Estimated results for the first batch "
+                              f"({S.ran} of {n_queries} queries)", first)
+        avg = S.elapsed / S.ran if S.ran else 0.0
+        eta = max(n_queries - S.ran, 0) * avg
+        S.rest_state = _pool.PoolState()
+        S.ran0, S.elapsed0 = S.ran, S.elapsed
 
-        # ---- sample pass complete: show all results ----
-        sample_results = _rank._finalize(combined, order_cols, param_keys, param_combos)
+        def on_no():
+            print("Stopping after the first batch; its estimated results "
+                  "(shown above) are returned.", flush=True)
+            return first
+
+        return _speculate.Prompt(
+            f"Finishing the remaining {n_queries - S.ran} queries on the sample "
+            f"is estimated at ~{_fmt_dur(eta)} (see the ETA column above). "
+            f"Proceed with the rest of the estimation pass? [Y/N]: ",
+            on_no, label="loop_rest")
+
+    def s_rest(ctl):
+        """The rest of the small pass (resumable pool)."""
+        if not S.rest:
+            return _speculate.NEXT
+        if not S.rest_blank:
+            print(flush=True)
+            S.rest_blank = True
+            _speculate.mark(ctl)
+        df_rest, S.ran, S.elapsed, per_q_rest, disc1 = _run(
+            S.rest, ctl=ctl, state=S.rest_state, total_queries=n_queries,
+            logger=logger, kind="sample", start_ran=S.ran0,
+            start_elapsed=S.elapsed0, batch_index_offset=1)
+        S.per_q.update(per_q_rest)
+        S.discarded += disc1
+        if df_rest is not None:
+            S.combined = _pd.concat([S.combined, df_rest], ignore_index=True)
+        return _speculate.NEXT
+
+    def s_summary(ctl):
+        """Sample pass complete: show all results; survivors; the tier."""
+        S.sample_results = _rank._finalize(S.combined, order_cols, param_keys,
+                                           param_combos)
         print(flush=True)
         dumped = None
         if _print_results_capped(f"Estimated results for all {n_queries} queries",
-                                 sample_results):
-            dumped = _dump_full_result(sample_results)
+                                 S.sample_results):
+            dumped = _dump_full_result(S.sample_results)
             if dumped:
                 print(f"The full result is stored in {dumped.path} (~{dumped.tokens} "
                       f"tokens, {dumped.lines} lines)", flush=True)
-        if discarded:
+        if S.discarded:
             print(flush=True)
-            _report_discards(discarded, param_keys, param_combos,
+            _report_discards(S.discarded, param_keys, param_combos,
                              dumped.path if dumped else None,
                              f"The following candidates were discarded for running "
                              f"longer than {per_q_timeout:.3g}s:")
-
         if not (tiers["large"] or tiers["full"]):
             print("There is no full database to run on. The estimated results "
                   "(shown above) are returned.", flush=True)
-            return sample_results
-
+            return _speculate.Done(S.sample_results)
         # ---- survivors after pass 1: top_k INTERSECT top_p ----
-        completed = [i for i in range(n_queries) if i not in set(discarded)]
-        if trimming_requested and _rank._one_row_per_query(combined, len(completed)):
-            ranked = _rank._rank(combined, order_cols)
+        completed = [i for i in range(n_queries) if i not in set(S.discarded)]
+        if trimming_requested and _rank._one_row_per_query(S.combined, len(completed)):
+            ranked = _rank._rank(S.combined, order_cols)
             selected = _rank._selected_indices(ranked, order_cols, m_top, top_p_pairs)
-            survivors = [i for i in ranked[_QIDX].tolist() if i in selected]
-            trimmed = True
+            S.survivors = [i for i in ranked[_QIDX].tolist() if i in selected]
+            S.trimmed = True
         else:
-            survivors = completed
-            trimmed = False
-        if not survivors:
+            S.survivors = completed
+            S.trimmed = False
+        if not S.survivors:
             print("\nNo query survived trimming (top_k / top_p); nothing to "
                   "escalate.", flush=True)
-            return combined.iloc[0:0].drop(columns=[_QIDX]).reset_index(drop=True)
-
+            return _speculate.Done(
+                S.combined.iloc[0:0].drop(columns=[_QIDX]).reset_index(drop=True))
         # ---- the ONE escalation tier: the larger sample if any, else full ----
-        small_sidecar = _conn.sidecar(small_db)
+        S.small_sidecar = _conn.sidecar(small_db)
         if tiers["large"]:
-            tier = {"db": tiers["large"][0], "is_full": False,
-                    "sidecar": _conn.sidecar(tiers["large"][0]),
-                    "where": "larger sample", "target": "a larger sample",
-                    "n_rows": n_large_rows, "timeout": _LARGE_TIER_TIMEOUT_S}
+            S.tier = {"db": tiers["large"][0], "is_full": False,
+                      "sidecar": _conn.sidecar(tiers["large"][0]),
+                      "where": "larger sample", "target": "a larger sample",
+                      "n_rows": n_large_rows, "timeout": _LARGE_TIER_TIMEOUT_S}
         else:
-            tier = {"db": tiers["full"], "is_full": True, "sidecar": small_sidecar,
-                    "where": "full data", "target": "the full data",
-                    "n_rows": None, "timeout": 0}
-        n_run = len(survivors)
-        n_desc = _rank._survivor_desc(trimmed, top_k, top_p, n_run)
-        target = tier["target"]
-        named = f"{target} {lc._display}" if tier["is_full"] else target
-        tier_conn = _conn.connect_tier(tier["db"], m, t)
-        to_close.append(tier_conn)
-        _scratch.sweep_orphans(tier_conn)
+            S.tier = {"db": tiers["full"], "is_full": True, "sidecar": S.small_sidecar,
+                      "where": "full data", "target": "the full data",
+                      "n_rows": None, "timeout": 0}
+        S.n_run = len(S.survivors)
+        S.n_desc = _rank._survivor_desc(S.trimmed, top_k, top_p, S.n_run)
+        S.target = S.tier["target"]
+        S.named = f"{S.target} {lc._display}" if S.tier["is_full"] else S.target
+        return _speculate.NEXT
 
-        # ---- estimate the tier from the small sample, then ask ----
-        sizes = _estimate.tier_sizes(small_sidecar, tier["sidecar"], tier["is_full"])
-        per_q_est = per_q
-        if use_pool and elapsed > 0:
-            work = sum(per_q.values()) + len(discarded) * per_q_timeout
-            factor = work / elapsed
+    def s_estimate(ctl):
+        """Estimate the tier pass from the small sample."""
+        tier = S.tier
+        if S.tier_conn is None:
+            S.tier_conn = _conn.connect_tier(tier["db"], m, t)
+            to_close.append(S.tier_conn)
+            _scratch.sweep_orphans(S.tier_conn)
+        sizes = _estimate.tier_sizes(S.small_sidecar, tier["sidecar"], tier["is_full"])
+        per_q_est = S.per_q
+        if S.use_pool and S.elapsed > 0:
+            work = sum(S.per_q.values()) + len(S.discarded) * per_q_timeout
+            factor = work / S.elapsed
             if factor > 1:
-                per_q_est = {i: v / factor for i, v in per_q.items()}
+                per_q_est = {i: v / factor for i, v in S.per_q.items()}
         full_res = (m, t)
-        res_s_q = (_conn.share(m, t, _pool.n_workers(n_queries)) if use_pool
+        res_s_q = (_conn.share(m, t, _pool.n_workers(n_queries)) if S.use_pool
                    else full_res)
-        res_f_q = (_conn.share(m, t, _pool.n_workers(n_run)) if n_run > 1
+        res_f_q = (_conn.share(m, t, _pool.n_workers(S.n_run)) if S.n_run > 1
                    else full_res)
-        est_total, est_mat, est_query, mat_spill, query_spill = _estimate.estimate_loop(
-            conn, tier_conn, parts, survivors, per_q_est, prefix, mat_dur, sizes,
-            sql_params, n_rows_s=n_small_rows, n_rows_f=tier["n_rows"],
-            inline_s=not use_pool, res_s_mat=full_res, res_s_q=res_s_q,
-            res_f_mat=full_res, res_f_q=res_f_q)
+        with _speculate.interruptible(ctl, S.tier_conn.cancel_safe):
+            S.est = _estimate.estimate_loop(
+                conn, S.tier_conn, parts, S.survivors, per_q_est, prefix, S.mat_dur,
+                sizes, sql_params, n_rows_s=n_small_rows, n_rows_f=tier["n_rows"],
+                inline_s=not S.use_pool, res_s_mat=full_res, res_s_q=res_s_q,
+                res_f_mat=full_res, res_f_q=res_f_q)
+        _speculate.check(ctl)     # a stop may have cut an EXPLAIN: estimate again
+        return _speculate.NEXT
 
-        # Cross-sample stddev of the TOP-1 query: primary value reused from the
-        # sub-sampled loop; replicas run it over their own same-size sub-sample.
+    def s_small_stddev(ctl):
+        """Cross-sample stddev of the TOP-1 query: primary value reused from the
+        sub-sampled loop; replicas run it over their own same-size sub-sample.
+        Then INTERACTION 2."""
         try:
-            top1 = _top1(combined, order_cols)
-            primary = (combined[combined[_QIDX] == top1]
+            top1 = _top1(S.combined, order_cols)
+            primary = (S.combined[S.combined[_QIDX] == top1]
                        .drop(columns=[_QIDX]).reset_index(drop=True))
             if _stddev.numeric_columns(primary):
                 rep_dfs = _stddev.run_top1_subsampled_on_replicas(
                     prefix, parts[top1], n_small_rows, sql_params,
-                    mem_bytes=m, threads=t, dbnames=tiers["small"][1:])
+                    mem_bytes=m, threads=t, dbnames=tiers["small"][1:], ctl=ctl)
                 line = _stddev.format_line(
                     "the top-1 query", [primary] + rep_dfs,
                     ordered=_stddev.is_ordered(parts[top1]))
                 if line:
                     print("\n" + line, flush=True)
+        except _speculate.Stopped:
+            raise
         except Exception:
             pass
-
+        est_total, est_mat, est_query, mat_spill, query_spill = S.est
         spill_note = " (possible disk spill)"
-        proceed = _ask_proceed(
-            f"Running {n_desc} on {named} is estimated at "
+
+        def on_no():
+            print(f"Not proceeding to {S.target}; the results shown above are "
+                  f"returned.", flush=True)
+            return S.sample_results
+
+        return _speculate.Prompt(
+            f"Running {S.n_desc} on {S.named} is estimated at "
             f"{_fmt_est(est_total)} (materialization {_fmt_est(est_mat)}"
             f"{spill_note if mat_spill else ''}, "
             f"query execution {_fmt_est(est_query)}"
             f"{spill_note if query_spill else ''}). "
-            f"Proceed to {target}? [Y/N]: ")
-        if not proceed:
-            print(f"Not proceeding to {target}; the results shown above are "
-                  f"returned.", flush=True)
-            return sample_results
+            f"Proceed to {S.target}? [Y/N]: ",
+            on_no, label="loop_tier")
 
-        # ---- run the pass on the tier ----
-        print(f"\nRunning {n_desc} on {named}...", flush=True)
+    ts = {"prep": None, "pool": _pool.PoolState(), "out": None, "lrep": None}
+
+    def s_tier(ctl):
+        """The tier pass: materialize, pool, larger-sample top-1 stddev
+        (resumable)."""
+        tier, tier_conn = S.tier, S.tier_conn
         kind = "full" if tier["is_full"] else "large"
+        if not S.tier_header:
+            print(f"\nRunning {S.n_desc} on {S.named}...", flush=True)
+            S.tier_header = True
+            _speculate.mark(ctl)
         try:
-            eff_t, _mat_t, schema_t = _prepare_prefix(
-                tier_conn, tier["db"], prefix, tier["where"], n_run, tier["n_rows"])
-            if schema_t:
-                scratches.append((tier_conn, schema_t))
-            indexed_t = _rank._index_survivors(survivors, parts)
-            if schema_t is None:      # single survivor -> inline, no pool
-                combined_tier, _r, _e, _pq, disc_tier = _pool.run_inline(
-                    tier_conn, eff_t, indexed_t, sql_params, total_queries=n_run,
-                    logger=logger, kind=kind)
-            else:
-                combined_tier, _r, _e, _pq, disc_tier = _pool.run_pool(
-                    tier["db"], eff_t, indexed_t, sql_params, total_queries=n_run,
-                    mem_bytes=m, threads=t, logger=logger, kind=kind,
-                    schema=schema_t, timeout=tier["timeout"])
+            if ts["out"] is None:
+                if ts["prep"] is None:             # (re)materialize the prefix
+                    try:
+                        with _speculate.interruptible(ctl, tier_conn.cancel_safe):
+                            prep = _prepare_prefix(tier_conn, tier["db"], prefix,
+                                                   tier["where"], S.n_run, tier["n_rows"])
+                    except Exception:
+                        _speculate.check(ctl)
+                        raise
+                    ts["prep"] = prep
+                    if prep[2]:
+                        scratches.append((tier_conn, prep[2]))
+                    _speculate.mark(ctl)
+                eff_t, _mat_t, schema_t = ts["prep"]
+                indexed_t = _rank._index_survivors(S.survivors, parts)
+                if schema_t is None:      # single survivor -> inline, no pool
+                    combined_t, _r, _e, _pq, disc_t = _pool.run_inline(
+                        tier_conn, eff_t, indexed_t, sql_params, total_queries=S.n_run,
+                        logger=logger, kind=kind, ctl=ctl)
+                else:
+                    combined_t, _r, _e, _pq, disc_t = _pool.run_pool(
+                        tier["db"], eff_t, indexed_t, sql_params, total_queries=S.n_run,
+                        mem_bytes=m, threads=t, logger=logger, kind=kind,
+                        schema=schema_t, timeout=tier["timeout"], ctl=ctl,
+                        state=ts["pool"])
+                ts["out"] = (combined_t, disc_t)
+        except _speculate.Stopped:
+            raise
         except Exception as e:
             if is_resource_error(e):
                 where = "the full data" if tier["is_full"] else "the larger sample"
                 print(f"\n{resource_msg(e, where)}", flush=True)
-                return sample_results
+                return _speculate.Done(S.sample_results)
             raise
+        combined_t = ts["out"][0]
+        # Larger-sample stddev: re-rank, reuse the large top-1 primary, run the
+        # top-1 on the large replicas over their own sub-sample.
+        if ts["lrep"] is None:
+            lrep = ()
+            if not tier["is_full"] and combined_t is not None:
+                try:
+                    ltop1 = _top1(combined_t, order_cols)
+                    lprimary = (combined_t[combined_t[_QIDX] == ltop1]
+                                .drop(columns=[_QIDX]).reset_index(drop=True))
+                    if _stddev.numeric_columns(lprimary):
+                        reps = _stddev.run_top1_subsampled_on_replicas(
+                            prefix, parts[ltop1], n_large_rows, sql_params,
+                            mem_bytes=m, threads=t, dbnames=tiers["large"][1:],
+                            ctl=ctl)
+                        lrep = (ltop1, lprimary, reps)
+                except _speculate.Stopped:
+                    raise
+                except Exception:
+                    lrep = ()
+            ts["lrep"] = lrep
+        return _speculate.NEXT
+
+    def s_tier_results(ctl):
+        """Show the tier pass's results and its stddev line."""
+        tier = S.tier
+        combined_tier, disc_tier = ts["out"]
         if combined_tier is None:
             print("\nEvery surviving query was killed on the larger sample for "
                   "exceeding the per-query limit; the small-sample results (shown "
                   "above) are returned.", flush=True)
-            return sample_results
-
-        completed_t = [i for i in survivors if i not in set(disc_tier)]
-        if trimmed and _rank._one_row_per_query(combined_tier, len(completed_t)):
+            return _speculate.Done(S.sample_results)
+        completed_t = [i for i in S.survivors if i not in set(disc_tier)]
+        if S.trimmed and _rank._one_row_per_query(combined_tier, len(completed_t)):
             ranked_final = _rank._rank(combined_tier, order_cols)
             final_sel = _rank._selected_indices(ranked_final, order_cols, m_top,
                                                 top_p_pairs)
@@ -336,25 +424,24 @@ def run_passes(lc, prefix, chunks, sql_params, logger=None,
             if dumped:
                 print(f"The full result is stored in {dumped.path} (~{dumped.tokens} "
                       f"tokens, {dumped.lines} lines)", flush=True)
-        # Larger-sample stddev: re-rank, reuse the large top-1 primary, run the
-        # top-1 on the large replicas over their own sub-sample.
-        if not tier["is_full"]:
+        if ts["lrep"]:
             try:
-                ltop1 = _top1(combined_tier, order_cols)
-                lprimary = (combined_tier[combined_tier[_QIDX] == ltop1]
-                            .drop(columns=[_QIDX]).reset_index(drop=True))
-                if _stddev.numeric_columns(lprimary):
-                    lrep = _stddev.run_top1_subsampled_on_replicas(
-                        prefix, parts[ltop1], n_large_rows, sql_params,
-                        mem_bytes=m, threads=t, dbnames=tiers["large"][1:])
-                    lline = _stddev.format_line(
-                        "the top-1 query", [lprimary] + lrep,
-                        ordered=_stddev.is_ordered(parts[ltop1]), sample_word="larger")
-                    if lline:
-                        print("\n" + lline, flush=True)
+                ltop1, lprimary, lrep = ts["lrep"]
+                lline = _stddev.format_line(
+                    "the top-1 query", [lprimary] + lrep,
+                    ordered=_stddev.is_ordered(parts[ltop1]), sample_word="larger")
+                if lline:
+                    print("\n" + lline, flush=True)
             except Exception:
                 pass
-        return result
+        return _speculate.Done(result)
+
+    try:
+        return _speculate.run_chain(
+            _ask_proceed,
+            [s_first, s_rest, s_summary, s_estimate, s_small_stddev, s_tier,
+             s_tier_results],
+            logger=logger, label="loop")
     except Exception as e:
         if is_resource_error(e):
             print(f"\n{resource_msg(e, 'the small sample')}", flush=True)

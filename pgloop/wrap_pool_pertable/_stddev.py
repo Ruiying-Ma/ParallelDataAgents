@@ -12,7 +12,9 @@ replicas only (``share = #replicas``).
 
 * ``ReplicaExecRunner`` -- con.execute: the query on every replica in background
   threads started up front (overlapping the primary). ``close()`` also cancels a
-  replica query still running on the server.
+  replica query still running on the server; ``results_by_db()`` keeps the
+  replicas that finished before a close (a speculative stop), so a resumed
+  stage re-runs only the others.
 * ``run_top1_subsampled_on_replicas`` -- con.loop: the top-1 query on each
   replica over ITS OWN same-size sub-sample of the prefix (prefix inlined, the
   terminal CTE ``AS MATERIALIZED (.. ORDER BY random() LIMIT n)``).
@@ -28,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as _np
 import pandas as _pd
 
-from . import _conn, _sql
+from . import _conn, _speculate, _sql
 
 is_ordered = _sql.is_ordered
 
@@ -131,6 +133,9 @@ def format_line(label, dfs, *, ordered=True, sample_word="small"):
 
 
 # ── con.execute: run the query on the replica samples ────────────────────────
+_CANCELLED = object()   # a replica query ended by close(), not by its own error
+
+
 class ReplicaExecRunner:
     """Runs ``query`` on each replica database in background threads started UP
     FRONT, so they overlap the primary's run; each at ``ceil(budget / share)``.
@@ -151,6 +156,7 @@ class ReplicaExecRunner:
         self._results = []
         self._live = set()
         self._lock = threading.Lock()
+        self._closing = False
         if self._dbs:
             self._ex = ThreadPoolExecutor(max_workers=len(self._dbs))
             self._futs = [self._ex.submit(self._run_one, d) for d in self._dbs]
@@ -165,12 +171,33 @@ class ReplicaExecRunner:
                 cur.execute(self._query, self._params)
                 return _conn.fetch_df(cur)
         except Exception:
-            return None
+            return _CANCELLED if self._closing else None
         finally:
             if con is not None:
                 with self._lock:
                     self._live.discard(con)
                 _conn.close_quietly(con)
+
+    def results_by_db(self):
+        """``{dbname: df_or_None}`` for the replicas that FINISHED (``None`` = it
+        failed or had no result set); a replica cancelled by ``close()`` (or never
+        started) is left out. Waits for the running ones (after a ``close()`` they
+        end promptly)."""
+        out = {}
+        for d, f in zip(self._dbs, self._futs):
+            if f.cancelled():
+                continue
+            try:
+                df = f.result()
+            except Exception:
+                df = None
+            if df is _CANCELLED:
+                continue
+            out[d] = df
+        if self._ex is not None:
+            self._ex.shutdown(wait=False)
+            self._ex = None
+        return out
 
     def results(self):
         """Block until every replica query finishes; return the successful result
@@ -183,7 +210,7 @@ class ReplicaExecRunner:
                     df = f.result()
                 except Exception:
                     df = None
-                if df is not None:
+                if df is not None and df is not _CANCELLED:
                     out.append(df)
             self._results = out
         if self._ex is not None:
@@ -193,6 +220,7 @@ class ReplicaExecRunner:
 
     def close(self):
         """Free the pool without waiting; cancel replica queries still running."""
+        self._closing = True
         for f in self._futs:
             if not f.done():
                 f.cancel()
@@ -210,12 +238,14 @@ class ReplicaExecRunner:
 
 # ── con.loop: the top-1 query on the replicas over their own sub-sample ───────
 def run_top1_subsampled_on_replicas(prefix, part, n_rows, parameters, *,
-                                    mem_bytes, threads, dbnames, share=None):
+                                    mem_bytes, threads, dbnames, share=None,
+                                    ctl=None):
     """On each replica database, INLINE the prefix with its terminal CTE
     sub-sampled to ``n_rows`` (one consistent ``MATERIALIZED`` draw) and run the
     top-1 ``part`` over it -- one self-contained query per replica, in parallel,
     nothing written. Returns the successful result DataFrames. Budget split
-    across ``share`` samples (default: the replicas)."""
+    across ``share`` samples (default: the replicas). A speculative stop
+    (``ctl``) cancels the replica queries and raises ``_speculate.Stopped``."""
     dbs = list(dbnames or [])
     if not dbs:
         return []
@@ -223,22 +253,43 @@ def run_top1_subsampled_on_replicas(prefix, part, n_rows, parameters, *,
     res = _conn.share(mem_bytes, threads, sh)
     q = _sql.inline_prefix_subsample(prefix, part, n_rows)
     params = _conn.params_or_none(parameters)
+    live, lock = set(), threading.Lock()
 
     def _one(dbname):
         con = None
         try:
+            if _speculate.stopped(ctl):
+                return None
             con = _conn.connect_tier(dbname, *res)
+            with lock:
+                live.add(con)
+            if _speculate.stopped(ctl):
+                return None
             with con.cursor() as cur:
                 cur.execute(q, params)
                 return _conn.fetch_df(cur)
         except Exception:
             return None
         finally:
+            if con is not None:
+                with lock:
+                    live.discard(con)
             _conn.close_quietly(con)
 
+    def _cancel():
+        with lock:
+            cons = list(live)
+        for c in cons:
+            try:
+                c.cancel_safe()
+            except Exception:
+                pass
+
     out = []
-    with ThreadPoolExecutor(max_workers=len(dbs)) as ex:
+    with _speculate.interruptible(ctl, _cancel), \
+            ThreadPoolExecutor(max_workers=len(dbs)) as ex:
         for df in ex.map(_one, dbs):
             if df is not None:
                 out.append(df)
+    _speculate.check(ctl)
     return out
