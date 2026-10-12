@@ -1437,14 +1437,15 @@ def _pg_agent_env(parent, marker) -> dict:
 
 def adapt_agent_prompt(folder, prompt: str) -> str:
     """The shared AGENT_PROMPT tells the agent to set DuckDB's memory_limit; a
-    ``wrap_pool_pertable_pg`` run says the same for psycopg.connect instead.
-    Unchanged for every other run."""
+    PostgreSQL run (vanilla or ``wrap_pool_pertable_pg``) names PostgreSQL's
+    usual per-session settings instead. Unchanged for every other run."""
     if _pg_marker(Path(folder).resolve()) is None:
         return prompt
     old = "set DuckDB's memory_limit in your DuckDB calls"
     if old not in prompt:
         raise ValueError("adapt_agent_prompt: the DuckDB memory note was not found")
-    return prompt.replace(old, "set memory_limit in your psycopg.connect calls")
+    return prompt.replace(old, "set work_mem and max_parallel_workers_per_gather in "
+                               "your PostgreSQL sessions")
 
 
 def pg_cleanup(folder) -> None:

@@ -8,9 +8,11 @@ Every connection pgloop opens goes through ``connect_tier``:
 * ``numeric`` is loaded as Python ``float`` (not ``Decimal``) on ALL connections;
 * the budget is applied per session: ``work_mem`` = the memory share and
   ``max_parallel_workers_per_gather`` = threads - 1 (the backend itself is one
-  thread).
+  process).
 
-Budget split: a caller budget ``(m, t)`` shared by ``w`` concurrent sessions
+The caller's budget ``(m, t)`` is read from the caller's own session
+(``session_budget``: its ``work_mem`` and ``max_parallel_workers_per_gather`` +
+1), set the usual PostgreSQL way. A budget shared by ``w`` concurrent sessions
 gives each ``(ceil(m / w), ceil(t / w))`` (``share``) -- used for the loop worker
 pool (``w = min(8, #queries)``) and for running one query on several samples
 (``w = #samples``).
@@ -27,7 +29,6 @@ import contextlib
 import json
 import math
 import os
-import re
 from pathlib import Path
 
 import pandas as _pd
@@ -101,37 +102,16 @@ def sample_pct(dbname):
 
 
 # ── budgets ──────────────────────────────────────────────────────────────────
-_UNITS = {"": 1, "b": 1,
-          "kb": 1000, "mb": 1000 ** 2, "gb": 1000 ** 3, "tb": 1000 ** 4,
-          "kib": 1024, "mib": 1024 ** 2, "gib": 1024 ** 3, "tib": 1024 ** 4}
-
-
-def parse_mem(v):
-    """Bytes for a memory budget given as an int (bytes) or a string such as
-    ``"8GB"`` / ``"8GiB"`` / ``"512 MB"`` (DuckDB's convention: KB/MB/GB are
-    powers of 1000, KiB/MiB/GiB powers of 1024). ``None`` passes through."""
-    if v is None:
-        return None
-    if isinstance(v, (int, float)):
-        return int(v)
-    m = re.match(r"\s*([\d.]+)\s*([a-zA-Z]*)\s*$", str(v))
-    if not m or m.group(2).lower() not in _UNITS:
-        raise ValueError(f"pgloop: cannot parse memory_limit {v!r} "
-                         f"(use e.g. '8GB', '8GiB' or a byte count).")
-    return int(float(m.group(1)) * _UNITS[m.group(2).lower()])
-
-
-def default_mem_bytes():
-    """DuckDB's default memory_limit: 80% of physical RAM."""
-    try:
-        return int(0.8 * os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
-    except Exception:
-        return 4 * 1024 ** 3
-
-
-def default_threads():
-    """DuckDB's default thread count: the number of CPU cores."""
-    return max(1, os.cpu_count() or 1)
+def session_budget(conn):
+    """The caller's budget, read from its own session the usual PostgreSQL way:
+    ``(work_mem in bytes, max_parallel_workers_per_gather + 1)`` -- memory per
+    sort/hash operation, and processes per query (the backend + its parallel
+    workers). Whatever set them counts: the server default, ``options='-c
+    work_mem=...'`` at connect, ``PGOPTIONS``, or a later ``SET``."""
+    wm_kb = int(conn.execute(
+        "SELECT setting::bigint FROM pg_settings WHERE name = 'work_mem'").fetchone()[0])
+    pw = int(_show(conn, "max_parallel_workers_per_gather"))
+    return wm_kb * 1024, max(0, pw) + 1
 
 
 def share(mem_bytes, threads, w):
@@ -160,6 +140,20 @@ def configure(conn, mem_bytes, threads, *, search_path=None, timeout_s=None):
     if timeout_s is not None:
         conn.execute(_sql.SQL("SET statement_timeout = {}").format(
             _sql.Literal(int(max(0.0, timeout_s) * 1000))))
+
+
+def connect_agent(dbname, options=None):
+    """The caller's own session on ``dbname``: autocommit, numeric -> float, and
+    the caller's libpq ``options`` (e.g. ``-c work_mem=1GB``) applied as-is; no
+    budget of pgloop's is imposed on it."""
+    conn = _pg.connect(dbname=dbname, autocommit=True,
+                       **({"options": options} if options else {}))
+    try:
+        conn.adapters.register_loader("numeric", _FloatLoader)
+    except Exception:
+        conn.close()
+        raise
+    return conn
 
 
 def connect_tier(dbname, mem_bytes, threads, *, search_path=None, timeout_s=None):

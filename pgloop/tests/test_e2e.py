@@ -52,7 +52,17 @@ def scratch_schemas(conn):
 
 
 def main():
-    conn = psycopg.connect("dbname=warehouse", memory_limit="2GB", threads=4)
+    # the budget is set the usual PostgreSQL way (libpq options / SET), and a
+    # DuckDB-style kwarg is rejected exactly as genuine psycopg rejects it
+    try:
+        psycopg.connect("dbname=warehouse", memory_limit="2GB")
+        raise AssertionError("memory_limit= was accepted")
+    except psycopg.ProgrammingError as e:
+        assert "memory_limit" in str(e), e
+    conn = psycopg.connect(
+        "dbname=warehouse",
+        options="-c work_mem=2GB -c max_parallel_workers_per_gather=3")
+    assert conn._budget() == (2 * 1024 ** 3, 4), conn._budget()
     raw = psycopg.Connection.connect(dbname="tpcds1", autocommit=True)  # genuine, for checks
 
     # 1. con.execute: small -> larger -> full
@@ -114,7 +124,11 @@ def main():
     conn2.close()
 
     # 6. the planner's spill flag shows up in a prompt when work_mem is tiny
-    small_conn = psycopg.connect("dbname=warehouse", memory_limit="64kB", threads=1)
+    small_conn = psycopg.connect("dbname=warehouse")
+    small_conn.execute("SET work_mem = '64kB'")          # SET runs on the session
+    small_conn.cursor().execute("SET max_parallel_workers_per_gather = 0")
+    assert small_conn.execute("SHOW work_mem").fetchone() == ("64kB",)
+    assert small_conn._budget() == (64 * 1024, 1), small_conn._budget()
     _, text = run("execute with 64kB budget", lambda: small_conn.execute(
         "SELECT ss_customer_sk, ss_net_paid FROM store_sales ORDER BY ss_net_paid DESC"
         " LIMIT 100000"))

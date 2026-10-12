@@ -12,11 +12,15 @@ worth it.
 ## Setup and Connection
 
 Use it exactly as you would use psycopg: `import psycopg` — nothing else about your
-code changes; the wrapper handles everything. Queries are PostgreSQL SQL.
+code changes; the wrapper handles everything.
 
-- Open a database with `con = psycopg.connect(...)` — the same signature as
-  psycopg, plus `memory_limit=` / `threads=` kwargs that set this connection's
-  memory (`work_mem`) and parallel workers.
+- Open a database with `con = psycopg.connect(...)` — psycopg's own signature.
+- Set this connection's resources the usual PostgreSQL way: `work_mem` (the
+  memory each sort or hash step of a query may use) and
+  `max_parallel_workers_per_gather` (the extra parallel worker processes a query
+  may use). Set them when connecting, with
+  `options="-c work_mem=... -c max_parallel_workers_per_gather=..."`, or later
+  with `con.execute("SET work_mem = '...'")`. Unset, the server defaults apply.
 - Run a single query with `con.execute(...)` (or `con.cursor().execute(...)`), and a sweep with `con.loop(...)`.
 
 **Do not reach the data any other way:**
@@ -32,7 +36,7 @@ Example:
 ```python
 import psycopg
 con = psycopg.connect("dbname=warehouse",
-                      memory_limit="8GB", threads=8)
+                      options="-c work_mem=24GB -c max_parallel_workers_per_gather=8")
 ```
 
 ## `con.execute` — your default for every ad-hoc query

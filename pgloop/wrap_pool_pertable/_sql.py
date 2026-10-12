@@ -37,6 +37,18 @@ def _walk(node):
             yield from _walk(item)
 
 
+def is_session_setting(sql):
+    """True if ``sql`` parses to statements that are all ``SET`` / ``RESET`` /
+    ``SHOW`` (session settings, e.g. ``SET work_mem = '1GB'``). False for
+    anything else, or for text that does not parse (e.g. ``%(name)s``)."""
+    try:
+        stmts = parse_sql(sql)
+    except Exception:
+        return False
+    return bool(stmts) and all(
+        isinstance(s.stmt, (ast.VariableSetStmt, ast.VariableShowStmt)) for s in stmts)
+
+
 # ── prefix CTEs ──────────────────────────────────────────────────────────────
 def parse_ctes(prefix):
     """``[(name, body_sql, aliases, self_ref), ...]`` for every CTE of a

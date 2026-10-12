@@ -63,7 +63,8 @@ def _print_df(title, df):
 
 def run_exec(lc, query, parameters=None, *, logger=None):
     """Interactive single-query execute on LoopConnection ``lc``."""
-    conn, tiers, m, t = lc._conn, lc._tiers, lc._mem, lc._threads
+    conn, tiers = lc._conn, lc._tiers
+    m, t = lc._budget()   # the caller's session budget, read at call time
     params = _conn.params_or_none(parameters)
     small = tiers["small"]
     share_small = max(1, len(small))

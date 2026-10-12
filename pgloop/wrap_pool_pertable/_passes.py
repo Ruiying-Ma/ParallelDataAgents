@@ -86,7 +86,8 @@ def run_passes(lc, prefix, chunks, sql_params, logger=None,
                top_k=None, top_p=None, order_by=None,
                param_keys=None, param_combos=None):
     """con.loop on LoopConnection ``lc`` (see module docstring)."""
-    conn, tiers, m, t = lc._conn, lc._tiers, lc._mem, lc._threads
+    conn, tiers = lc._conn, lc._tiers
+    m, t = lc._budget()   # the caller's session budget, read at call time
     n_small_rows, n_large_rows = _conn.subsample_sizes()
     trimming_requested = top_k is not None or top_p is not None
     order_cols = None
