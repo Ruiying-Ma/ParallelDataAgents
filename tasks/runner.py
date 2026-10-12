@@ -302,6 +302,12 @@ _LOOP_SUBSAMPLE = {"100": (10_000, 100_000), "10": (1_000, 10_000)}
 _LOOP_SUBSAMPLE_TASK = {
     ("gender_spending_pattern", "10"): (10_000, 100_000),
     ("correlated_pairs", "10"): (10_000, 100_000),
+    # fd_hard sf10 m1 (join-synopsis) samples: 100k / 1m store_sales rows, the same
+    # sizes as gsp/cp's sf10 per-table samples -> the same 10k / 100k loop sub-sample.
+    ("fd_hard", "10"): (10_000, 100_000),
+    # fd_hard sf20 / sf40 m1 samples (same 100k / 1m store_sales rows as sf10).
+    ("fd_hard", "20"): (10_000, 100_000),
+    ("fd_hard", "40"): (10_000, 100_000),
 }
 # gsp + correlated_pairs sf 1/2/5/20/40 (built 2026-10-10): the same 100k / 1m
 # per-table samples -> the same 10k / 100k sub-sample. Listed explicitly (the
