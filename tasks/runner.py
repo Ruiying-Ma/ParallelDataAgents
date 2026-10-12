@@ -266,7 +266,8 @@ _WRAP_POOL_PERTABLE_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_p
 # them. The pertable CODE (equal-budget execute, in-memory sub-sampled loop) is used
 # unchanged on top of these samples. Any other task without pertable samples still
 # fails loudly (no silent fallback).
-_PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "habitual_returner_discovery"})
+_PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "habitual_returner_discovery",
+                                           "habitual_returner_discovery_v2"})
 
 # Variants whose agent process must run with the project dir on PYTHONPATH so
 # the shipped ``sitecustomize.py`` is imported at interpreter startup (before
@@ -342,6 +343,9 @@ _LOOP_SUBSAMPLE_TASK = {
     # fd_hard sf10 m1 (join-synopsis) samples: 100k / 1m store_sales rows, the same
     # sizes as gsp/cp's sf10 per-table samples -> the same 10k / 100k loop sub-sample.
     ("fd_hard", "10"): (10_000, 100_000),
+    # habitual_returner_discovery_v2 sf10 (customer universe samples, 5k / 50k
+    # customers): the same 10k / 100k loop sub-sample as the other tasks.
+    ("habitual_returner_discovery_v2", "10"): (10_000, 100_000),
     # fd_hard sf20 / sf40 m1 samples (same 100k / 1m store_sales rows as sf10).
     ("fd_hard", "20"): (10_000, 100_000),
     ("fd_hard", "40"): (10_000, 100_000),
@@ -1236,8 +1240,8 @@ def _task_row_cap(task_name):
     rest is written to a CSV). 50 for habitual_returner_discovery +
     gender_spending_pattern(_hard), 100 else."""
     return 50 if task_name in (
-        "habitual_returner_discovery", "gender_spending_pattern_hard",
-        "gender_spending_pattern") else 100
+        "habitual_returner_discovery", "habitual_returner_discovery_v2",
+        "gender_spending_pattern_hard", "gender_spending_pattern") else 100
 
 
 def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
@@ -1730,7 +1734,7 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _GENDER_SPENDING_PATTERN_3_CODEX_GPT55_LIMITS.get(str(sf))
         return None
-    if task_name == "habitual_returner_discovery":
+    if task_name in ("habitual_returner_discovery", "habitual_returner_discovery_v2"):
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _HABITUAL_RETURNER_DISCOVERY_CODEX_GPT55_LIMITS.get(str(sf))
         return None

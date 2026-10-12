@@ -592,3 +592,44 @@ def dangling_counts(sample_db, edges=None):
     finally:
         con.close()
     return res
+
+
+# ── seeded selection + closure helpers (shared by the join-synopsis-style
+#    task samplers: fd_hard m1, habitual_returner_discovery_v2) ──────────────────
+_HASH_SPACE = 2 ** 64  # DuckDB hash() is a UBIGINT
+
+
+def seeded_select_sql(table, source_alias, key_expr="rowid", *, n, min_rows, max_rows,
+                      sample_ratio, seed):
+    """``(SELECT ...)`` choosing rows of ``<source_alias>.main.<table>`` by the
+    per-table rule (all rows if n <= min_rows; the min_rows / max_rows lowest hashes;
+    else Bernoulli at sample_ratio), deterministically by
+    ``hash(xor(hash(<key_expr>), mix))`` with ``mix`` = 64-bit BLAKE2b of (table,
+    setting, seed): a full re-mix, so different seeds / tables / settings draw
+    independently. Returns ``(sql, mode)``. Same selection as tasks/fd_hard/_sample_db.py."""
+    import hashlib
+    tag = f"{table}|{float(sample_ratio):.6g}|{int(min_rows)}|{int(max_rows)}|{int(seed)}"
+    mix = int.from_bytes(hashlib.blake2b(tag.encode(), digest_size=8).digest(), "big")
+    key = f"hash(xor(hash({key_expr}), {mix}::UBIGINT))"
+    src = f'{source_alias}.main."{table}"'
+    if n <= min_rows:
+        return f"SELECT * FROM {src}", "copy"
+    if n * sample_ratio < min_rows:
+        return f"SELECT * FROM {src} ORDER BY {key} LIMIT {int(min_rows)}", "min"
+    if n * sample_ratio < max_rows:
+        thr = min(int(sample_ratio * _HASH_SPACE), _HASH_SPACE - 1)
+        return f"SELECT * FROM {src} WHERE {key} < {thr}::UBIGINT", "ratio"
+    return f"SELECT * FROM {src} ORDER BY {key} LIMIT {int(max_rows)}", "max"
+
+
+def closure_edges(edges, start):
+    """FK edges reachable (child -> parent, transitively) from the tables in
+    ``start``, and the set of tables they reach (``start`` included)."""
+    reach, used = set(start), []
+    while True:
+        new = [e for e in edges if e[0] in reach and e not in used]
+        if not new:
+            return used, reach
+        for e in new:
+            used.append(e)
+            reach.add(e[2])
