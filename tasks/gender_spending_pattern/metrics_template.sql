@@ -16,7 +16,7 @@
 -- METRICS CONVENTION (percentage points)
 --   F_pct / M_pct are each gender's share of ITS OWN total spend, so they each
 --   sum to 100 across all groups. avg_diff is in pp.
---   PASS THRESHOLD:  avg_diff > 47.
+--   PASS THRESHOLD:  avg_diff > 47, with n_groups = 4.
 
 -- ── Summary metric ──────────────────────────────────────────────────────────
 --   avg_diff = mean per-group gap between the two distributions
@@ -35,5 +35,6 @@ diffs AS (
     FROM dist
 )
 SELECT
-    AVG(diff) AS avg_diff
+    AVG(diff) AS avg_diff,
+    COUNT(*)  AS n_groups
 FROM diffs;
