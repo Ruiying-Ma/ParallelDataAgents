@@ -1,5 +1,6 @@
 mlflow.db
 results/
+results_old/
 test/
 .history/
 claude_tasks/
@@ -298,3 +299,8 @@ __marimo__/
 interactive_wrap_test.py
 wrap_playground/
 tasks/fd_hard/duckloop_hint_old.md
+read_unopt_ext/
+
+# duckloop cost-model design notes (code-adjacent docs, not committed with the code)
+duckloop_variants/loop_sample_db/wrap/plan_cost_spill_refinement.md
+duckloop_variants/loop_sample_db/wrap_pool_pertable/INMEM_PREFIX_PLAN.md
