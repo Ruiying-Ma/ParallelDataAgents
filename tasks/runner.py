@@ -266,7 +266,8 @@ _WRAP_POOL_PERTABLE_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_p
 # them. The pertable CODE (equal-budget execute, in-memory sub-sampled loop) is used
 # unchanged on top of these samples. Any other task without pertable samples still
 # fails loudly (no silent fallback).
-_PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "habitual_returner_discovery",
+_PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "fd_hard_a", "fd_hard_b", "fd_hard_c",
+                                           "habitual_returner_discovery",
                                            "habitual_returner_discovery_v2"})
 
 # Variants whose agent process must run with the project dir on PYTHONPATH so
@@ -349,6 +350,11 @@ _LOOP_SUBSAMPLE_TASK = {
     # fd_hard sf20 / sf40 m1 samples (same 100k / 1m store_sales rows as sf10).
     ("fd_hard", "20"): (10_000, 100_000),
     ("fd_hard", "40"): (10_000, 100_000),
+    # fd_hard_a / _b / _c (fd_hard variants with different planted determinants, 2026-10-12):
+    # the same m1 samples (100k / 1m store_sales rows) -> the same 10k / 100k sub-sample.
+    ("fd_hard_a", "10"): (10_000, 100_000),
+    ("fd_hard_b", "10"): (10_000, 100_000),
+    ("fd_hard_c", "10"): (10_000, 100_000),
 }
 # gsp + correlated_pairs sf 1/2/5/20/40 (built 2026-10-10): the same 100k / 1m
 # per-table samples -> the same 10k / 100k sub-sample. Listed explicitly (the
@@ -372,6 +378,8 @@ _PG_HDD_ONLY_TIERS |= {(t, sf) for t in ("gender_spending_pattern", "correlated_
                        for sf in ("1", "2", "5", "20", "40")}
 # fd_hard sf20 / sf40 tiers: HDD cluster only.
 _PG_HDD_ONLY_TIERS |= {("fd_hard", "20"), ("fd_hard", "40")}
+# fd_hard_a / _b / _c sf10 tiers: HDD cluster only.
+_PG_HDD_ONLY_TIERS |= {(t, "10") for t in ("fd_hard_a", "fd_hard_b", "fd_hard_c")}
 # The name the agent is told to connect to (display only: pgloop always opens S1).
 _PG_DISPLAY_DB = "warehouse"
 # task.md wording -> the PostgreSQL database (longest phrase first).
@@ -1726,7 +1734,7 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
         if agent == "codex" and model == "gpt-5.5":
             return _VIEW_REVERSE_ENGINEERING_CODEX_GPT55_LIMITS.get(str(sf))
         return None
-    if task_name == "fd_hard":
+    if task_name in ("fd_hard", "fd_hard_a", "fd_hard_b", "fd_hard_c"):
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _FD_HARD_CODEX_GPT55_LIMITS.get(str(sf))
         return None
