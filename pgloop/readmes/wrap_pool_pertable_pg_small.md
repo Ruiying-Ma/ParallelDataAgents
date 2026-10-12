@@ -105,7 +105,7 @@ The other parameters are:
 
 ### Returns
 
-A single `pandas.DataFrame` — every query's result concatenated together. Each result is prepended with the loop-variable values of the query that produced it, so you can tell which candidate each result came from.
+A single `pandas.DataFrame` — every query's result concatenated together. Each result is prepended with the loop-variable values of the query that produced it, so you can tell which hypothesis each result came from.
 
 ### Example: from a hand-written loop to `loop`
 
@@ -146,19 +146,17 @@ df = con.loop(
 
 You MUST follow every rule below.
 
-### Sweep comprehensively with `con.loop` until you find a fully task-compliant answer
+### Explore the data with `con.execute` to form hypotheses, and sweep them with `con.loop` until you find a fully task-compliant answer
 
-Find the answer by **sweeping candidates with `con.loop`**, never with ad-hoc,
-single-point `con.execute` queries — those are not comprehensive and miss the
-answer (use `con.execute` only for a genuine one-off). Work as follows:
+Find the answer by **exploring the data with `con.execute`**, reasoning about what it shows to form promising hypotheses, and **testing them together in a single `con.loop` call**. When forming and testing hypotheses, avoid both blind sweeps that are not grounded in exploration and ad-hoc tests of one hypothesis at a time — both are inefficient and ineffective. Work as follows:
 
-1. Form hypotheses.
-2. Sweep them in **one wide `con.loop`** — not ad-hoc `con.execute`.
-3. Until you have an answer that strictly satisfies the task (all requirements under `## Objective`), you haven't searched enough: sweep more hypotheses you haven't tried yet.
-4. Before finalizing, you MUST validate your answer on the **full** data with `con.execute` — never submit on sample evidence alone. If it is too expensive to confirm there, you may 
-- overfit: sweep more hypotheses you haven't tried yet, avoiding overfitting,
-- write an unnecessarily expensive query: rewrite it to be cheaper to run, or
-- set an overly small memory limit: raise it if there is enough memory left
+1. Explore the data with `con.execute`, and form hypotheses from what the data shows.
+2. Test the hypotheses together in **one `con.loop`** — not with ad-hoc `con.execute` calls.
+3. Until you have an answer that strictly satisfies the task (all requirements under `## Objective`), you haven't searched enough: explore the data more deeply and sweep hypotheses you haven't tried yet.
+4. Before finalizing, you MUST validate your answer on the **full** data with `con.execute` — never submit on sample evidence alone. If it is too expensive to confirm there, you may have
+- overfit: explore the data further and form new hypotheses you haven't tried yet, avoiding overfitting;
+- written an unnecessarily expensive query: rewrite it to be cheaper to run; or
+- set an overly small memory limit: raise it if there is enough memory left.
 
 ### Never print results yourself
 - `con.loop` and `con.execute` already print their results — never re-print them yourself.
@@ -204,4 +202,4 @@ the **full** data, so a tight cut is what makes a large sweep cheap.
   hold. Only a few survive (including the ground-truth answer).
 - **Validate survivors on the full data, sparingly.** The
   full data it is much slower — treat it as your validation dataset: escalate only your
-  strongest few candidates, and never sweep on it.
+  strongest few hypotheses, and never sweep on it.

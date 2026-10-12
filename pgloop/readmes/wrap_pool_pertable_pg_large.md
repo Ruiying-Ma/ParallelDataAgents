@@ -87,7 +87,7 @@ con.loop(
 | Syntax | Meaning | Pass as kwarg |
 | --- | --- | --- |
 | `{name}` | **Loop variable** — `loop` renders the template once per value in the list. | `name=[...]` (a list) |
-| `%(name)s` | **SQL parameter** — psycopg's named parameter, bound at execute time, never substituted into the SQL text (write a literal `%` as `%%`). | `name=value` (a scalar) |
+| `%(name)s` | **SQL parameter** — psycopg's named parameter, bound at execute time, never substituted into the SQL text. | `name=value` (a scalar) |
 
 If you pass multiple loop variables, `loop` iterates over every
 combination of them (a Cartesian product); trim the product with `where`
@@ -108,7 +108,7 @@ The other parameters are:
 
 ### Returns
 
-A single `pandas.DataFrame` — every query's result concatenated together. Each result is prepended with the loop-variable values of the query that produced it, so you can tell which candidate each result came from.
+A single `pandas.DataFrame` — every query's result concatenated together. Each result is prepended with the loop-variable values of the query that produced it, so you can tell which hypothesis each result came from.
 
 ### Example: from a hand-written loop to `loop`
 
@@ -149,19 +149,17 @@ df = con.loop(
 
 You MUST follow every rule below.
 
-### Sweep comprehensively with `con.loop` until you find a fully task-compliant answer
+### Explore the data with `con.execute` to form hypotheses, and sweep them with `con.loop` until you find a fully task-compliant answer
 
-Find the answer by **sweeping candidates with `con.loop`**, never with ad-hoc,
-single-point `con.execute` queries — those are not comprehensive and miss the
-answer (use `con.execute` only for a genuine one-off). Work as follows:
+Find the answer by **exploring the data with `con.execute`**, reasoning about what it shows to form promising hypotheses, and **testing them together in a single `con.loop` call**. When forming and testing hypotheses, avoid both blind sweeps that are not grounded in exploration and ad-hoc tests of one hypothesis at a time — both are inefficient and ineffective. Work as follows:
 
-1. Form hypotheses.
-2. Sweep them in **one wide `con.loop`** — not ad-hoc `con.execute`.
-3. Until you have an answer that strictly satisfies the task (all requirements under `## Objective`), you haven't searched enough: sweep more hypotheses you haven't tried yet.
-4. Before finalizing, you MUST validate your answer on the **full** data with `con.execute` — never submit on sample evidence alone. If it is too expensive to confirm there, you may 
-- overfit: sweep more hypotheses you haven't tried yet, avoiding overfitting,
-- write an unnecessarily expensive query: rewrite it to be cheaper to run, or
-- set an overly small memory limit: raise it if there is enough memory left
+1. Explore the data with `con.execute`, and form hypotheses from what the data shows.
+2. Test the hypotheses together in **one `con.loop`** — not with ad-hoc `con.execute` calls.
+3. Until you have an answer that strictly satisfies the task (all requirements under `## Objective`), you haven't searched enough: explore the data more deeply and sweep hypotheses you haven't tried yet.
+4. Before finalizing, you MUST validate your answer on the **full** data with `con.execute` — never submit on sample evidence alone. If it is too expensive to confirm there, you may have
+- overfit: explore the data further and form new hypotheses you haven't tried yet, avoiding overfitting;
+- written an unnecessarily expensive query: rewrite it to be cheaper to run; or
+- set an overly small memory limit: raise it if there is enough memory left.
 
 ### Never print results yourself
 - `con.loop` and `con.execute` already print their results — never re-print them yourself.
@@ -209,8 +207,8 @@ Only the queries kept by `top_k` / `top_p` (ranked on the sample) are re-run on
   - The whole sweep is capped at ~200s, shared across your queries — so the more you
     sweep, the shorter each query's time limit, and any query that overruns is killed
     (dropped from the sweep, never escalated). 
-    - Many kills means you are sweeping too many candidates: be more selective instead of blindly sweeping unlikely ones. 
+    - Many kills mean you are sweeping too many hypotheses blindly: be more selective, grounding your choices in your exploration of the data, instead of blindly sweeping unlikely ones.
     - Otherwise, a killed query is already too slow on this ~{{sample_ratio}} sample, so it would be far slower on the larger/full data; such a kill signals a query is too expensive.
 - **Validate survivors on the larger sample, sparingly.** At ~{{sample_ratio_large}} of the
-  full data it is much slower — treat it as your validation dataset: escalate only your strongest few candidates, and never sweep on it. It is large enough to trust on its own — a candidate that holds on the larger sample almost certainly holds on the full data.
-- **Never run on the full data** until you are finalizing your answer — never use it to check intermediate candidates.
+  full data it is much slower — treat it as your validation dataset: escalate only your strongest few hypotheses, and never sweep on it. It is large enough to trust on its own — a hypothesis that holds on the larger sample almost certainly holds on the full data.
+- **Never run on the full data** until you are finalizing your answer — never use it to check intermediate hypotheses.
