@@ -39,6 +39,7 @@ import decimal
 import math
 import numbers
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -47,6 +48,7 @@ import numpy as _np
 import pandas as _pd
 
 from . import _materialize  # prefix materialization on replicas (con.loop stddev)
+from . import _speculate
 
 _REPLICAS_ENV = "DUCKLOOP_SAMPLE_DB_REPLICAS"            # small-sample replicas
 _LARGE_REPLICAS_ENV = "DUCKLOOP_SAMPLE_DB_LARGE_REPLICAS"  # larger-sample replicas (sf>=100)
@@ -221,6 +223,9 @@ def format_line(label, dfs, *, ordered=True, sample_word="small"):
 
 
 # ── con.execute: run the query on the replica small samples ──────────────────
+_CANCELLED = object()   # a replica query ended by close(), not by its own error
+
+
 class ReplicaExecRunner:
     """Runs ``query`` on each replica small sample (READ-ONLY, no prefix) in
     background threads started UP FRONT — so they OVERLAP the primary's
@@ -231,15 +236,21 @@ class ReplicaExecRunner:
     an EQUAL ceil(budget/5). ``results()`` blocks until every replica finishes and
     returns the successful result DataFrames (a replica that errors, spills, or
     yields no result set is dropped); ``close()`` frees the pool on any
-    early-return path (running threads self-close their own connections)."""
+    early-return path (running threads self-close their own connections) and
+    interrupts replica queries still running; ``results_by_path()`` keeps the
+    replicas that finished before a close (a speculative stop), so a resumed
+    stage re-runs only the others (``paths=`` the ones still missing)."""
 
     def __init__(self, query, parameters, memory_limit, threads, env=_REPLICAS_ENV,
-                 share=None):
+                 share=None, paths=None):
         self._query = query
         self._params = parameters
         self._ml = memory_limit
         self._threads = threads
-        self._paths = replica_paths(env)
+        self._paths = replica_paths(env) if paths is None else list(paths)
+        self._live = set()
+        self._lock = threading.Lock()
+        self._closing = False
         # split the budget across `share` samples (default: the replicas only);
         # the variant passes #replicas+1 so primary+replicas each get budget/5.
         self._share = max(1, int(share)) if share else max(1, len(self._paths))
@@ -254,7 +265,13 @@ class ReplicaExecRunner:
     def _run_one(self, path):
         con = None
         try:
+            if self._closing:
+                return _CANCELLED
             con = duckdb.connect(str(path), read_only=True)
+            with self._lock:
+                self._live.add(con)
+            if self._closing:
+                return _CANCELLED
             _apply_cfg(con, self._ml, self._threads, self._share)
             cur = (con.execute(self._query, self._params)
                    if self._params is not None else con.execute(self._query))
@@ -262,13 +279,36 @@ class ReplicaExecRunner:
                 return None
             return cur.df()
         except Exception:
-            return None
+            return _CANCELLED if self._closing else None
         finally:
             if con is not None:
+                with self._lock:
+                    self._live.discard(con)
                 try:
                     con.close()
                 except Exception:
                     pass
+
+    def results_by_path(self):
+        """``{path: df_or_None}`` for the replicas that FINISHED (``None`` = it
+        failed or had no result set); one cancelled by ``close()`` (or never
+        started) is left out. Waits for the running ones (after a ``close()``
+        they end promptly)."""
+        out = {}
+        for p, f in zip(self._paths, self._futs):
+            if f.cancelled():
+                continue
+            try:
+                df = f.result()
+            except Exception:
+                df = None
+            if df is _CANCELLED:
+                continue
+            out[p] = df
+        if self._ex is not None:
+            self._ex.shutdown(wait=False)
+            self._ex = None
+        return out
 
     def results(self):
         """Block until every replica query finishes; return the successful result
@@ -281,7 +321,7 @@ class ReplicaExecRunner:
                     df = f.result()
                 except Exception:
                     df = None
-                if df is not None:
+                if df is not None and df is not _CANCELLED:
                     out.append(df)
             self._results = out
         if self._ex is not None:
@@ -290,10 +330,19 @@ class ReplicaExecRunner:
         return self._results
 
     def close(self):
-        """Free the pool without waiting (safe on any early-return path)."""
+        """Free the pool without waiting (safe on any early-return path); interrupt
+        replica queries still running."""
+        self._closing = True
         for f in self._futs:
             if not f.done():
                 f.cancel()
+        with self._lock:
+            live = list(self._live)
+        for con in live:
+            try:
+                con.interrupt()
+            except Exception:
+                pass
         if self._ex is not None:
             self._ex.shutdown(wait=False)
             self._ex = None
@@ -413,23 +462,40 @@ def run_query_on_replicas(query, parameters, *, memory_limit, threads,
 
 def run_top1_subsampled_on_replicas(prefix, part, n_rows, parameters, *,
                                     memory_limit, threads, env=_REPLICAS_ENV,
-                                    share=None):
+                                    share=None, ctl=None):
     """con.loop stddev for the wrap_pool_pertable variant: on each replica, INLINE
     the prefix with the terminal CTE reservoir-sub-sampled to ``n_rows`` (see
     ``inline_prefix_subsample``) and run the top-1 ``part`` over it — one
     read-only self-contained query per replica, no temp table. This matches the
     primary's 10k/100k sub-sampled loop (apples-to-apples). Returns the successful
     result DataFrames (a replica that errors/spills/empties is dropped). Budget
-    split across ``share`` samples (default: the replicas)."""
+    split across ``share`` samples (default: the replicas). A speculative stop
+    (``ctl``) interrupts the replica queries and raises ``_speculate.Stopped``."""
     paths = replica_paths(env)
     if not paths:
         return []
     sh = max(1, int(share)) if share else len(paths)
+    live, lock = set(), threading.Lock()
+
+    def _interrupt():
+        with lock:
+            cons = list(live)
+        for c in cons:
+            try:
+                c.interrupt()
+            except Exception:
+                pass
 
     def _one(path):
         con = None
         try:
+            if _speculate.stopped(ctl):
+                return None
             con = duckdb.connect(str(path), read_only=True)
+            with lock:
+                live.add(con)
+            if _speculate.stopped(ctl):
+                return None
             _apply_cfg(con, memory_limit, threads, sh)
             q = inline_prefix_subsample(con, prefix, part, n_rows)
             cur = (con.execute(q, parameters) if parameters is not None
@@ -441,14 +507,18 @@ def run_top1_subsampled_on_replicas(prefix, part, n_rows, parameters, *,
             return None
         finally:
             if con is not None:
+                with lock:
+                    live.discard(con)
                 try:
                     con.close()
                 except Exception:
                     pass
 
     out = []
-    with ThreadPoolExecutor(max_workers=len(paths)) as ex:
+    with _speculate.interruptible(ctl, _interrupt), \
+            ThreadPoolExecutor(max_workers=len(paths)) as ex:
         for df in ex.map(_one, paths):
             if df is not None:
                 out.append(df)
+    _speculate.check(ctl)
     return out

@@ -257,7 +257,7 @@ def _base_variant(v):
 _WRAP_POOL_PERTABLE_DIR = (
     REPO_ROOT / "duckloop_variants" / "loop_sample_db" / "wrap_pool_pertable"
 )
-_WRAP_POOL_PERTABLE_OVERLAY = ("__init__.py", "_pertable.py", "_stddev.py")
+_WRAP_POOL_PERTABLE_OVERLAY = ("__init__.py", "_pertable.py", "_speculate.py", "_stddev.py")
 _WRAP_POOL_PERTABLE_README_SMALL = REPO_ROOT / "duckloop_readmes" / "wrap_pool_pertable_small.md"
 _WRAP_POOL_PERTABLE_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_pertable_large.md"
 # Tasks whose wrap_pool_pertable runs stage the ORIGINAL ratio samples (+ their cached
