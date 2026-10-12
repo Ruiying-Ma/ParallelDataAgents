@@ -289,9 +289,46 @@ _PGLOOP_README_SMALL = REPO_ROOT / "pgloop" / "readmes" / "wrap_pool_pertable_pg
 _PGLOOP_README_LARGE = REPO_ROOT / "pgloop" / "readmes" / "wrap_pool_pertable_pg_large.md"
 _PG_CACHE_ROOT = Path.home() / "pg_cache"
 _PG_MARKER = ".duckloop_backend.json"
-_PG_HOST, _PG_PORT = "localhost", 5432
+_PG_HOST = "localhost"
+# Which PostgreSQL cluster a run uses. Each worker can hold two copies of the tier
+# databases: ``ssd`` = cluster 16/main (data dir on the pd-ssd, port 5432) and
+# ``hdd`` = cluster 16/hdd (data dir on the boot pd-standard disk, the same disk
+# as the DuckDB cache, port 5433; parallel_vms/pg_hdd_copy_worker.sh). Selected
+# by --pg-storage, which sets the PG_STORAGE env var (the worker script sets it
+# too); the chosen port is recorded in the trial's marker file, so the agent env
+# and pg_cleanup follow it. Default ssd.
+_PG_STORAGE_PORTS = {"ssd": 5432, "hdd": 5433}
+_PG_STORAGE_ENV = "PG_STORAGE"
+
+
+def _pg_storage() -> str:
+    st = os.environ.get(_PG_STORAGE_ENV, "ssd") or "ssd"
+    if st not in _PG_STORAGE_PORTS:
+        raise ValueError(f"{_PG_STORAGE_ENV}={st!r}: expected one of {sorted(_PG_STORAGE_PORTS)}")
+    return st
+
+
+def _pg_port(marker=None) -> int:
+    """The port of this run's cluster: the marker's (set at setup) if given, else
+    the current PG_STORAGE selection."""
+    if marker is not None and "port" in marker:
+        return int(marker["port"])
+    return _PG_STORAGE_PORTS[_pg_storage()]
+
+
 _PG_AGENT_ROLE, _PG_AGENT_PASSFILE = "duckloop", _PG_CACHE_ROOT / ".pgpass_duckloop"
-_PG_ADMIN_ROLE, _PG_ADMIN_PASSFILE = "pgadmin", _PG_CACHE_ROOT / ".pgpass_admin"
+# The harness never connects as an admin role: the agent can read every file the
+# harness can, so an admin password file would hand it a superuser. Admin work
+# (the vanilla copy, integrity checks) runs in the worker scripts as
+# ``sudo -u postgres psql``, which the sandboxed agent cannot do.
+#
+# Vanilla on PostgreSQL (``--backend pg``): the worker script copies the task's
+# full database to ``_PG_VANILLA_DB`` (CREATE DATABASE ... TEMPLATE, labelled
+# with a database comment) owned by ``_PG_VANILLA_ROLE``, which may write
+# anything in it and cannot connect to the shared tier databases.
+_PG_VANILLA_ROLE, _PG_VANILLA_PASSFILE = "vanilla", _PG_CACHE_ROOT / ".pgpass_vanilla"
+_PG_VANILLA_DB = "warehouse"
+_PG_VANILLA_VARIANT = "vanilla_pg"
 # con.loop prefix sub-sample rows (small, large) per sf -- shared by pgloop
 # (wrap_pool_pertable_pg) and duckloop (wrap_pool_pertable).
 _LOOP_SUBSAMPLE = {"100": (10_000, 100_000), "10": (1_000, 10_000)}
@@ -325,6 +362,12 @@ def _loop_subsample(ctask, sf):
     """``(small, large)`` con.loop prefix sub-sample rows for ``(ctask, sf)``."""
     sf = str(sf)
     return _LOOP_SUBSAMPLE_TASK.get((ctask, sf), _LOOP_SUBSAMPLE.get(sf, _LOOP_SUBSAMPLE["100"]))
+_PG_HDD_ONLY_TIERS = {("gender_spending_pattern", "10"), ("correlated_pairs", "10")}
+# The sf 1/2/5/20/40 tier databases exist on the HDD cluster only.
+_PG_HDD_ONLY_TIERS |= {(t, sf) for t in ("gender_spending_pattern", "correlated_pairs")
+                       for sf in ("1", "2", "5", "20", "40")}
+# fd_hard sf20 / sf40 tiers: HDD cluster only.
+_PG_HDD_ONLY_TIERS |= {("fd_hard", "20"), ("fd_hard", "40")}
 # The name the agent is told to connect to (display only: pgloop always opens S1).
 _PG_DISPLAY_DB = "warehouse"
 # task.md wording -> the PostgreSQL database (longest phrase first).
@@ -1151,13 +1194,18 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
 
 
 # ── wrap_pool_pertable_pg (PostgreSQL) ─────────────────────────────────────────
-def _pg_connect(dbname, role=None, passfile=None):
+def _pg_connect(dbname, role, passfile, port=None):
     """An autocommit psycopg connection to a database on this worker's server
-    (as the admin role unless told otherwise)."""
+    (``port``: default the PG_STORAGE selection), as one of the agent roles
+    (never an admin role)."""
     import psycopg
-    return psycopg.connect(host=_PG_HOST, port=_PG_PORT, user=role or _PG_ADMIN_ROLE,
-                           dbname=dbname, passfile=str(passfile or _PG_ADMIN_PASSFILE),
-                           autocommit=True)
+    return psycopg.connect(host=_PG_HOST, port=port or _pg_port(), user=role, dbname=dbname,
+                           passfile=str(passfile), autocommit=True)
+
+
+def _pg_vanilla_label(source):
+    """The database comment the worker script puts on the vanilla copy."""
+    return f"vanilla copy of {source}"
 
 
 def _pg_tiers(ctask, sf):
@@ -1231,9 +1279,14 @@ def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
 
     task_name = resolve_task_name(folder)
     ctask = _DB_CACHE_ALIAS.get(task_name, task_name)
+    if (ctask, sf) in _PG_HDD_ONLY_TIERS and _pg_storage() != "hdd":
+        raise ValueError(
+            f"wrap_pool_pertable_pg: {ctask} sf{sf} tiers were rebuilt (100k/1m rows per "
+            f"table) on the HDD cluster only; the {_pg_storage()} cluster still holds the "
+            f"old 10k/100k samples. Run with --pg-storage hdd.")
     tiers = _pg_tiers(ctask, sf)
     names = tiers["small"] + tiers["large"] + [tiers["full"]]
-    with _pg_connect("postgres") as c:
+    with _pg_connect("postgres", _PG_AGENT_ROLE, _PG_AGENT_PASSFILE) as c:
         have = {r[0] for r in c.execute(
             "SELECT datname FROM pg_database WHERE datname = ANY(%s)", [names]).fetchall()}
     missing = [n for n in names if n not in have]
@@ -1250,6 +1303,7 @@ def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
     import hashlib
     marker = {
         "backend": "pg", "variant": "wrap_pool_pertable_pg",
+        "storage": _pg_storage(), "port": _pg_port(),
         "task": task_name, "ctask": ctask, "sf": sf, **tiers,
         "sidecar_dir": str(sidecar_dir),
         "subsample": list(_PG_SUBSAMPLE_TASK.get((ctask, sf)) or _PG_SUBSAMPLE[sf]),
@@ -1257,7 +1311,8 @@ def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
         "appname": "duckloop:" + hashlib.sha1(folder.name.encode()).hexdigest()[:12],
     }
     (folder / _PG_MARKER).write_text(json.dumps(marker, indent=2))
-    print(f"[pgloop] tiers checked: {names[0]} .. {names[-1]} (sidecars {sidecar_dir})")
+    print(f"[pgloop] tiers checked on {_pg_storage()} (port {_pg_port()}): "
+          f"{names[0]} .. {names[-1]} (sidecars {sidecar_dir})")
 
     task_md = work / "task.md"
     text = task_md.read_text()
@@ -1282,17 +1337,89 @@ def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
           f"+ connector -> {task_md}")
 
 
+def _setup_pg_vanilla(folder: Path, *, sf) -> None:
+    """Prepare a vanilla run on PostgreSQL (``--backend pg``), same layout as
+    ``wrap_pool_pertable_pg`` minus pgloop::
+
+        <folder>/                 (NOT the agent's cwd)
+          work/                   (the agent's cwd: task.md + task files; no DB file)
+          .duckloop_backend.json  (database, role, app name)
+
+    The agent connects with the GENUINE psycopg to ``_PG_VANILLA_DB``: a private
+    writable copy of the task's full database, made by the worker script before
+    this run (so nothing is copied here). Setup only CHECKS that the copy exists,
+    carries the label for this task's full database, and is owned by the
+    vanilla role."""
+    _tn = resolve_task_name(folder)
+    _ct = _DB_CACHE_ALIAS.get(_tn, _tn)
+    if sf is None or (str(sf) not in _PG_SUBSAMPLE and (_ct, str(sf)) not in _PG_SUBSAMPLE_TASK):
+        raise ValueError(f"--backend pg needs sf in {sorted(_PG_SUBSAMPLE)} or a (task, sf) "
+                         f"entry in _PG_SUBSAMPLE_TASK (got {_ct!r}, {sf!r})")
+    sf = str(sf)
+    work = folder / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    for entry in list(folder.iterdir()):
+        if entry != work:
+            shutil.move(str(entry), str(work / entry.name))
+    db = work / "db.duckdb"
+    if db.exists():
+        db.unlink()      # a hardlink to the read-only cache; the cache is untouched
+        print(f"[pg] removed {db} (the agent works on PostgreSQL only)")
+
+    task_name = resolve_task_name(folder)
+    ctask = _DB_CACHE_ALIAS.get(task_name, task_name)
+    source = _pg_tiers(ctask, sf)["full"]
+    with _pg_connect(_PG_VANILLA_DB, _PG_VANILLA_ROLE, _PG_VANILLA_PASSFILE) as c:
+        label = c.execute("SELECT shobj_description(oid, 'pg_database') FROM pg_database "
+                          "WHERE datname = current_database()").fetchone()[0]
+        not_owned = c.execute("SELECT count(*) FROM pg_tables WHERE schemaname = 'public' "
+                              "AND tableowner <> current_user").fetchone()[0]
+    if label != _pg_vanilla_label(source):
+        raise RuntimeError(f"--backend pg: database {_PG_VANILLA_DB!r} is labelled {label!r}, "
+                           f"expected {_pg_vanilla_label(source)!r} (the worker script makes it)")
+    if not_owned:
+        raise RuntimeError(f"--backend pg: {not_owned} table(s) in {_PG_VANILLA_DB!r} are "
+                           f"not owned by {_PG_VANILLA_ROLE!r}")
+    import hashlib
+    marker = {
+        "backend": "pg", "variant": _PG_VANILLA_VARIANT, "task": task_name,
+        "storage": _pg_storage(), "port": _pg_port(),
+        "ctask": ctask, "sf": sf, "dbname": _PG_VANILLA_DB, "source": source,
+        "appname": "pgvanilla:" + hashlib.sha1(folder.name.encode()).hexdigest()[:12],
+    }
+    (folder / _PG_MARKER).write_text(json.dumps(marker, indent=2))
+    print(f"[pg] vanilla copy checked on {_pg_storage()} (port {_pg_port()}): "
+          f"{_PG_VANILLA_DB} ({_pg_vanilla_label(source)})")
+
+    task_md = work / "task.md"
+    text = task_md.read_text()
+    for old, new in _PG_DB_PHRASES:
+        text = text.replace(old, new)
+    if "duckdb" in text.lower():
+        raise ValueError(f"--backend pg: {task_md} still mentions DuckDB after the "
+                         f"PostgreSQL rewrite; add its phrasing to _PG_DB_PHRASES.")
+    task_md.write_text(text)
+
+
 def _pg_marker(folder):
     p = Path(folder) / _PG_MARKER
     return json.loads(p.read_text()) if p.is_file() else None
 
 
 def _pg_agent_env(parent, marker) -> dict:
-    """The agent env of a ``wrap_pool_pertable_pg`` run: pgloop on PYTHONPATH,
-    libpq settings for the ``duckloop`` role, and the tier databases."""
+    """The agent env of a PostgreSQL run. Vanilla: libpq settings for the
+    ``vanilla`` role and its copy (genuine psycopg). ``wrap_pool_pertable_pg``:
+    pgloop on PYTHONPATH, libpq settings for the ``duckloop`` role, and the tier
+    databases."""
+    if marker["variant"] == _PG_VANILLA_VARIANT:
+        return {
+            "PGHOST": _PG_HOST, "PGPORT": str(_pg_port(marker)),
+            "PGUSER": _PG_VANILLA_ROLE, "PGPASSFILE": str(_PG_VANILLA_PASSFILE),
+            "PGDATABASE": marker["dbname"], "PGAPPNAME": marker["appname"],
+        }
     env = {
         "PYTHONPATH": str(parent),
-        "PGHOST": _PG_HOST, "PGPORT": str(_PG_PORT),
+        "PGHOST": _PG_HOST, "PGPORT": str(_pg_port(marker)),
         "PGUSER": _PG_AGENT_ROLE, "PGPASSFILE": str(_PG_AGENT_PASSFILE),
         "PGAPPNAME": marker["appname"],
         "DUCKLOOP_PG_SMALL": ",".join(marker["small"]),
@@ -1321,20 +1448,29 @@ def adapt_agent_prompt(folder, prompt: str) -> str:
 
 
 def pg_cleanup(folder) -> None:
-    """After a ``wrap_pool_pertable_pg`` run: terminate the trial's PostgreSQL
-    backends (they are children of the postmaster, not of the agent, so a killed
-    agent leaves its queries running) and drop scratch schemas left by a killed
-    process. No-op for other runs; best-effort, never fatal."""
+    """After a PostgreSQL run: terminate the trial's backends (they are children
+    of the postmaster, not of the agent, so a killed agent leaves its queries
+    running) and, for ``wrap_pool_pertable_pg``, drop scratch schemas left by a
+    killed process. Runs as the trial's own role (a role may end its own
+    backends and drop its own schemas). The vanilla copy itself is dropped by
+    the worker script. No-op for other runs; best-effort, never fatal."""
     marker = _pg_marker(Path(folder).resolve())
     if marker is None:
         return
+    vanilla = marker["variant"] == _PG_VANILLA_VARIANT
+    role, passfile = ((_PG_VANILLA_ROLE, _PG_VANILLA_PASSFILE) if vanilla
+                      else (_PG_AGENT_ROLE, _PG_AGENT_PASSFILE))
     try:
-        with _pg_connect("postgres") as c:
+        with _pg_connect(marker["dbname"] if vanilla else "postgres", role, passfile,
+                         _pg_port(marker)) as c:
             n = c.execute("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity "
-                          "WHERE application_name = %s", [marker["appname"]]).fetchone()[0]
-        print(f"[pgloop] terminated {n} PostgreSQL backend(s) of this trial")
+                          "WHERE application_name = %s AND pid <> pg_backend_pid()",
+                          [marker["appname"]]).fetchone()[0]
+        print(f"[pg] terminated {n} PostgreSQL backend(s) of this trial")
+        if vanilla:
+            return
         for db in (marker["small"][0], marker["large"][0], marker["full"]):
-            with _pg_connect(db) as c:
+            with _pg_connect(db, role, passfile, _pg_port(marker)) as c:
                 live = {r[0] for r in c.execute("SELECT pid FROM pg_stat_activity").fetchall()}
                 for (nm,) in c.execute(
                         "SELECT nspname FROM pg_namespace "
@@ -1363,7 +1499,8 @@ def duckloop_paths(folder, variant=None):
     duckloop, traces, logs) in the parent; every other variant / vanilla uses
     the folder as both."""
     folder = Path(folder).resolve()
-    if variant in ("wrap", "wrap_pool") or _is_wrap_layout(folder):
+    if (variant in ("wrap", "wrap_pool") or _is_wrap_layout(folder)
+            or (folder / _PG_MARKER).is_file()):
         return folder / "work", folder
     return folder, folder
 
@@ -1728,7 +1865,26 @@ def run_task(
     # self-contained variant package and builds its up-front sample database.
     add_duckloop_args(parser)
 
+    # Database engine of a plain vanilla run. ``pg``: the agent works on a
+    # private writable PostgreSQL copy of the full database (``_PG_VANILLA_DB``),
+    # which the worker script makes before the run (see _setup_pg_vanilla). The
+    # pgloop variant (--duckloop wrap_pool_pertable_pg) selects PostgreSQL by
+    # itself and leaves this at the default.
+    parser.add_argument("--backend", default="duckdb", choices=["duckdb", "pg"],
+                        help="Database engine for a plain --mode vanilla run "
+                             "(default duckdb).")
+    # PostgreSQL storage (vanilla --backend pg and --duckloop wrap_pool_pertable_pg):
+    # ssd = cluster 16/main (port 5432), hdd = cluster 16/hdd (port 5433, boot disk).
+    parser.add_argument("--pg-storage", default=None, choices=sorted(_PG_STORAGE_PORTS),
+                        help="PostgreSQL copy to use (default: $PG_STORAGE, else ssd).")
+
     args = parser.parse_args()
+    if args.pg_storage is not None:
+        os.environ[_PG_STORAGE_ENV] = args.pg_storage
+    _pg_storage()  # validate PG_STORAGE early
+    if args.backend == "pg" and (args.mode != "vanilla" or args.duckloop):
+        parser.error("--backend pg is only valid with --mode vanilla and no --duckloop "
+                     "(use --duckloop wrap_pool_pertable_pg for pgloop)")
 
     # Sanity: variant + primitive flags only apply when --mode duckloop.
     # Reject combos like ``--mode vanilla --materialize temp_table`` so a
@@ -1836,6 +1992,11 @@ def run_task(
     # two are always distinguishable.
     if getattr(args, "duckloop", None):
         mode_seg += f"_duckloop_{args.duckloop}"
+    elif args.backend == "pg":
+        mode_seg += "_pg"
+    # PostgreSQL on the HDD copy: suffix the segment (ssd names are unchanged)
+    if (args.backend == "pg" or args.duckloop in _PG_VARIANTS) and _pg_storage() != "ssd":
+        mode_seg += f"_{_pg_storage()}"
     folder_name = f"{task_name}_{mode_seg}_sf{args.sf}_{args.model}_{timestamp}"
     project_dir = PROJECTS_DIR / folder_name
     project_dir.mkdir(parents=True, exist_ok=False)
@@ -1859,6 +2020,10 @@ def run_task(
     if args.duckloop:
         duckloop_cfg = dict(duckloop_cfg or {})
         duckloop_cfg["variant"] = args.duckloop
+    elif args.backend == "pg":
+        # vanilla on PostgreSQL never opens db.duckdb: hardlink, don't copy it
+        duckloop_cfg = dict(duckloop_cfg or {})
+        duckloop_cfg["variant"] = _PG_VANILLA_VARIANT
 
     # Pass extra context only to setups that declare the matching parameters, so
     # legacy setups keep working unchanged: a 6th parameter receives the
@@ -1876,6 +2041,9 @@ def run_task(
     # delegated runners actually send. The ``prompt`` parameter is now vestigial:
     # the real run delegates to run_claude.py / run_codex.py, which build their own
     # prompt (inlining task.md + loop_augmented_duckdb.md, then removing the files).
+    if args.backend == "pg":
+        _setup_pg_vanilla(project_dir, sf=args.sf)
+
     sys.path.insert(0, str(REPO_ROOT))
     from run_claude import AGENT_PROMPT, build_agent_prompt
     prompt = AGENT_PROMPT
