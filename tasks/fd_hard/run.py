@@ -301,9 +301,8 @@ def _resolve_duckloop_prompt(duckloop_cfg: dict | None) -> str:
 def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
           time_limit: str | None = None, duckloop_cfg: dict | None = None) -> None:
     # ── database ───────────────────────────────────────────────────────────────
+    # The base DB is only read when no cached full DB can be reused (below).
     db_src = REPO_ROOT / "tpcds" / "databases" / f"base_sf{sf}.duckdb"
-    if not db_src.exists():
-        raise FileNotFoundError(f"Database not found: {db_src}")
 
     db_dst = project_dir / "db.duckdb"
     # Reuse a cached full DB (base + seeded FD injection) if one exists for this
@@ -327,6 +326,8 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
         print(f"[setup] full-DB cache unavailable ({_e}); building fresh")
         _reused = False
     if not _reused:
+        if not db_src.exists():
+            raise FileNotFoundError(f"Database not found: {db_src}")
         print(f"[setup] Copying {db_src.name} → db.duckdb ...")
         shutil.copy2(db_src, db_dst)      # copy; original stays untouched
         _inject_visit_segment(db_dst)     # inject synthetic FD signal into the copy
