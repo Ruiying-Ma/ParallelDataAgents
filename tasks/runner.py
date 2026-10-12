@@ -292,8 +292,33 @@ _PG_MARKER = ".duckloop_backend.json"
 _PG_HOST, _PG_PORT = "localhost", 5432
 _PG_AGENT_ROLE, _PG_AGENT_PASSFILE = "duckloop", _PG_CACHE_ROOT / ".pgpass_duckloop"
 _PG_ADMIN_ROLE, _PG_ADMIN_PASSFILE = "pgadmin", _PG_CACHE_ROOT / ".pgpass_admin"
-# con.loop prefix sub-sample rows (small, large) per sf.
-_PG_SUBSAMPLE = {"100": (10_000, 100_000), "10": (1_000, 10_000)}
+# con.loop prefix sub-sample rows (small, large) per sf -- shared by pgloop
+# (wrap_pool_pertable_pg) and duckloop (wrap_pool_pertable).
+_LOOP_SUBSAMPLE = {"100": (10_000, 100_000), "10": (1_000, 10_000)}
+# Per-task overrides: gsp + correlated_pairs sf10 use sf100's per-table sample
+# sizes (small 100k, large 1m rows/table; PG: the HDD-cluster tiers), so they take
+# sf100's sub-sample too. Their PG SSD-cluster tiers are still the OLD 10k/100k
+# samples and are blocked for pgloop (see _PG_HDD_ONLY_TIERS).
+_LOOP_SUBSAMPLE_TASK = {
+    ("gender_spending_pattern", "10"): (10_000, 100_000),
+    ("correlated_pairs", "10"): (10_000, 100_000),
+}
+# gsp + correlated_pairs sf 1/2/5/20/40 (built 2026-10-10): the same 100k / 1m
+# per-table samples -> the same 10k / 100k sub-sample. Listed explicitly (the
+# fallback would give sf100's values too) so the PG setup accepts these sfs.
+for _t in ("gender_spending_pattern", "correlated_pairs"):
+    for _sf in ("1", "2", "5", "20", "40"):
+        _LOOP_SUBSAMPLE_TASK[(_t, _sf)] = (10_000, 100_000)
+_PG_SUBSAMPLE, _PG_SUBSAMPLE_TASK = _LOOP_SUBSAMPLE, _LOOP_SUBSAMPLE_TASK
+# wrap_pool_pertable (DuckDB): setup writes the (task, sf) sub-sample here
+# (<folder>, outside the agent's work/); wrap_agent_env exports DUCKLOOP_SUBSAMPLE.
+_SUBSAMPLE_MARKER = ".duckloop_subsample"
+
+
+def _loop_subsample(ctask, sf):
+    """``(small, large)`` con.loop prefix sub-sample rows for ``(ctask, sf)``."""
+    sf = str(sf)
+    return _LOOP_SUBSAMPLE_TASK.get((ctask, sf), _LOOP_SUBSAMPLE.get(sf, _LOOP_SUBSAMPLE["100"]))
 # The name the agent is told to connect to (display only: pgloop always opens S1).
 _PG_DISPLAY_DB = "warehouse"
 # task.md wording -> the PostgreSQL database (longest phrase first).
@@ -966,7 +991,9 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
               f"{out} (outside agent cwd)")
         return out
 
-    two_sample = sf is not None and int(sf) >= 100
+    # Two samples (small + larger tier): sf>=100, and wrap_pool_pertable at EVERY sf
+    # (its con.loop runs small -> larger sample, con.execute small -> larger -> full).
+    two_sample = (sf is not None and int(sf) >= 100) or variant == "wrap_pool_pertable"
     if two_sample:
         rl = ratio_large if ratio_large is not None else sample_ratio * 10
         ml = min_rows_large if min_rows_large is not None else min_rows * 10
@@ -981,10 +1008,7 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         # the wrapper expects — pertable100k rep0 -> db.sample.duckdb (S1), rep1..4
         # -> db.sample.rep*.duckdb (S2..S5); pertable1m plain -> db.sample.large.duckdb
         # (L1), rep1..4 -> db.sample.large.rep*.duckdb (L2..L5) — plus their sidecars.
-        if not two_sample:
-            raise ValueError(
-                "wrap_pool_pertable requires sf>=100 (the pertable100k / pertable1m "
-                "samples exist only at sf100).")
+        # Same names at every sf (sf10 caches them too: 100k small, 1m large).
         if _dbcache is None:
             raise RuntimeError("wrap_pool_pertable needs tasks/_db_cache.py to locate "
                                "the cached pertable samples.")
@@ -1009,7 +1033,7 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
               f"replica(s) -> {sample_dir}")
     else:
         if two_sample:
-            print(f"[duckloop] sf={sf} >= 100: building two samples (larger first)")
+            print(f"[duckloop] sf={sf}: building two samples (larger first)")
             _build_and_place("db.sample.large.duckdb", rl, ml, xl)
         _build_and_place("db.sample.duckdb", sample_ratio, min_rows, max_rows)
 
@@ -1081,15 +1105,36 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     # DUCKLOOP_SAMPLE_RATIO_PCT / DUCKLOOP_SAMPLE_RATIO_LARGE_PCT override if set.
     # Values are BARE numbers (the README templates carry the literal '%', e.g.
     # '~{{sample_ratio}}%') to match the existing wrap_small.md convention.
+    # wrap_pool_pertable: the figures are the staged samples' ACTUAL size (S1 / L1
+    # total rows over all tables vs the full data, from their .sizes.json
+    # sidecars), as pgloop does -- not --sample-ratio, which per-table samples
+    # don't follow.
     import os as _os
-    _small_pct = _os.environ.get("DUCKLOOP_SAMPLE_RATIO_PCT") or f"{sample_ratio * 100:g}"
+
+    def _actual_pct(name, ratio):
+        sc = sample_dir / f"{name}.sizes.json"
+        if variant == "wrap_pool_pertable" and sc.is_file():
+            return _sample_pct_number(sc)
+        if variant == "wrap_pool_pertable":
+            print(f"[duckloop] WARNING: no {sc.name}; README uses the sampling ratio")
+        return f"{ratio * 100:g}"
+
+    _small_pct = (_os.environ.get("DUCKLOOP_SAMPLE_RATIO_PCT")
+                  or _actual_pct("db.sample.duckdb", sample_ratio))
     readme = readme.replace("{{sample_ratio}}", _small_pct)
     _msg = f"small={_small_pct}%"
     if two_sample:
-        _large_pct = _os.environ.get("DUCKLOOP_SAMPLE_RATIO_LARGE_PCT") or f"{rl * 100:g}"
+        _large_pct = (_os.environ.get("DUCKLOOP_SAMPLE_RATIO_LARGE_PCT")
+                      or _actual_pct("db.sample.large.duckdb", rl))
         readme = readme.replace("{{sample_ratio_large}}", _large_pct)
         _msg += f", large={_large_pct}%"
     print(f"[duckloop] filled README ratio figures: {_msg}")
+    if variant == "wrap_pool_pertable":
+        # con.loop prefix sub-sample rows for this (task, sf), read by
+        # wrap_agent_env -> DUCKLOOP_SUBSAMPLE (same table as pgloop).
+        _sub = _loop_subsample(_ctask, sf)
+        (folder / _SUBSAMPLE_MARKER).write_text(",".join(str(n) for n in _sub))
+        print(f"[duckloop] con.loop sub-sample rows (small, large) = {_sub}")
     # Ship the README as a SEPARATE file (loop_augmented_duckdb.md) next to
     # task.md (the agent's cwd, work/), and append only the connector that points
     # to it — the README is no longer inlined into task.md.
@@ -1116,14 +1161,20 @@ def _pg_tiers(ctask, sf):
             "full": f"{base}_full"}
 
 
-def _pg_sample_pct(sidecar_path):
-    """A sample tier's size as a share of the full data, by total rows over all
-    tables (its sidecar): ``"0.x%"`` (one decimal) below 1%, else ``"x%"``."""
+def _sample_pct_number(sidecar_path):
+    """A sample's size as a share of the full data, by total rows over all tables
+    (its ``.sizes.json`` sidecar), WITHOUT the ``%`` sign: ``"0.x"`` (one
+    decimal) below 1%, else ``"x"``."""
     sc = json.loads(Path(sidecar_path).read_text())
     s = sum(int(v) for v in (sc.get("sample") or {}).values())
     f = sum(int(v) for v in (sc.get("full") or {}).values())
     pct = 100.0 * s / f
-    return f"{pct:.1f}%" if pct < 1 else f"{pct:.0f}%"
+    return f"{pct:.1f}" if pct < 1 else f"{pct:.0f}"
+
+
+def _pg_sample_pct(sidecar_path):
+    """``_sample_pct_number`` with the ``%`` sign (the pgloop READMEs have none)."""
+    return _sample_pct_number(sidecar_path) + "%"
 
 
 def _task_row_cap(task_name):
@@ -1148,8 +1199,11 @@ def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
     and only CHECKED (read-only). The task's DuckDB full database, hardlinked
     into the folder by the task's setup(), is removed so the agent cannot read
     it. task.md is pointed at the PostgreSQL database."""
-    if sf is None or str(sf) not in _PG_SUBSAMPLE:
-        raise ValueError(f"wrap_pool_pertable_pg needs sf in {sorted(_PG_SUBSAMPLE)} (got {sf!r})")
+    _tn = resolve_task_name(folder)
+    _ct = _DB_CACHE_ALIAS.get(_tn, _tn)
+    if sf is None or (str(sf) not in _PG_SUBSAMPLE and (_ct, str(sf)) not in _PG_SUBSAMPLE_TASK):
+        raise ValueError(f"wrap_pool_pertable_pg needs sf in {sorted(_PG_SUBSAMPLE)} or a "
+                         f"(task, sf) entry in _PG_SUBSAMPLE_TASK (got {_ct!r}, {sf!r})")
     sf = str(sf)
     work = folder / "work"
     work.mkdir(parents=True, exist_ok=True)
@@ -1192,7 +1246,7 @@ def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
         "backend": "pg", "variant": "wrap_pool_pertable_pg",
         "task": task_name, "ctask": ctask, "sf": sf, **tiers,
         "sidecar_dir": str(sidecar_dir),
-        "subsample": list(_PG_SUBSAMPLE[sf]),
+        "subsample": list(_PG_SUBSAMPLE_TASK.get((ctask, sf)) or _PG_SUBSAMPLE[sf]),
         # application_name is cut at 63 chars: a short, unique, stable tag
         "appname": "duckloop:" + hashlib.sha1(folder.name.encode()).hexdigest()[:12],
     }
@@ -1392,6 +1446,10 @@ def duckloop_agent_env(folder, variant=None) -> dict:
         lreps = sorted(sample_dir.glob("db.sample.large.rep*.duckdb"))
         if lreps:
             env["DUCKLOOP_SAMPLE_DB_LARGE_REPLICAS"] = os.pathsep.join(str(p) for p in lreps)
+        # wrap_pool_pertable: con.loop prefix sub-sample rows (small, large).
+        sub = parent / _SUBSAMPLE_MARKER
+        if sub.is_file():
+            env["DUCKLOOP_SUBSAMPLE"] = sub.read_text().strip()
         return env
     return {}
 

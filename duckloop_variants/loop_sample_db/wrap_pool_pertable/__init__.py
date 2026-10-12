@@ -5,7 +5,7 @@ replacement backed by an up-front sample; the sample is opened READ-ONLY and the
 pooled loop materializes its prefix into a per-call in-memory catalog), EXCEPT that ``con.execute`` /
 ``con.loop`` are re-implemented in ``_pertable`` to (a) run every sample at an
 EQUAL ceil(budget/5) rather than a full-budget primary, and (b) loop over a
-reservoir SUB-sample (10k small / 100k large) of the prefix. Importing
+reservoir SUB-sample (per (task, sf); default 10k small / 100k large) of the prefix. Importing
 ``_pertable`` (below) monkeypatches ``_sample.run_exec`` / ``run_passes`` to the
 variant versions, so ``LoopConnection.execute`` and ``_loop.loop`` (both call
 ``_sample.*``) pick them up without further wiring.
@@ -138,7 +138,7 @@ def connect(
     if database not in (None, "", ":memory:"):
         original_path = str(Path(database))
         target = str(_sample.sample_db_path(database))
-        # sf>=100 two-sample layout: a larger sample sits between this (small)
+        # two-sample layout (every sf for this variant): a larger sample sits between this (small)
         # sample and the full data, switching con.execute / con.loop to 3 tiers.
         lp = _sample.large_sample_db_path()
         if lp is not None:

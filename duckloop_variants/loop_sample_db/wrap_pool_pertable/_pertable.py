@@ -11,7 +11,8 @@ print/finalize/trim/escalate); only the two orchestration entry points differ:
 
 * ``run_passes`` (con.loop): with >1 query, materialize the prefix into a
   per-call IN-MEMORY catalog (the base sample is read-only) then reservoir-
-  SUB-sample the terminal CTE to 10k rows (small) / 100k rows (large) and loop
+  SUB-sample the terminal CTE (default 10k rows small / 100k large, per (task, sf)
+  from DUCKLOOP_SUBSAMPLE) and loop
   over that via the worker pool (the larger tier has only a 1-hour safety cap per
   query); a single query instead inlines the sub-sampled prefix (no table, no
   pool), like wrap_pool's single-query shortcut; the top-1 stddev runs on the replicas over THEIR OWN
@@ -27,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import math
+import os
 import threading
 import time
 import uuid
@@ -42,9 +44,18 @@ from .cost_estimate.constants import BUDGET_FRACTION as _CE_BUDGET_FRACTION
 
 _pd = _sample._pd
 
-# Reservoir row targets for the con.loop prefix sub-sample, per tier.
-_SMALL_SUBSAMPLE = 10_000
-_LARGE_SUBSAMPLE = 100_000
+# Reservoir row targets for the con.loop prefix sub-sample, per tier. The runner
+# sets DUCKLOOP_SUBSAMPLE="small,large" per (task, sf) (runner._loop_subsample,
+# the same table as pgloop); 10k / 100k when unset.
+def _subsample_rows():
+    try:
+        small, large = (int(v) for v in os.environ["DUCKLOOP_SUBSAMPLE"].split(","))
+        return small, large
+    except (KeyError, ValueError):
+        return 10_000, 100_000
+
+
+_SMALL_SUBSAMPLE, _LARGE_SUBSAMPLE = _subsample_rows()
 
 # Per-query cap on the larger-sample pool. A safety net only, not a budget: the
 # small-sample pass keeps its dynamic _SMALL_PASS_LIMIT-derived limit.

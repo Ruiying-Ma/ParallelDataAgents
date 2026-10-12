@@ -184,7 +184,10 @@ def pertable_files(task: str, sf, kind: str):
     remaining draws. ``.sizes.json`` sidecars are excluded from the lists."""
     d = cache_dir(task, sf)
     if str(kind) == "100k":
+        # sf100: rep0 is the primary; sf10 (rebuilt 2026-10-09): the plain file is.
         primary = d / "db.sample.pertable100k.rep0.duckdb"
+        if not primary.is_file():
+            primary = d / "db.sample.pertable100k.duckdb"
         reps = [p for p in sorted(d.glob("db.sample.pertable100k.rep*.duckdb"))
                 if p.name != primary.name]
     elif str(kind) == "1m":
