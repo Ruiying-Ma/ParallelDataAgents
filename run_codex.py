@@ -492,6 +492,11 @@ def main():
         "sandbox_workspace_write.exclude_slash_tmp=true",
         "sandbox_workspace_write.exclude_tmpdir_env_var=true",
     ]
+    # Optional fixed reasoning effort (env CODEX_REASONING_EFFORT, e.g. "high");
+    # unset -> Codex's default for the model.
+    reasoning_effort = os.environ.get("CODEX_REASONING_EFFORT") or None
+    if reasoning_effort:
+        config_overrides.append(f'model_reasoning_effort="{reasoning_effort}"')
     # Agent cwd: for the wrap variant this is <folder>/work (the sample, the
     # duckloop package, and all traces stay in <folder>, outside the agent's cwd).
     # For other variants it is <folder> itself. Artifacts always live in <folder>.
@@ -574,6 +579,7 @@ def main():
 
     _model_note = "" if effective_model == args.model else f" (as {effective_model})"
     print(f"[{args.name}] starting model={args.model}{_model_note} "
+          f"reasoning_effort={reasoning_effort or 'default'} "
           f"provider={PROVIDER} base={api_base} wire_api={wire_api} (trace -> {out_file})")
     start_time = datetime.now(tz=timezone.utc)
     exit_code = 0
