@@ -31,7 +31,7 @@ Example:
 ```python
 import duckdb
 con = duckdb.connect("warehouse.duckdb", read_only=True,
-                     memory_limit="8GB", threads=8)
+                     memory_limit="24GB", threads=8)
 ```
 
 ## `con.execute` — your default for every ad-hoc query
@@ -160,7 +160,7 @@ answer (use `con.execute` only for a genuine one-off). Work as follows:
 
 ### Never print results yourself
 - `con.loop` and `con.execute` already print their results — never re-print them yourself.
-- `con.loop` shows only the **top 100 rows** of a result; a larger result is also written to a CSV file, which you can read later as needed.
+- `con.loop` shows at most the **top 100 rows** of a result; a larger result is also written to a CSV file, which you can read later as needed.
 
 ### Answer the prompts live — never decide up front
 `con.execute` and `con.loop` **pause** and print the results and an estimated
