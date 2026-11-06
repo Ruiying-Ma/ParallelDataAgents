@@ -1,0 +1,98 @@
+-- ground_truth_metrics.sql
+--
+-- Computes avg_diff (mean per-group gap) and n_groups for the GROUND-TRUTH
+-- 3-attribute grouping that the synthesis (run.py) injects into net_paid:
+--   item_price_high : item.i_current_price >= median over items -> 1 else 0
+--                     (NULL price -> 0)
+--   purchase_high   : customer_demographics.cd_purchase_estimate of the sale's
+--                     customer >= median over customer_demographics -> 1 else 0
+--   income_high     : income_band.ib_lower_bound of the sale's household
+--                     (household_demographics.hd_income_band_sk) >= median over
+--                     households -> 1 else 0 (NULL / no household -> 0)
+--
+-- Metrics follow the percentage-point convention in task.md:
+--   F_pct / M_pct each sum to 100 within a gender; avg_diff is in pp.
+
+-- ── item_price_high lookup (median split on i_current_price) ────────────────
+CREATE OR REPLACE TEMP TABLE item_binary AS
+SELECT i_item_sk,
+       CASE WHEN i_current_price >= (
+           SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY i_current_price)
+           FROM item WHERE i_current_price IS NOT NULL
+       ) THEN 1 ELSE 0 END AS item_price_high
+FROM item;
+
+-- ── purchase_high lookup (median split on cd_purchase_estimate) ─────────────
+CREATE OR REPLACE TEMP TABLE demo_binary AS
+SELECT cd_demo_sk, cd_gender,
+       CASE WHEN cd_purchase_estimate >= (
+           SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY cd_purchase_estimate)
+           FROM customer_demographics WHERE cd_purchase_estimate IS NOT NULL
+       ) THEN 1 ELSE 0 END AS purchase_high
+FROM customer_demographics;
+
+-- ── income_high lookup (median split on household income band) ──────────────
+CREATE OR REPLACE TEMP TABLE income_binary AS
+SELECT hd.hd_demo_sk,
+       CASE WHEN ib.ib_lower_bound >= (
+           SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ib2.ib_lower_bound)
+           FROM household_demographics hd2
+           JOIN income_band ib2 ON hd2.hd_income_band_sk = ib2.ib_income_band_sk
+       ) THEN 1 ELSE 0 END AS income_high
+FROM household_demographics hd
+LEFT JOIN income_band ib ON hd.hd_income_band_sk = ib.ib_income_band_sk;
+
+-- ── all_sales: one row per transaction with the 3 ground-truth attributes ───
+CREATE OR REPLACE TEMP TABLE all_sales AS
+SELECT cd.cd_gender AS gender,
+       ib.item_price_high,
+       cd.purchase_high,
+       COALESCE(nb.income_high, 0) AS income_high,
+       store_sales.ss_net_paid AS net_paid
+FROM store_sales
+JOIN demo_binary           cd ON store_sales.ss_cdemo_sk = cd.cd_demo_sk
+JOIN item_binary           ib ON store_sales.ss_item_sk = ib.i_item_sk
+LEFT JOIN income_binary    nb ON store_sales.ss_hdemo_sk = nb.hd_demo_sk
+WHERE store_sales.ss_net_paid IS NOT NULL AND cd.cd_gender IN ('F','M')
+UNION ALL
+SELECT cd.cd_gender,
+       ib.item_price_high,
+       cd.purchase_high,
+       COALESCE(nb.income_high, 0),
+       catalog_sales.cs_net_paid
+FROM catalog_sales
+JOIN demo_binary           cd ON catalog_sales.cs_bill_cdemo_sk = cd.cd_demo_sk
+JOIN item_binary           ib ON catalog_sales.cs_item_sk = ib.i_item_sk
+LEFT JOIN income_binary    nb ON catalog_sales.cs_bill_hdemo_sk = nb.hd_demo_sk
+WHERE catalog_sales.cs_net_paid IS NOT NULL AND cd.cd_gender IN ('F','M')
+UNION ALL
+SELECT cd.cd_gender,
+       ib.item_price_high,
+       cd.purchase_high,
+       COALESCE(nb.income_high, 0),
+       web_sales.ws_net_paid
+FROM web_sales
+JOIN demo_binary           cd ON web_sales.ws_bill_cdemo_sk = cd.cd_demo_sk
+JOIN item_binary           ib ON web_sales.ws_item_sk = ib.i_item_sk
+LEFT JOIN income_binary    nb ON web_sales.ws_bill_hdemo_sk = nb.hd_demo_sk
+WHERE web_sales.ws_net_paid IS NOT NULL AND cd.cd_gender IN ('F','M');
+
+-- ── Per-group distribution + summary metrics (task.md SQL) ──────────────────
+WITH dist AS (
+    SELECT
+        item_price_high, purchase_high, income_high,
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'F')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'F') AS F_pct,
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'M')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'M') AS M_pct
+    FROM all_sales
+    GROUP BY item_price_high, purchase_high, income_high
+),
+diffs AS (
+    SELECT *, ABS(F_pct - M_pct) AS diff
+    FROM dist
+)
+SELECT
+    AVG(diff) AS avg_diff,
+    COUNT(*)  AS n_groups
+FROM diffs;
