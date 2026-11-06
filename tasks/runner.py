@@ -404,6 +404,13 @@ for _sf in ("20", "40"):
     _LOOP_SUBSAMPLE_TASK[("gender_spending_pattern_c", _sf)] = (10_000, 100_000)   # 2026-10-31: same per-table samples as sf10
     _LOOP_SUBSAMPLE_TASK[("correlated_pairs_v1", _sf)] = (10_000, 100_000)
     _LOOP_SUBSAMPLE_TASK[("correlated_pairs_v2", _sf)] = (10_000, 100_000)
+# fd_hard sf2 / sf5 (m1 samples, same 100k / 1m store_sales rows as sf10) and
+# habitual_returner_discovery_v2 sf2 / sf5 / sf40 (same 5k / 50k customer-universe
+# samples as sf10), 2026-10-28 (results_main_aug data-scale sweep): the same 10k / 100k.
+for _sf in ("2", "5"):
+    _LOOP_SUBSAMPLE_TASK[("fd_hard", _sf)] = (10_000, 100_000)
+for _sf in ("2", "5", "20", "40"):
+    _LOOP_SUBSAMPLE_TASK[("habitual_returner_discovery_v2", _sf)] = (10_000, 100_000)
 # habitual_returner_discovery_v2_v1 (hr_v2 with a 3-event sr -> ws (<= 10 days) -> wr chain,
 # 2026-10-31): customer-universe samples like hr_v2 (sf10 5k / 50k, sf20 / sf40 row-matched)
 # -> the same 10k / 100k loop sub-sample.
