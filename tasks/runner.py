@@ -341,6 +341,11 @@ _LOOP_SUBSAMPLE = {"100": (10_000, 100_000), "10": (1_000, 10_000)}
 _LOOP_SUBSAMPLE_TASK = {
     ("gender_spending_pattern", "10"): (10_000, 100_000),
     ("correlated_pairs", "10"): (10_000, 100_000),
+    # correlated_pairs_v1 (cp with a different planted pair, 2026-10-30): the same
+    # per-table samples as cp sf10 (100k / 1m rows/table) -> the same sub-sample.
+    ("correlated_pairs_v1", "10"): (10_000, 100_000),
+    # correlated_pairs_v2 (cp, planted column driven by client birth year, 2026-10-30): same samples.
+    ("correlated_pairs_v2", "10"): (10_000, 100_000),
     # fd_hard sf10 m1 (join-synopsis) samples: 100k / 1m store_sales rows, the same
     # sizes as gsp/cp's sf10 per-table samples -> the same 10k / 100k loop sub-sample.
     ("fd_hard", "10"): (10_000, 100_000),
@@ -372,8 +377,11 @@ _LOOP_SUBSAMPLE_TASK = {
 for _t in ("gender_spending_pattern", "correlated_pairs"):
     for _sf in ("1", "2", "5", "20", "40"):
         _LOOP_SUBSAMPLE_TASK[(_t, _sf)] = (10_000, 100_000)
+# correlated_pairs_v1 sf20 / sf40 (2026-10-30): the same 100k / 1m per-table samples as cp.
 for _sf in ("20", "40"):
     _LOOP_SUBSAMPLE_TASK[("gender_spending_pattern_c", _sf)] = (10_000, 100_000)   # 2026-10-31: same per-table samples as sf10
+    _LOOP_SUBSAMPLE_TASK[("correlated_pairs_v1", _sf)] = (10_000, 100_000)
+    _LOOP_SUBSAMPLE_TASK[("correlated_pairs_v2", _sf)] = (10_000, 100_000)
 _PG_SUBSAMPLE, _PG_SUBSAMPLE_TASK = _LOOP_SUBSAMPLE, _LOOP_SUBSAMPLE_TASK
 # wrap_pool_pertable (DuckDB): setup writes the (task, sf) sub-sample here
 # (<folder>, outside the agent's work/); wrap_agent_env exports DUCKLOOP_SUBSAMPLE.
@@ -384,9 +392,12 @@ def _loop_subsample(ctask, sf):
     """``(small, large)`` con.loop prefix sub-sample rows for ``(ctask, sf)``."""
     sf = str(sf)
     return _LOOP_SUBSAMPLE_TASK.get((ctask, sf), _LOOP_SUBSAMPLE.get(sf, _LOOP_SUBSAMPLE["100"]))
-_PG_HDD_ONLY_TIERS = {("gender_spending_pattern", "10"), ("correlated_pairs", "10")}
+_PG_HDD_ONLY_TIERS = {("gender_spending_pattern", "10"), ("correlated_pairs", "10"),
+                      ("correlated_pairs_v1", "10"), ("correlated_pairs_v2", "10")}
 # The sf 1/2/5/20/40 tier databases exist on the HDD cluster only.
 _PG_HDD_ONLY_TIERS |= {("gender_spending_pattern_c", "20"), ("gender_spending_pattern_c", "40")}
+_PG_HDD_ONLY_TIERS |= {("correlated_pairs_v1", "20"), ("correlated_pairs_v1", "40"),
+                       ("correlated_pairs_v2", "20"), ("correlated_pairs_v2", "40")}
 _PG_HDD_ONLY_TIERS |= {(t, sf) for t in ("gender_spending_pattern", "correlated_pairs")
                        for sf in ("1", "2", "5", "20", "40")}
 # fd_hard sf20 / sf40 tiers: HDD cluster only.
@@ -1740,7 +1751,7 @@ _CUST_FULFILLMENT_ANALYSIS_CODEX_GPT55_LIMITS = {
 
 def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: str):
     """Look up the cmpr_budg time limit, or None if the combo is unsupported."""
-    if task_name == "correlated_pairs":
+    if task_name in ("correlated_pairs", "correlated_pairs_v1", "correlated_pairs_v2"):
         if agent == "codex" and model == "gpt-5.5":
             return _CORRELATED_PAIRS_CODEX_GPT55_LIMITS.get(str(sf))
         return None

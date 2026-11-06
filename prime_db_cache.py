@@ -38,6 +38,8 @@ _INJECT_FN = {
 # drop-derived -> drop-cover -> inject -> de-identify.
 _FULL_BUILD_FN = {
     "correlated_pairs": "build_full_db",
+    "correlated_pairs_v1": "build_full_db",
+    "correlated_pairs_v2": "build_full_db",
 }
 
 
