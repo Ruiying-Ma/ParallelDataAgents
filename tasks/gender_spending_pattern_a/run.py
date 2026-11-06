@@ -208,18 +208,45 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
 
     # Copy clean database into project directory
     db_dst = project_dir / "db.duckdb"
-    print(f"[setup] Copying {db_src.name} → db.duckdb ...")
-    shutil.copy2(db_src, db_dst)
-
-    # Inject XOR-parity gender signal into net_paid
-    print("[setup] Applying gender-spending synthesis (2-attribute XOR) ...")
-    con = duckdb.connect(str(db_dst))
-    con.execute(ITEM_BINARY_SQL)
-    _build_all_sales(con)
-    stats, T = _compute_stats(con)
-    _apply_synthesis(con, stats, T)
-    con.close()
-    print(f"[setup] Synthesis complete  (T = {T:,.0f})")
+    # Reuse a cached full DB (base + deterministic XOR synthesis) if one exists
+    # for this (task, sf) — skips the copy + synthesis. Falls back to building it
+    # (and populating the cache) if anything is missing/unavailable.
+    _reused = False
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(REPO_ROOT / "tasks"))
+        import _db_cache
+        # The wrap variants run as --mode vanilla but open db.duckdb READ-ONLY
+        # (the agent works off the sample), so they hardlink the read-only cache
+        # instantly. Only PLAIN vanilla opens db.duckdb read-WRITE and needs a
+        # real writable copy.
+        _is_wrap = bool(duckloop_cfg and duckloop_cfg.get("variant"))
+        _reused = _db_cache.place_full_db(TASK_NAME, sf, db_dst,
+                                          writable=(mode == "vanilla" and not _is_wrap))
+        if _reused:
+            print(f"[setup] reused cached full db.duckdb "
+                  f"({_db_cache.full_db_path(TASK_NAME, sf)})")
+    except Exception as _e:
+        print(f"[setup] full-DB cache unavailable ({_e}); building fresh")
+        _reused = False
+    if not _reused:
+        print(f"[setup] Copying {db_src.name} → db.duckdb ...")
+        shutil.copy2(db_src, db_dst)
+        # Inject XOR-parity gender signal into net_paid
+        print("[setup] Applying gender-spending synthesis (3-attribute XOR) ...")
+        con = duckdb.connect(str(db_dst))
+        con.execute(ITEM_BINARY_SQL)
+        _build_all_sales(con)
+        stats, T = _compute_stats(con)
+        _apply_synthesis(con, stats, T)
+        con.close()
+        print(f"[setup] Synthesis complete  (T = {T:,.0f})")
+        try:
+            import _db_cache  # already on path if the import above worked
+            _db_cache.save_full_db(TASK_NAME, sf, db_dst)
+            print("[setup] cached full db.duckdb for future reuse")
+        except Exception as _e:
+            print(f"[setup] could not cache full db.duckdb ({_e})")
 
     # Copy task description into project directory
     if mode == "vanilla":
