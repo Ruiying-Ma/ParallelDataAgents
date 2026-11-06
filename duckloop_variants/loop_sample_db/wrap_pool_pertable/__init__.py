@@ -105,6 +105,13 @@ class LoopConnection:
         return _loop.loop(self, *args, **kwargs)
 
 
+# wrap_pool_pertable_noloop (ablation): the runner drops this marker next to the
+# package. The connection then has no ``loop``: ``con.loop`` falls through to the
+# genuine duckdb connection and fails there, exactly as on plain duckdb.
+if (Path(__file__).resolve().parent.parent / ".duckloop_noloop").exists():
+    del LoopConnection.loop
+
+
 def connect(
     *args: Any,
     memory_limit: str | None = None,

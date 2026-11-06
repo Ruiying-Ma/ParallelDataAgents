@@ -180,6 +180,7 @@ _DUCKLOOP_PRIMITIVES: dict[str, Path] = {}
 #     ``import duckdb`` resolves to the wrapper (see ``duckloop_agent_env``).
 DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap", "wrap_pool", "wrap_pool_pertable",
                      "wrap_pool_noprefix", "wrap_pool_pertable_noprefix",
+                     "wrap_pool_pertable_noloop", "wrap_pool_pertable_noloop_newprompt",
                      "wrap_pool_pertable_pg")
 
 # The variant-specific files that override / extend the base ``duckloop/``
@@ -238,14 +239,27 @@ _WRAP_POOL_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_large.md"
 # default empty prefix. sf100-only (only the large no-prefix manual exists).
 _WRAP_POOL_LARGE_NOPREFIX = REPO_ROOT / "duckloop_readmes" / "wrap_pool_large_noprefix.md"
 _NOPREFIX_SUFFIX = "_noprefix"
+# ``wrap_pool_pertable_noloop`` (ablation) is wrap_pool_pertable without
+# ``con.loop``: the same samples and the same ``con.execute``, but a README that
+# never mentions ``con.loop``, and setup drops ``_NOLOOP_MARKER`` next to the
+# package so the connection has no ``loop`` method (see its ``__init__.py``).
+_WRAP_POOL_LARGE_NOLOOP = REPO_ROOT / "duckloop_readmes" / "wrap_pool_large_noloop.md"
+_NOLOOP_SUFFIX = "_noloop"
+_NOLOOP_MARKER = ".duckloop_noloop"
+# ``wrap_pool_pertable_noloop_newprompt``: the same ablation with a README based
+# on the new (explore-first) prompt instead of the old one.
+_WRAP_POOL_LARGE_NEWPROMPT_NOLOOP = REPO_ROOT / "duckloop_readmes" / "wrap_pool_large_newprompt_noloop.md"
+_NOLOOP_NEWPROMPT_SUFFIX = "_noloop_newprompt"
 
 
 def _base_variant(v):
-    """Strip the ``_noprefix`` suffix so a ``*_noprefix`` variant drives the same
-    behavior (assembly / samples / layout) as its base; the full name is kept only
-    for the README choice and the trial name."""
-    if v and v.endswith(_NOPREFIX_SUFFIX):
-        return v[: -len(_NOPREFIX_SUFFIX)]
+    """Strip the ``_noprefix`` / ``_noloop`` / ``_noloop_newprompt`` suffix so such
+    a variant drives the same behavior (assembly / samples / layout) as its base;
+    the full name is kept only for the README choice, the no-loop marker and the
+    trial name."""
+    for suffix in (_NOPREFIX_SUFFIX, _NOLOOP_NEWPROMPT_SUFFIX, _NOLOOP_SUFFIX):
+        if v and v.endswith(suffix):
+            return v[: -len(suffix)]
     return v
 
 # ``wrap_pool_pertable`` is ``wrap_pool`` backed by the per-table flat-N samples
@@ -278,6 +292,7 @@ _PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "fd_hard_a", "fd_hard_b", "
 # any agent code) and rebinds ``import duckdb`` to the wrapper.
 _PYTHONPATH_VARIANTS = ("wrap", "wrap_pool", "wrap_pool_pertable",
                         "wrap_pool_noprefix", "wrap_pool_pertable_noprefix",
+                        "wrap_pool_pertable_noloop", "wrap_pool_pertable_noloop_newprompt",
                         "wrap_pool_pertable_pg")
 
 # ``wrap_pool_pertable_pg`` is the PostgreSQL port of wrap_pool_pertable
@@ -989,6 +1004,8 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     # for all the assembly / sample / layout branches below, and remember to ship
     # the no-prefix README instead of the base one.
     _noprefix = str(variant).endswith(_NOPREFIX_SUFFIX)
+    _noloop_new = str(variant).endswith(_NOLOOP_NEWPROMPT_SUFFIX)
+    _noloop = _noloop_new or str(variant).endswith(_NOLOOP_SUFFIX)
     variant = _base_variant(variant)
     work = folder / "work"
     work.mkdir(parents=True, exist_ok=True)
@@ -1035,6 +1052,9 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         print(f"[duckloop] overlaid wrap_pool_pertable files "
               f"{list(_WRAP_POOL_PERTABLE_OVERLAY)} -> {dst}")
     shutil.copy2(_WRAP_SITECUSTOMIZE, folder / "sitecustomize.py")
+    if _noloop:
+        (folder / _NOLOOP_MARKER).write_text("")
+        print(f"[duckloop] no-loop ablation: wrote {_NOLOOP_MARKER} (con.loop removed)")
     print(f"[duckloop] assembled {variant} package -> {dst} (outside agent cwd {work})")
 
     # 3. Build the sample(s) from work/db.duckdb, then relocate to <folder>
@@ -1202,7 +1222,13 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     task_md = work / "task.md"
     if not task_md.is_file():
         raise FileNotFoundError(f"{task_md} not found; cannot append the duckloop README")
-    if _noprefix:
+    if _noloop:
+        # No-loop manual (never mentions con.loop). No fallback: a README that
+        # documents con.loop would silently break the ablation.
+        readme_path = _WRAP_POOL_LARGE_NEWPROMPT_NOLOOP if _noloop_new else _WRAP_POOL_LARGE_NOLOOP
+        if not readme_path.is_file():
+            raise FileNotFoundError(f"{readme_path} not found (needed by the noloop variant)")
+    elif _noprefix:
         # No-prefix manual (never mentions the prefix parameter). Only the large
         # (sf>=100) no-prefix README exists; fall back to the base READMEs if absent.
         readme_path = _WRAP_POOL_LARGE_NOPREFIX
