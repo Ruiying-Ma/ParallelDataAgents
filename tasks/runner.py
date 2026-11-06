@@ -361,6 +361,9 @@ _LOOP_SUBSAMPLE_TASK = {
     # fd_hard_a / _b / _c (fd_hard variants with different planted determinants, 2026-10-12):
     # the same m1 samples (100k / 1m store_sales rows) -> the same 10k / 100k sub-sample.
     ("fd_hard_a", "10"): (10_000, 100_000),
+    # fd_hard_a sf20 / sf40 (2026-10-30, w6): the same m1 samples (100k / 1m store_sales rows).
+    ("fd_hard_a", "20"): (10_000, 100_000),
+    ("fd_hard_a", "40"): (10_000, 100_000),
     ("fd_hard_b", "10"): (10_000, 100_000),
     ("fd_hard_c", "10"): (10_000, 100_000),
     # gender_spending_pattern_a (gsp with a 3-attribute XOR; formerly _3, 2026-10-12): the same
@@ -428,6 +431,7 @@ _PG_HDD_ONLY_TIERS |= {(t, sf) for t in ("gender_spending_pattern", "correlated_
 _PG_HDD_ONLY_TIERS |= {("fd_hard", "20"), ("fd_hard", "40")}
 # fd_hard_a / _b / _c sf10 tiers: HDD cluster only.
 _PG_HDD_ONLY_TIERS |= {(t, "10") for t in ("fd_hard_a", "fd_hard_b", "fd_hard_c")}
+_PG_HDD_ONLY_TIERS |= {("fd_hard_a", "20"), ("fd_hard_a", "40")}
 # gender_spending_pattern_a sf10 tiers: HDD cluster only (like gsp sf10).
 _PG_HDD_ONLY_TIERS |= {("gender_spending_pattern_a", "10"), ("gender_spending_pattern_b", "10"),
                        ("gender_spending_pattern_c", "10"), ("gender_spending_pattern_d", "10")}
