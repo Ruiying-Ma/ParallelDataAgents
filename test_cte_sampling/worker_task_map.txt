@@ -165,3 +165,78 @@ view_reverse_engineering      | B     | worker-4, worker-5, worker-6
 # Postgres roles per worker: pgadmin (superuser, build only), duckloop (wrapper):
 #   SELECT on all base tables; CREATE (scratch schemas) on full, s1, l1 only;
 #   s2..s5 / l2..l5 have default_transaction_read_only = on.
+#
+# ============================================================================
+# SF10 (built 2026-10-06; DuckDB first, then Postgres; same sampler as the
+# worker's sf100, ratio convention 0.1/sf). Postgres DBs <task>_sf10_{full,s1..s5,l1..l5},
+# all 11 verified against DuckDB per task; same duckloop grants as sf100.
+# ----------------------------------------------------------------------------
+# worker-1 | fd_hard (FK)           | MOVED from worker-2 via gs://ruiyingm-260511-parallel-exp/transfer/fd_hard_sf10/
+#          |                        |   (24 files md5-identical; bucket copy kept as off-VM backup).
+#          |                        |   small 0.01/1k/50k + samples_var rep1..4; large 0.1/10k/500k + rep1..4.
+#          |                        |   PG: full 20 GB, l* 711 MB, s* 195 MB.
+# worker-2 | habitual_returner_     | customer-level, option D: small 0.01/1k/50k = 5,000 customers
+#          |   discovery            |   (1,824 pos); large 0.1/10k/500k = 50,000 (18,239 pos); seed 0,
+#          |                        |   samples_var rep{1..4}.seed{2,4,6,8}. 25 tables (no stray tables).
+#          |                        |   PG: full 20 GB, l* 1.2 GB, s* 187 MB.
+#          |                        | ALSO still holds the ORIGINAL fd_hard sf10 (DuckDB ~/db_cache/fd_hard/sf10
+#          |                        |   + PG fd_hard_sf10_*): kept per user (2026-10-06); worker-1 is canonical.
+# worker-4 | correlated_pairs       | full = base_sf10 + build_full_db (planted |r| = 0.930);
+#          |   (pertable)           |   small db.sample.pertable10k.rep0..4; large db.sample.pertable100k + rep1..4.
+#          |                        |   PG: full 17 GB, l* 201 MB, s* 31 MB.
+# worker-5 | gender_spending_pattern| (built 2026-10-05) pertable10k / pertable100k; PG full 20 GB.
+# worker-6 | gender_spending_pattern| full = build_full_gsp.py --task gender_spending_pattern_3 (== gsp_hard);
+#          |   _3 (pertable)        |   small pertable10k.rep0..4; large pertable100k + rep1..4.
+#          |                        |   PG: full 20 GB, l* 231 MB, s* 34 MB.
+# worker-3 | trend_diagnosis        | excluded (user).
+# NOTE: at sf10 "pertable100k" is the LARGE tier; at sf100 it is the SMALL tier.
+# Snapshots (after sf10): pg-worker-1-fd-hard-sf10-sf100-20261006,
+#   pg-worker-2-fdhard-sf10-habitual-sf10-sf100-20261006, pg-worker-4-correlated-pairs-sf10-sf100-20261006,
+#   pg-worker-5-gsp-sf10-sf100-20261006, pg-worker-6-gsp3-sf10-sf100-20261006.
+# pg_prepare_worker.sh (pgadmin NOLOGIN, psql restricted, integrity baseline) has NOT
+# been run on workers 1, 2, 4, 6 yet; run it after these builds so the baseline includes sf10.
+#
+# ============================================================================
+# SF10 POSTGRES, HDD COPY (2026-10-07). Second cluster 16/hdd, port 5433, data dir
+# /home/pg_hdd/data on the boot pd-standard disk (same disk as ~/db_cache). Copied
+# from the SSD cluster (16/main, 5432) with pg_dump/pg_restore and verified against
+# it (schema, ACLs, settings, row counts, per-column checksums). SSD copies kept.
+# Select with PG_STORAGE=hdd (runner.py --pg-storage, PG trial script, restart
+# driver, pg_prepare_worker.sh). Config: postgres_config/<worker>/hdd/.
+# ----------------------------------------------------------------------------
+# worker-1 | fd_hard sf10                     | 11 DBs verified; full 21.5 GB; boot disk 36 GB free
+# worker-2 | habitual_returner_discovery sf10 | 11 DBs verified; full 21.3 GB; boot disk 22 GB free (!)
+# worker-4 | correlated_pairs sf10            | 11 DBs verified; full 17.9 GB; boot disk 54 GB free
+# worker-5 | gender_spending_pattern sf10     | 11 DBs verified; full 21.3 GB; boot disk 48 GB free
+# worker-6 | gender_spending_pattern_3 sf10   | 11 DBs verified; full 21.3 GB; boot disk 45 GB free
+# Before the first HDD trial on a worker: PG_STORAGE=hdd bash parallel_vms/pg_prepare_worker.sh <vm>
+# (HDD grants + integrity baseline ~/pg_cache/integrity_manifest.5433.json) -- NOT run yet.
+
+# ============================================================================
+# sf10 PERTABLE TIER REBUILD (2026-10-09) -- gsp (w5) + correlated_pairs (w4),
+# HDD cluster 16/hdd (port 5433) ONLY.
+#   DuckDB (~/db_cache/<task>/sf10/): NEW db.sample.pertable1m.duckdb + .rep{1..4}
+#     (1M rows/table); existing pertable10k.rep{0..4} / pertable100k(.rep{1..4})
+#     files untouched.
+#   PostgreSQL HDD tiers now: s1..s5 <- pertable100k (s1 = plain pertable100k.duckdb),
+#     l1..l5 <- pertable1m.  Sub-sample (runner _PG_SUBSAMPLE_TASK) 10k / 100k.
+#   Backups (HDD): <task>_sf10_s<i>_bak10k, <task>_sf10_l<i>_bak100k (old 10k/100k
+#     tiers; CONNECT revoked from PUBLIC/duckloop/vanilla; excluded from grants +
+#     integrity baseline); old sidecars in ~/pg_cache/<task>/sf10_bak10k100k/.
+#   SSD cluster 16/main: still the OLD 10k/100k tiers under the plain names; the
+#     runner REFUSES pgloop for these two tasks at sf10 on SSD (_PG_HDD_ONLY_TIERS).
+#   Verified: gsp GT avg_diff s 47.43-47.55 (joinable 14.6-15.1k), l 47.55
+#     (joinable ~1.52M), full 48.25; cp planted Pearson s 0.928-0.931 (pairs ~5k),
+#     l 0.9303 (pairs ~496k), full 0.9302. Script: parallel_vms/rebuild_sf10_pertable_hdd.sh
+
+# ============================================================================
+# CURRENT WORKER ASSIGNMENT (2026-10-11) -- one task per worker; never run another
+# task's work on a worker while its trials run (latency profiling).
+#   worker-1 | parallel-worker-1-correlated-pairs            | fd_hard (sf10 m1 join-synopsis samples)
+#   worker-2 | parallel-worker-2-fd-hard                     | habitual_returner_discovery + _v2
+#   worker-3 | parallel-worker-3-gender-spending-pattern-3   | trend_diagnosis_hard (holds the only
+#            |                                               | td_hard pertable samples, group A)
+#   worker-4 | parallel-worker-4-habitual-returner-discovery | correlated_pairs (sf 1/2/5/10/20/40/100)
+#   worker-5 | parallel-worker-5-trend-diagnosis             | gender_spending_pattern (sf 1/2/5/10/20/40/100)
+#   worker-6 | parallel-worker-6-view-reverse-engineering    | unassigned
+# (VM names are historical and do NOT match the task.)
