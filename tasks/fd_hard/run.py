@@ -353,7 +353,7 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
     text = task_src.read_text()
     # cmpr_budg ships a hard wall-clock budget: fill the {{time_limit}}
     # placeholder with the value resolved by runner from (task, sf, agent).
-    if vanilla_prompt == "cmpr_budg":
+    if vanilla_prompt in ("cmpr_budg", "cmpr_budg_v1"):
         if not time_limit:
             raise ValueError("cmpr_budg requires a time_limit to fill in {{time_limit}}")
         text = text.replace("{{time_limit}}", time_limit)

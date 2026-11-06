@@ -1889,10 +1889,12 @@ def run_task(
     #   cmpr_eff   → comprehensive + the "Efficient Sweep Implementation" section
     #   cmpr_budg  → cmpr_eff but with a hard {{time_limit}} budget filled in
     #                from _CMPR_BUDG_TIME_LIMITS[(task, sf, agent)]
+    #   cmpr_budg_v1 → cmpr_budg + a "Hints" section (tasks that ship
+    #                task_vanilla_cmpr_budg_v1.md); same time budget handling
     # Ignored for non-vanilla modes (which ship their own task.md).
     parser.add_argument(
         "--vanilla-prompt", default="cmpr_eff",
-        choices=["cmpr", "cmpr_eff", "cmpr_budg"],
+        choices=["cmpr", "cmpr_eff", "cmpr_budg", "cmpr_budg_v1"],
         help="Vanilla task prompt variant (--mode vanilla only): cmpr "
              "(comprehensive only), cmpr_eff (comprehensive + efficient "
              "sweep section), or cmpr_budg (cmpr_eff with a hard time-limit "
@@ -2010,7 +2012,7 @@ def run_task(
 
     # Sanity: --time-limit only applies to the cmpr_budg vanilla prompt.
     if args.time_limit is not None and not (
-        args.mode == "vanilla" and args.vanilla_prompt == "cmpr_budg"
+        args.mode == "vanilla" and args.vanilla_prompt in ("cmpr_budg", "cmpr_budg_v1")
     ):
         parser.error("--time-limit is only valid with --mode vanilla --vanilla-prompt cmpr_budg")
 
@@ -2037,7 +2039,7 @@ def run_task(
     # Only for --mode vanilla --vanilla-prompt cmpr_budg. The --time-limit CLI
     # choice wins; otherwise fall back to the per-(task, sf, agent) default.
     time_limit = None
-    if args.mode == "vanilla" and args.vanilla_prompt == "cmpr_budg":
+    if args.mode == "vanilla" and args.vanilla_prompt in ("cmpr_budg", "cmpr_budg_v1"):
         time_limit = args.time_limit or _resolve_cmpr_budg_time_limit(
             task_name, args.sf, args.agent, args.model
         )
@@ -2182,14 +2184,14 @@ def run_task(
         if _base_variant(args.duckloop) in ("wrap", "wrap_pool", "wrap_pool_pertable",
                                             "wrap_pool_pertable_pg"):
             connector = "To be efficient, you must use the interface described below."
-            if args.vanilla_prompt == "cmpr_budg" and time_limit:
+            if args.vanilla_prompt in ("cmpr_budg", "cmpr_budg_v1") and time_limit:
                 connector = (
                     f"To successfully complete within {time_limit}, you must use the "
                     f"interface described below."
                 )
         else:
             connector = _DUCKLOOP_CONNECTOR
-            if args.vanilla_prompt == "cmpr_budg" and time_limit:
+            if args.vanilla_prompt in ("cmpr_budg", "cmpr_budg_v1") and time_limit:
                 connector = (
                     f"To successfully complete within {time_limit}, you must use duckloop, "
                     f"as described below."
