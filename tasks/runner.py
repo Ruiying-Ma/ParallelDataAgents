@@ -355,6 +355,9 @@ _LOOP_SUBSAMPLE_TASK = {
     ("fd_hard_a", "10"): (10_000, 100_000),
     ("fd_hard_b", "10"): (10_000, 100_000),
     ("fd_hard_c", "10"): (10_000, 100_000),
+    # gender_spending_pattern_a (gsp with a 3-attribute XOR; formerly _3, 2026-10-12): the same
+    # per-table samples as gsp sf10 (100k / 1m rows/table) -> the same sub-sample.
+    ("gender_spending_pattern_a", "10"): (10_000, 100_000),
 }
 # gsp + correlated_pairs sf 1/2/5/20/40 (built 2026-10-10): the same 100k / 1m
 # per-table samples -> the same 10k / 100k sub-sample. Listed explicitly (the
@@ -380,6 +383,8 @@ _PG_HDD_ONLY_TIERS |= {(t, sf) for t in ("gender_spending_pattern", "correlated_
 _PG_HDD_ONLY_TIERS |= {("fd_hard", "20"), ("fd_hard", "40")}
 # fd_hard_a / _b / _c sf10 tiers: HDD cluster only.
 _PG_HDD_ONLY_TIERS |= {(t, "10") for t in ("fd_hard_a", "fd_hard_b", "fd_hard_c")}
+# gender_spending_pattern_a sf10 tiers: HDD cluster only (like gsp sf10).
+_PG_HDD_ONLY_TIERS |= {("gender_spending_pattern_a", "10")}
 # The name the agent is told to connect to (display only: pgloop always opens S1).
 _PG_DISPLAY_DB = "warehouse"
 # task.md wording -> the PostgreSQL database (longest phrase first).
@@ -1246,10 +1251,11 @@ def _pg_sample_pct(sidecar_path):
 def _task_row_cap(task_name):
     """Result-row display cap for con.loop / con.execute (top N rows shown; the
     rest is written to a CSV). 50 for habitual_returner_discovery +
-    gender_spending_pattern(_hard), 100 else."""
+    gender_spending_pattern(_hard, _a), 100 else."""
     return 50 if task_name in (
         "habitual_returner_discovery", "habitual_returner_discovery_v2",
-        "gender_spending_pattern_hard", "gender_spending_pattern") else 100
+        "gender_spending_pattern_hard", "gender_spending_pattern",
+        "gender_spending_pattern_a") else 100
 
 
 def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
@@ -1746,7 +1752,8 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _HABITUAL_RETURNER_DISCOVERY_CODEX_GPT55_LIMITS.get(str(sf))
         return None
-    if task_name == "gender_spending_pattern":
+    # gender_spending_pattern_a shares gsp's limits (clean complexity ablation, 2026-10-12).
+    if task_name in ("gender_spending_pattern", "gender_spending_pattern_a"):
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _GENDER_SPENDING_PATTERN_CODEX_GPT55_LIMITS.get(str(sf))
         return None

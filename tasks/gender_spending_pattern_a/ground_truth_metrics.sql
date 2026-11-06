@@ -1,13 +1,13 @@
 -- ground_truth_metrics.sql
 --
--- Computes max_diff and TV (Total Variation distance) for the GROUND-TRUTH
+-- Computes avg_diff (mean per-group gap) and n_groups for the GROUND-TRUTH
 -- 3-attribute grouping that the synthesis (run.py) injects into net_paid:
 --   d_weekend_bin   : date_dim.d_weekend = 'Y' -> 1 else 0
 --   item_price_high : item.i_current_price >= median -> 1 else 0
 --   channel_online  : catalog_sales / web_sales -> 1, store_sales -> 0
 --
 -- Metrics follow the percentage-point convention in task.md:
---   F_pct / M_pct each sum to 100 within a gender; max_diff and TV are in pp.
+--   F_pct / M_pct each sum to 100 within a gender; avg_diff is in pp.
 
 -- ── item_price_high lookup (median split on i_current_price) ────────────────
 CREATE OR REPLACE TEMP TABLE item_binary AS
@@ -69,6 +69,6 @@ diffs AS (
     FROM dist
 )
 SELECT
-    MAX(diff)       AS max_diff,
-    0.5 * SUM(diff) AS TV
+    AVG(diff) AS avg_diff,
+    COUNT(*)  AS n_groups
 FROM diffs;
