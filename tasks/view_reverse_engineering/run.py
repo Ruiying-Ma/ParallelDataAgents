@@ -24,14 +24,14 @@ The view answers a concrete question a real marketing/pricing analyst cares abou
 
 Creates a project folder containing:
     db.duckdb        — copy of tpcds/databases/base_sf{sf}.duckdb with ONE extra
-                       table, ``target_view``, MATERIALIZED from a single hidden
+                       table, ``sales_profile``, MATERIALIZED from a single hidden
                        SELECT over the (unmodified) base tables. It is a TABLE,
                        not a DuckDB VIEW, on purpose: a real VIEW would leak its
                        defining SQL through the catalog (``duckdb_views()``).
                        The agent sees only the result rows.
     task.md          — task description (vanilla or duckloop variant)
 
-The agent's job: reconstruct the SQL that generates ``target_view`` exactly.
+The agent's job: reconstruct the SQL that generates ``sales_profile`` exactly.
 
 Why this is hard-but-solvable (deep, but not a guessable top-N)
 --------------------------------------------------------------
@@ -139,111 +139,95 @@ TASK_DIR  = Path(__file__).parent
 
 # Name of the materialized mystery table the agent must reverse-engineer.
 # Substituted into the task.md / task_vanilla.md {{target}} placeholder.
-TARGET_TABLE = "target_view"
+TARGET_TABLE = "sales_profile"
 
 # ── The hidden generating SELECT ───────────────────────────────────────────────
 #
-# Product-line x customer-segment discount/response profile over FY2001 promoted
-# store sales whose price covered the item's unit cost, keeping the gross-
-# profitable segments. One row per (i_category, i_class, i_brand) x (cd_gender,
-# cd_marital_status, cd_education_status) x (hd_buy_potential) cell, with
-# customer/order counts, units, revenue, the weekend and coupon slices of that
-# revenue, discount totals, average price, and the discount rate. store_sales
-# (fact) joins five tables (item, customer_demographics, household_demographics,
-# date_dim, promotion); date_dim projects no column (its filter is implicit), and
-# promotion projects no column and carries no predicate — its inner join simply
-# restricts to PROMOTED sales (non-null promo).
+# Based on TPC-DS q07 — adjusted step by step.
+# Average promoted-item response for a customer micro-segment: for single,
+# college-educated male shoppers, the mean quantity / list price / coupon amount /
+# sales price of PROMOTED store-sales items in FY2000, one row per item. store_sales
+# (fact) inner-joins four tables (customer_demographics, date_dim, item, promotion)
+# in the classic comma-join + WHERE-equality style; promotion is filtered to
+# non-direct-mail promos (p_channel_dmail = 'N') — the only promotion channel flag
+# that actually varies (the others are constant 'N'), so it is a MEANINGFUL filter.
 #
-# Complexity WITHOUT any CTE or subquery, and predicates of VARIED shape:
-#   * conditional aggregation — ``weekend_revenue`` / ``coupon_revenue`` are
-#     SUM(...) FILTER (WHERE ...) over hidden per-row conditions (d_weekend='Y';
-#     ss_coupon_amt>0) the agent must discover. FILTER over an empty group yields
-#     NULL (kept as-is), so a CASE...ELSE 0 reconstruction would NOT match.
-#   * a column-vs-column WHERE comparison — ss_sales_price >= i_wholesale_cost
-#     (the sale covered the item's unit cost) — a different shape from the
-#     ``col = constant`` filters, with no value to tune.
-#   * a within-group aggregate-vs-aggregate HAVING — SUM(ss_net_paid) >
-#     SUM(ss_ext_wholesale_cost) (revenue beat cost of goods) — no tuned constant.
-# No ORDER BY / LIMIT: the view is the full filtered grouping
-# (sf1: ~4.3k rows, sf10: ~19.7k).
+# Adjustments vs q07: aggregates ROUNDED to 2 dp and given meaningful short names
+# (avg_qty, avg_list_price, avg_coupon, avg_sales_price); LIMIT dropped (full
+# per-item grouping). GROUP-BY HARDNESS: the group key i_item_id is NOT projected —
+# the grain (one row per item) must be inferred, not read off a column. A leading
+# `id` = ROW_NUMBER() OVER (ORDER BY the four aggregate columns) is prepended as a
+# positional row key (1..N): it is derivable purely from the VISIBLE aggregates (so
+# it does NOT leak i_item_id) and is the join key the scorer uses to align rows.
+# Ties on the four aggregates are harmless — tied rows are identical, so any id
+# permutation among them compares equal.
 VIEW_SQL = """
-SELECT
-    i.i_category                          AS i_category,
-    i.i_class                             AS i_class,
-    i.i_brand                             AS i_brand,
-    cd.cd_gender                          AS cd_gender,
-    cd.cd_marital_status                  AS cd_marital_status,
-    cd.cd_education_status                AS cd_education_status,
-    hd.hd_buy_potential                   AS hd_buy_potential,
-    COUNT(DISTINCT ss.ss_customer_sk)                       AS num_customers,
-    COUNT(DISTINCT ss.ss_ticket_number)                     AS num_orders,
-    SUM(ss.ss_quantity)                                     AS units_sold,
-    SUM(ss.ss_net_paid)                                     AS gross_revenue,
-    SUM(ss.ss_net_paid) FILTER (WHERE d.d_weekend = 'Y')    AS weekend_revenue,
-    SUM(ss.ss_net_paid) FILTER (WHERE ss.ss_coupon_amt > 0) AS coupon_revenue,
-    SUM(ss.ss_ext_discount_amt)                             AS total_discount,
-    AVG(ss.ss_sales_price)                                  AS avg_sales_price,
-    SUM(ss.ss_ext_discount_amt) / SUM(ss.ss_ext_list_price) AS discount_rate
-FROM store_sales ss
-JOIN item i                    ON ss.ss_item_sk      = i.i_item_sk
-JOIN customer_demographics cd  ON ss.ss_cdemo_sk     = cd.cd_demo_sk
-JOIN household_demographics hd ON ss.ss_hdemo_sk     = hd.hd_demo_sk
-JOIN date_dim d                ON ss.ss_sold_date_sk = d.d_date_sk
-JOIN promotion p               ON ss.ss_promo_sk     = p.p_promo_sk
-WHERE d.d_year = 2001
-  AND ss.ss_sales_price >= i.i_wholesale_cost
-GROUP BY i.i_category, i.i_class, i.i_brand,
-         cd.cd_gender, cd.cd_marital_status, cd.cd_education_status, hd.hd_buy_potential
-HAVING COUNT(DISTINCT ss.ss_customer_sk) >= 3
-   AND SUM(ss.ss_net_paid) > SUM(ss.ss_ext_wholesale_cost)
+SELECT ROW_NUMBER() OVER (ORDER BY round(avg(ss_quantity), 2),
+                                   round(avg(ss_list_price), 2),
+                                   round(avg(ss_coupon_amt), 2),
+                                   round(avg(ss_sales_price), 2)) AS id,
+       round(avg(ss_quantity), 2)    AS avg_qty,
+       round(avg(ss_list_price), 2)  AS avg_list_price,
+       round(avg(ss_coupon_amt), 2)  AS avg_coupon,
+       round(avg(ss_sales_price), 2) AS avg_sales_price
+FROM store_sales,
+     customer_demographics,
+     date_dim,
+     item,
+     promotion
+WHERE ss_sold_date_sk = d_date_sk
+  AND ss_item_sk = i_item_sk
+  AND ss_cdemo_sk = cd_demo_sk
+  AND ss_promo_sk = p_promo_sk
+  AND cd_gender = 'M'
+  AND cd_marital_status = 'S'
+  AND cd_education_status = 'College'
+  AND p_channel_dmail = 'N'
+  AND d_year = 2000
+GROUP BY i_item_id
+ORDER BY id
 """.strip()
 
 # Structured description of the hidden pieces — grading sidecar only.
 VIEW_META = {
     "target_table": TARGET_TABLE,
-    "insight": ("Product-line x customer-segment discount/response profile over "
-                "FY2001 promoted store sales whose price covered the item's unit "
-                "cost, keeping gross-profitable segments: one row per product line "
-                "(category/class/brand) x customer segment (gender/marital/"
-                "education) x household buy-potential, with counts, units, "
-                "revenue, the weekend/coupon revenue slices, discount totals/"
-                "rate, and average price."),
+    "insight": ("Average promoted-item response for a customer micro-segment: for "
+                "single, college-educated male shoppers, the mean quantity, list "
+                "price, coupon amount, and sales price (each rounded to 2 dp) of "
+                "promoted store-sales items in FY2000 — one row per item. The true "
+                "grouping key i_item_id is NOT projected (infer it from the grain); "
+                "a leading `id` column = ROW_NUMBER() over the four aggregate "
+                "columns is a positional row key derivable from the visible "
+                "aggregates (used by the scorer to align rows)."),
     "fact_table": "store_sales",
     "ctes": [],
     "subqueries": [],
-    "conditional_aggregations": [
-        "weekend_revenue = SUM(ss_net_paid) FILTER (WHERE d_weekend = 'Y')",
-        "coupon_revenue  = SUM(ss_net_paid) FILTER (WHERE ss_coupon_amt > 0)  "
-        "(NULL for groups with no coupon/weekend sales — NOT 0)",
-    ],
-    "explicit_tables": ["store_sales", "item", "customer_demographics",
-                        "household_demographics"],
-    "implicit_tables": ["date_dim", "promotion (inner join only -> promoted sales)"],
+    "conditional_aggregations": [],
+    "explicit_tables": ["store_sales", "customer_demographics", "item", "promotion"],
+    "implicit_tables": ["date_dim"],
     "join_keys": {
+        "date_dim":               "ss_sold_date_sk = d_date_sk",
         "item":                   "ss_item_sk = i_item_sk",
         "customer_demographics":  "ss_cdemo_sk = cd_demo_sk",
-        "household_demographics": "ss_hdemo_sk = hd_demo_sk",
-        "date_dim":               "ss_sold_date_sk = d_date_sk",
-        "promotion":              "ss_promo_sk = p_promo_sk (existence filter: promoted sales)",
+        "promotion":              "ss_promo_sk = p_promo_sk",
     },
     "predicates": [
-        "d_year = 2001                       (equality; implicit date_dim)",
-        "ss_sales_price >= i_wholesale_cost  (column-vs-column comparison; sale covered unit cost)",
+        "cd_gender = 'M'                                   (equality)",
+        "cd_marital_status = 'S'                           (equality)",
+        "cd_education_status = 'College'                   (equality)",
+        "p_channel_dmail = 'N'                             (equality; the only promotion channel flag that varies)",
+        "d_year = 2000                                     (equality; implicit date_dim)",
     ],
-    "group_by": ["i_category", "i_class", "i_brand",
-                 "cd_gender", "cd_marital_status", "cd_education_status",
-                 "hd_buy_potential"],
-    "having": [
-        "COUNT(DISTINCT ss_customer_sk) >= 3                   (aggregate vs constant)",
-        "SUM(ss_net_paid) > SUM(ss_ext_wholesale_cost)         (aggregate vs aggregate — segment is gross-profitable)",
-    ],
-    "order_by": None,
+    "group_by": ["i_item_id  (NOT projected — hidden group key)"],
+    "having": [],
+    "order_by": ["id  (= ROW_NUMBER() OVER (ORDER BY avg_qty, avg_list_price, avg_coupon, avg_sales_price))"],
     "limit": None,
-    "metric": "discount_rate = SUM(ss_ext_discount_amt) / SUM(ss_ext_list_price)",
+    "metric": ("avg_qty = round(avg(ss_quantity), 2), avg_list_price = round(avg(ss_list_price), 2), "
+               "avg_coupon = round(avg(ss_coupon_amt), 2), avg_sales_price = round(avg(ss_sales_price), 2)"),
 }
 
 
-def _materialize_target_view(db_path: Path) -> None:
+def _materialize_sales_profile(db_path: Path) -> None:
     con = duckdb.connect(str(db_path))
     try:
         print(f"[setup] Materializing hidden view as table '{TARGET_TABLE}' ...")
@@ -295,7 +279,7 @@ def setup(project_dir: Path, mode: str, sf: str, vanilla_prompt: str,
     db_dst = project_dir / "db.duckdb"
     print(f"[setup] Copying {db_src.name} -> db.duckdb ...")
     shutil.copy2(db_src, db_dst)          # copy; original stays untouched
-    _materialize_target_view(db_dst)      # add the one mystery table (TPC-DS names kept)
+    _materialize_sales_profile(db_dst)      # add the one mystery table (TPC-DS names kept)
 
     # grading sidecars — kept in TASK_DIR, NEVER copied into the agent's project
     (TASK_DIR / "ground_truth.sql").write_text(

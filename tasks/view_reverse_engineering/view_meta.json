@@ -1,48 +1,39 @@
 {
-  "target_table": "target_view",
-  "insight": "Product-line x customer-segment discount/response profile over FY2001 promoted store sales whose price covered the item's unit cost, keeping gross-profitable segments: one row per product line (category/class/brand) x customer segment (gender/marital/education) x household buy-potential, with counts, units, revenue, the weekend/coupon revenue slices, discount totals/rate, and average price.",
+  "target_table": "sales_profile",
+  "insight": "Average promoted-item response for a customer micro-segment: for single, college-educated male shoppers, the mean quantity, list price, coupon amount, and sales price (each rounded to 2 dp) of promoted store-sales items in FY2000 \u2014 one row per item. The true grouping key i_item_id is NOT projected (infer it from the grain); a leading `id` column = ROW_NUMBER() over the four aggregate columns is a positional row key derivable from the visible aggregates (used by the scorer to align rows).",
   "fact_table": "store_sales",
   "ctes": [],
   "subqueries": [],
-  "conditional_aggregations": [
-    "weekend_revenue = SUM(ss_net_paid) FILTER (WHERE d_weekend = 'Y')",
-    "coupon_revenue  = SUM(ss_net_paid) FILTER (WHERE ss_coupon_amt > 0)  (NULL for groups with no coupon/weekend sales \u2014 NOT 0)"
-  ],
+  "conditional_aggregations": [],
   "explicit_tables": [
     "store_sales",
-    "item",
     "customer_demographics",
-    "household_demographics"
+    "item",
+    "promotion"
   ],
   "implicit_tables": [
-    "date_dim",
-    "promotion (inner join only -> promoted sales)"
+    "date_dim"
   ],
   "join_keys": {
+    "date_dim": "ss_sold_date_sk = d_date_sk",
     "item": "ss_item_sk = i_item_sk",
     "customer_demographics": "ss_cdemo_sk = cd_demo_sk",
-    "household_demographics": "ss_hdemo_sk = hd_demo_sk",
-    "date_dim": "ss_sold_date_sk = d_date_sk",
-    "promotion": "ss_promo_sk = p_promo_sk (existence filter: promoted sales)"
+    "promotion": "ss_promo_sk = p_promo_sk"
   },
   "predicates": [
-    "d_year = 2001                       (equality; implicit date_dim)",
-    "ss_sales_price >= i_wholesale_cost  (column-vs-column comparison; sale covered unit cost)"
+    "cd_gender = 'M'                                   (equality)",
+    "cd_marital_status = 'S'                           (equality)",
+    "cd_education_status = 'College'                   (equality)",
+    "p_channel_dmail = 'N'                             (equality; the only promotion channel flag that varies)",
+    "d_year = 2000                                     (equality; implicit date_dim)"
   ],
   "group_by": [
-    "i_category",
-    "i_class",
-    "i_brand",
-    "cd_gender",
-    "cd_marital_status",
-    "cd_education_status",
-    "hd_buy_potential"
+    "i_item_id  (NOT projected \u2014 hidden group key)"
   ],
-  "having": [
-    "COUNT(DISTINCT ss_customer_sk) >= 3                   (aggregate vs constant)",
-    "SUM(ss_net_paid) > SUM(ss_ext_wholesale_cost)         (aggregate vs aggregate \u2014 segment is gross-profitable)"
+  "having": [],
+  "order_by": [
+    "id  (= ROW_NUMBER() OVER (ORDER BY avg_qty, avg_list_price, avg_coupon, avg_sales_price))"
   ],
-  "order_by": null,
   "limit": null,
-  "metric": "discount_rate = SUM(ss_ext_discount_amt) / SUM(ss_ext_list_price)"
+  "metric": "avg_qty = round(avg(ss_quantity), 2), avg_list_price = round(avg(ss_list_price), 2), avg_coupon = round(avg(ss_coupon_amt), 2), avg_sales_price = round(avg(ss_sales_price), 2)"
 }
