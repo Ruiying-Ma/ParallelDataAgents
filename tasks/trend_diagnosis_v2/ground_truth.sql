@@ -1,0 +1,1 @@
+(ib2.ib_lower_bound >= 100000) <> (hd2.hd_dep_count >= 5)

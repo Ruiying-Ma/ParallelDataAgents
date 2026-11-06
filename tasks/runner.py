@@ -268,7 +268,9 @@ _WRAP_POOL_PERTABLE_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_p
 # fails loudly (no silent fallback).
 _PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "fd_hard_a", "fd_hard_b", "fd_hard_c",
                                            "habitual_returner_discovery",
-                                           "habitual_returner_discovery_v2"})
+                                           "habitual_returner_discovery_v2",
+                                           "trend_diagnosis_v2", "trend_diagnosis_a",
+                                           "trend_diagnosis_a_c"})
 
 # Variants whose agent process must run with the project dir on PYTHONPATH so
 # the shipped ``sitecustomize.py`` is imported at interpreter startup (before
@@ -371,6 +373,22 @@ _LOOP_SUBSAMPLE_TASK = {
     ("gender_spending_pattern_c", "10"): (10_000, 100_000),
     ("gender_spending_pattern_d", "10"): (10_000, 100_000),
 }
+# trend_diagnosis_v2 (item-universe samples, 5k / 10k items): 500k / 1m at every
+# sf. trend.sql's year-over-year self-join keeps ~p^2 of the pairs under a row
+# sub-sample, so only ~40% row sub-samples keep the ground truth stable (sf10:
+# 500k of 1.19M / 1m of 2.41M cross_sales rows -> 5/5 passes; 10k / 100k -> 0/5, 3/5).
+for _sf in ("1", "2", "5", "10", "20", "40", "100"):
+    _LOOP_SUBSAMPLE_TASK[("trend_diagnosis_v2", _sf)] = (500_000, 1_000_000)
+# trend_diagnosis_a (item-universe samples like td_v2, 5k / 10k items): trend.sql is a
+# plain per-year average (no self-join). sf10 (2026-10-13): 100k (~20k sales/year) is too
+# noisy on the 5k-item sample (cause fails 1/5 draws, quadrant EP up to 0.62); 500k
+# passes 8/8 (lowest 1.28 / 2.27); 1m on the 10k-item sample passes 5/5.
+for _sf in ("1", "2", "5", "10", "20", "40", "100"):
+    _LOOP_SUBSAMPLE_TASK[("trend_diagnosis_a", _sf)] = (500_000, 1_000_000)
+# trend_diagnosis_a_c (2026-10-31): td_a with gsp_c's 1-attribute cause (wholesale cost
+# >= median); the same item-universe samples -> the same sub-sample.
+for _sf in ("1", "2", "5", "10", "20", "40", "100"):
+    _LOOP_SUBSAMPLE_TASK[("trend_diagnosis_a_c", _sf)] = (500_000, 1_000_000)
 # gsp + correlated_pairs sf 1/2/5/20/40 (built 2026-10-10): the same 100k / 1m
 # per-table samples -> the same 10k / 100k sub-sample. Listed explicitly (the
 # fallback would give sf100's values too) so the PG setup accepts these sfs.
@@ -407,6 +425,9 @@ _PG_HDD_ONLY_TIERS |= {(t, "10") for t in ("fd_hard_a", "fd_hard_b", "fd_hard_c"
 # gender_spending_pattern_a sf10 tiers: HDD cluster only (like gsp sf10).
 _PG_HDD_ONLY_TIERS |= {("gender_spending_pattern_a", "10"), ("gender_spending_pattern_b", "10"),
                        ("gender_spending_pattern_c", "10"), ("gender_spending_pattern_d", "10")}
+# trend_diagnosis_a sf10 tiers: HDD cluster only (worker-3 has no SSD cluster).
+_PG_HDD_ONLY_TIERS |= {("trend_diagnosis_a", "10")}
+_PG_HDD_ONLY_TIERS |= {("trend_diagnosis_a_c", "10")}
 # The name the agent is told to connect to (display only: pgloop always opens S1).
 _PG_DISPLAY_DB = "warehouse"
 # task.md wording -> the PostgreSQL database (longest phrase first).
@@ -1755,7 +1776,8 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
         if agent == "codex" and model == "gpt-5.5":
             return _CORRELATED_PAIRS_CODEX_GPT55_LIMITS.get(str(sf))
         return None
-    if task_name in ("trend_diagnosis", "trend_diagnosis_hard"):
+    if task_name in ("trend_diagnosis", "trend_diagnosis_hard", "trend_diagnosis_v2", "trend_diagnosis_a",
+                     "trend_diagnosis_a_c"):
         if agent == "codex" and model == "gpt-5.5":
             return _TREND_DIAGNOSIS_CODEX_GPT55_LIMITS.get(str(sf))
         return None

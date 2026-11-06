@@ -1,0 +1,1 @@
+i.i_wholesale_cost >= (SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY i_wholesale_cost) FROM item)
