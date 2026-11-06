@@ -269,6 +269,7 @@ _WRAP_POOL_PERTABLE_README_LARGE = REPO_ROOT / "duckloop_readmes" / "wrap_pool_p
 _PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "fd_hard_a", "fd_hard_b", "fd_hard_c",
                                            "habitual_returner_discovery",
                                            "habitual_returner_discovery_v2",
+                                           "habitual_returner_discovery_v2_v1",
                                            "trend_diagnosis_v2", "trend_diagnosis_a",
                                            "trend_diagnosis_a_c"})
 
@@ -400,6 +401,11 @@ for _sf in ("20", "40"):
     _LOOP_SUBSAMPLE_TASK[("gender_spending_pattern_c", _sf)] = (10_000, 100_000)   # 2026-10-31: same per-table samples as sf10
     _LOOP_SUBSAMPLE_TASK[("correlated_pairs_v1", _sf)] = (10_000, 100_000)
     _LOOP_SUBSAMPLE_TASK[("correlated_pairs_v2", _sf)] = (10_000, 100_000)
+# habitual_returner_discovery_v2_v1 (hr_v2 with a 3-event sr -> ws (<= 10 days) -> wr chain,
+# 2026-10-31): customer-universe samples like hr_v2 (sf10 5k / 50k, sf20 / sf40 row-matched)
+# -> the same 10k / 100k loop sub-sample.
+for _sf in ("10", "20", "40"):
+    _LOOP_SUBSAMPLE_TASK[("habitual_returner_discovery_v2_v1", _sf)] = (10_000, 100_000)
 _PG_SUBSAMPLE, _PG_SUBSAMPLE_TASK = _LOOP_SUBSAMPLE, _LOOP_SUBSAMPLE_TASK
 # wrap_pool_pertable (DuckDB): setup writes the (task, sf) sub-sample here
 # (<folder>, outside the agent's work/); wrap_agent_env exports DUCKLOOP_SUBSAMPLE.
@@ -1297,6 +1303,7 @@ def _task_row_cap(task_name):
     gender_spending_pattern(_hard, _a, _b), 100 else."""
     return 50 if task_name in (
         "habitual_returner_discovery", "habitual_returner_discovery_v2",
+        "habitual_returner_discovery_v2_v1",
         "gender_spending_pattern_hard", "gender_spending_pattern",
         "gender_spending_pattern_a", "gender_spending_pattern_b",
         "gender_spending_pattern_c", "gender_spending_pattern_d") else 100
@@ -1793,7 +1800,8 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _GENDER_SPENDING_PATTERN_3_CODEX_GPT55_LIMITS.get(str(sf))
         return None
-    if task_name in ("habitual_returner_discovery", "habitual_returner_discovery_v2"):
+    if task_name in ("habitual_returner_discovery", "habitual_returner_discovery_v2",
+                     "habitual_returner_discovery_v2_v1"):
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _HABITUAL_RETURNER_DISCOVERY_CODEX_GPT55_LIMITS.get(str(sf))
         return None
