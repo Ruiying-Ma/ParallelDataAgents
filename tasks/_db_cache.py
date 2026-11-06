@@ -193,8 +193,13 @@ def pertable_files(task: str, sf, kind: str):
     elif str(kind) == "1m":
         primary = d / "db.sample.pertable1m.duckdb"
         reps = list(sorted(d.glob("db.sample.pertable1m.rep*.duckdb")))
+    elif str(kind).replace("k", "").replace("m", "").isdigit():
+        # other tiers (e.g. 20k / 200k / 500k / 5m for the sampling-size ablation):
+        # the plain file is the primary, .rep1..N the replicas.
+        primary = d / f"db.sample.pertable{kind}.duckdb"
+        reps = list(sorted(d.glob(f"db.sample.pertable{kind}.rep*.duckdb")))
     else:
-        raise ValueError(f"unknown pertable kind {kind!r} (expected '100k' or '1m')")
+        raise ValueError(f"unknown pertable kind {kind!r} (expected e.g. '100k' or '1m')")
     return (primary if primary.is_file() else None), reps
 
 

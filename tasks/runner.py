@@ -440,6 +440,10 @@ _SUBSAMPLE_MARKER = ".duckloop_subsample"
 def _loop_subsample(ctask, sf):
     """``(small, large)`` con.loop prefix sub-sample rows for ``(ctask, sf)``."""
     sf = str(sf)
+    # Sampling-size ablation override (env DUCKLOOP_SUBSAMPLE_OVERRIDE="small,large").
+    _ov = os.environ.get("DUCKLOOP_SUBSAMPLE_OVERRIDE")
+    if _ov:
+        return tuple(int(v) for v in _ov.split(","))
     return _LOOP_SUBSAMPLE_TASK.get((ctask, sf), _LOOP_SUBSAMPLE.get(sf, _LOOP_SUBSAMPLE["100"]))
 _PG_HDD_ONLY_TIERS = {("gender_spending_pattern", "10"), ("correlated_pairs", "10"),
                       ("correlated_pairs_v1", "10"), ("correlated_pairs_v2", "10")}
@@ -1158,24 +1162,28 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         if _dbcache is None:
             raise RuntimeError("wrap_pool_pertable needs tasks/_db_cache.py to locate "
                                "the cached pertable samples.")
-        if not _dbcache.place_pertable_sample(_ctask, sf, "1m",
+        # Sampling-size ablation override: env DUCKLOOP_PERTABLE_SMALL / _LARGE pick
+        # other cached tiers (e.g. 20k / 200k); default 100k small, 1m large.
+        _ksmall = os.environ.get("DUCKLOOP_PERTABLE_SMALL", "100k")
+        _klarge = os.environ.get("DUCKLOOP_PERTABLE_LARGE", "1m")
+        if not _dbcache.place_pertable_sample(_ctask, sf, _klarge,
                                               sample_dir / "db.sample.large.duckdb"):
             raise FileNotFoundError(
-                f"no cached pertable1m primary (db.sample.pertable1m.duckdb) for "
+                f"no cached pertable{_klarge} primary (db.sample.pertable{_klarge}.duckdb) for "
                 f"task {_ctask!r} sf{sf}; build it with "
                 f"test_cte_sampling/build_pertable_sample.py.")
-        if not _dbcache.place_pertable_sample(_ctask, sf, "100k",
+        if not _dbcache.place_pertable_sample(_ctask, sf, _ksmall,
                                               sample_dir / "db.sample.duckdb"):
             raise FileNotFoundError(
-                f"no cached pertable100k primary (db.sample.pertable100k.rep0.duckdb) "
+                f"no cached pertable{_ksmall} primary (db.sample.pertable{_ksmall}.duckdb) "
                 f"for task {_ctask!r} sf{sf}; build it with "
                 f"test_cte_sampling/build_pertable_sample.py.")
         _sreps = _dbcache.place_pertable_replicas(
-            _ctask, sf, "100k", sample_dir, dst_prefix="db.sample.rep")
+            _ctask, sf, _ksmall, sample_dir, dst_prefix="db.sample.rep")
         _lreps = _dbcache.place_pertable_replicas(
-            _ctask, sf, "1m", sample_dir, dst_prefix="db.sample.large.rep")
-        print(f"[duckloop] wrap_pool_pertable: placed pertable100k primary + "
-              f"{len(_sreps)} replica(s) and pertable1m primary + {len(_lreps)} "
+            _ctask, sf, _klarge, sample_dir, dst_prefix="db.sample.large.rep")
+        print(f"[duckloop] wrap_pool_pertable: placed pertable{_ksmall} primary + "
+              f"{len(_sreps)} replica(s) and pertable{_klarge} primary + {len(_lreps)} "
               f"replica(s) -> {sample_dir}")
     else:
         if two_sample:
