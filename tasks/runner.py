@@ -1738,7 +1738,7 @@ def _resolve_cmpr_budg_time_limit(task_name: str, sf: str, agent: str, model: st
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _FD_HARD_CODEX_GPT55_LIMITS.get(str(sf))
         return None
-    if task_name in ("gender_spending_pattern_3", "gender_spending_pattern_hard"):
+    if task_name == "gender_spending_pattern_hard":
         if agent == "codex" and model in ("gpt-5.5", "gpt-5.6-sol"):
             return _GENDER_SPENDING_PATTERN_3_CODEX_GPT55_LIMITS.get(str(sf))
         return None
@@ -1989,7 +1989,7 @@ def run_task(
                 for s in sorted(_FD_HARD_CODEX_GPT55_LIMITS)
             )
             gsp3_supported = ", ".join(
-                f"gender_spending_pattern_3/sf{s}/codex/gpt-5.5"
+                f"gender_spending_pattern_hard/sf{s}/codex/gpt-5.5"
                 for s in sorted(_GENDER_SPENDING_PATTERN_3_CODEX_GPT55_LIMITS)
             )
             hrd_supported = ", ".join(

@@ -37,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from runner import REPO_ROOT, run_task
 
-TASK_NAME = "gender_spending_pattern_3"
+TASK_NAME = "gender_spending_pattern_a"
 TASK_DIR  = Path(__file__).parent
 
 # ── Synthesis constants ───────────────────────────────────────────────────────
