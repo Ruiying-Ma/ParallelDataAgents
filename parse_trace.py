@@ -365,7 +365,7 @@ def _rollout_entry_step(r: dict, calls: dict) -> dict:
     entry), i.e. the work that produced this record. `kind` drives both the card
     color and the latency bucket accordingly:
       tool — function_call_output: the interval call→output is command execution
-      llm  — reasoning / agent_message / message / function_call / token_count:
+      llm  — reasoning / agent_reasoning / agent_message / message / function_call / token_count:
              the model thinking, or generating its next reasoning/call/message
       user — user_message / user-role message
       meta — session_meta / turn_context / task_started|complete
@@ -392,6 +392,12 @@ def _rollout_entry_step(r: dict, calls: dict) -> dict:
             txt = p.get('message', '')
             return {'kind': 'llm', 'preview': ('\U0001f4ac ' + txt.replace('\n', ' '))[:120],
                     'body_html': sec_pre('Response', txt)}
+        if pt == 'agent_reasoning':
+            # Reasoning summary (e.g. Gemini with forced reasoning); its leading
+            # interval is the model thinking, so it is llm, not dropped meta.
+            txt = p.get('text', '')
+            return {'kind': 'llm', 'preview': txt.replace('\n', ' ')[:120] or '[reasoning]',
+                    'body_html': sec_pre('Reasoning', txt)}
         if pt == 'token_count':
             # Logged right after a model response completes; its leading interval
             # (since the prior entry) is model work. Bucket as llm (≈0 in practice).
