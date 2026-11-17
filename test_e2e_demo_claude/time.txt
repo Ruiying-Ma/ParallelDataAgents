@@ -1,0 +1,11 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /tmp/run_claude_e2e_kbu21s5c/e2e_demo_vanilla_cmpr_sf1_sonnet_260101_000000/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 2
+  Tool steps: 1
+────────────────────────────────────────
+  End-to-End     : 5.4s
+  LLM Total      : 5.4s  (100%)
+  Tool Execution : 0.0s  (0%)
+────────────────────────────────────────
+
+E2E-OK

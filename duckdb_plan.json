@@ -1,0 +1,866 @@
+{
+  "duckdb_version": "1.5.2",
+  "sql": "SELECT ss_customer_sk, i_category, count(DISTINCT ss_ticket_number) AS n, sum(ss_net_paid) AS s\nFROM store_sales JOIN item ON ss_item_sk = i_item_sk\nJOIN date_dim ON ss_sold_date_sk = d_date_sk\nWHERE d_year = 2001\nGROUP BY ss_customer_sk, i_category\nORDER BY s DESC LIMIT 20",
+  "sample_db": {
+    "physical_plan_text": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502           TOP_N           \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502          Top: 20          \u2502\n\u2502                           \u2502\n\u2502         Order By:         \u2502\n\u2502     sum(\"sample\".main     \u2502\n\u2502 .store_sales.ss_net_paid) \u2502\n\u2502            DESC           \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502         PROJECTION        \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502__internal_decompress_integ\u2502\n\u2502     ral_bigint(#0, 1)     \u2502\n\u2502__internal_decompress_strin\u2502\n\u2502           g(#1)           \u2502\n\u2502             #2            \u2502\n\u2502             #3            \u2502\n\u2502                           \u2502\n\u2502         ~183 rows         \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502       HASH_GROUP_BY       \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502          Groups:          \u2502\n\u2502             #0            \u2502\n\u2502             #1            \u2502\n\u2502                           \u2502\n\u2502        Aggregates:        \u2502\n\u2502     count(DISTINCT #2)    \u2502\n\u2502          sum(#3)          \u2502\n\u2502                           \u2502\n\u2502         ~183 rows         \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502         PROJECTION        \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502       ss_customer_sk      \u2502\n\u2502         i_category        \u2502\n\u2502      ss_ticket_number     \u2502\n\u2502        ss_net_paid        \u2502\n\u2502                           \u2502\n\u2502         ~184 rows         \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502         PROJECTION        \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502__internal_compress_string_\u2502\n\u2502        uhugeint(#0)       \u2502\n\u2502__internal_compress_integra\u2502\n\u2502     l_usmallint(#1, 1)    \u2502\n\u2502             #2            \u2502\n\u2502             #3            \u2502\n\u2502                           \u2502\n\u2502         ~184 rows         \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502         HASH_JOIN         \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502      Join Type: INNER     \u2502\n\u2502                           \u2502\n\u2502        Conditions:        \u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502   i_item_sk = ss_item_sk  \u2502              \u2502\n\u2502                           \u2502              \u2502\n\u2502         ~184 rows         \u2502              \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518              \u2502\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502          SEQ_SCAN         \u2502\u2502         HASH_JOIN         \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502           Table:          \u2502\u2502      Join Type: INNER     \u2502\n\u2502     \"sample\".main.item    \u2502\u2502                           \u2502\n\u2502                           \u2502\u2502        Conditions:        \u2502\n\u2502   Type: Sequential Scan   \u2502\u2502ss_sold_date_sk = d_date_sk\u2502\n\u2502                           \u2502\u2502                           \u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502        Projections:       \u2502\u2502                           \u2502              \u2502\n\u2502         i_item_sk         \u2502\u2502                           \u2502              \u2502\n\u2502         i_category        \u2502\u2502                           \u2502              \u2502\n\u2502                           \u2502\u2502                           \u2502              \u2502\n\u2502        ~1,800 rows        \u2502\u2502         ~229 rows         \u2502              \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518              \u2502\n                             \u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n                             \u2502          SEQ_SCAN         \u2502\u2502           FILTER          \u2502\n                             \u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n                             \u2502           Table:          \u2502\u2502 (d_date_sk BETWEEN 2450816\u2502\n                             \u2502 \"sample\".main.store_sales \u2502\u2502        AND 2452642)       \u2502\n                             \u2502                           \u2502\u2502                           \u2502\n                             \u2502   Type: Sequential Scan   \u2502\u2502                           \u2502\n                             \u2502                           \u2502\u2502                           \u2502\n                             \u2502        Projections:       \u2502\u2502                           \u2502\n                             \u2502         ss_item_sk        \u2502\u2502                           \u2502\n                             \u2502      ss_sold_date_sk      \u2502\u2502                           \u2502\n                             \u2502       ss_customer_sk      \u2502\u2502                           \u2502\n                             \u2502      ss_ticket_number     \u2502\u2502                           \u2502\n                             \u2502        ss_net_paid        \u2502\u2502                           \u2502\n                             \u2502                           \u2502\u2502                           \u2502\n                             \u2502        ~28,672 rows       \u2502\u2502         ~585 rows         \u2502\n                             \u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n                                                          \u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n                                                          \u2502          SEQ_SCAN         \u2502\n                                                          \u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n                                                          \u2502           Table:          \u2502\n                                                          \u2502   \"sample\".main.date_dim  \u2502\n                                                          \u2502                           \u2502\n                                                          \u2502   Type: Sequential Scan   \u2502\n                                                          \u2502                           \u2502\n                                                          \u2502        Projections:       \u2502\n                                                          \u2502         d_date_sk         \u2502\n                                                          \u2502                           \u2502\n                                                          \u2502    Filters: d_year=2001   \u2502\n                                                          \u2502                           \u2502\n                                                          \u2502         ~585 rows         \u2502\n                                                          \u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n",
+    "explain_json": [
+      {
+        "name": "TOP_N",
+        "children": [
+          {
+            "name": "PROJECTION",
+            "children": [
+              {
+                "name": "HASH_GROUP_BY",
+                "children": [
+                  {
+                    "name": "PROJECTION",
+                    "children": [
+                      {
+                        "name": "PROJECTION",
+                        "children": [
+                          {
+                            "name": "HASH_JOIN",
+                            "children": [
+                              {
+                                "name": "SEQ_SCAN",
+                                "children": [],
+                                "extra_info": {
+                                  "Table": "\"sample\".main.item",
+                                  "Type": "Sequential Scan",
+                                  "Projections": [
+                                    "i_item_sk",
+                                    "i_category"
+                                  ],
+                                  "Estimated Cardinality": "1800"
+                                }
+                              },
+                              {
+                                "name": "HASH_JOIN",
+                                "children": [
+                                  {
+                                    "name": "SEQ_SCAN",
+                                    "children": [],
+                                    "extra_info": {
+                                      "Table": "\"sample\".main.store_sales",
+                                      "Type": "Sequential Scan",
+                                      "Projections": [
+                                        "ss_item_sk",
+                                        "ss_sold_date_sk",
+                                        "ss_customer_sk",
+                                        "ss_ticket_number",
+                                        "ss_net_paid"
+                                      ],
+                                      "Estimated Cardinality": "28672"
+                                    }
+                                  },
+                                  {
+                                    "name": "FILTER",
+                                    "children": [
+                                      {
+                                        "name": "SEQ_SCAN",
+                                        "children": [],
+                                        "extra_info": {
+                                          "Table": "\"sample\".main.date_dim",
+                                          "Type": "Sequential Scan",
+                                          "Projections": "d_date_sk",
+                                          "Filters": "d_year=2001",
+                                          "Estimated Cardinality": "585"
+                                        }
+                                      }
+                                    ],
+                                    "extra_info": {
+                                      "Expression": "(d_date_sk BETWEEN 2450816 AND 2452642)",
+                                      "Estimated Cardinality": "585"
+                                    }
+                                  }
+                                ],
+                                "extra_info": {
+                                  "Join Type": "INNER",
+                                  "Conditions": "ss_sold_date_sk = d_date_sk",
+                                  "Estimated Cardinality": "229"
+                                }
+                              }
+                            ],
+                            "extra_info": {
+                              "Join Type": "INNER",
+                              "Conditions": "i_item_sk = ss_item_sk",
+                              "Estimated Cardinality": "184"
+                            }
+                          }
+                        ],
+                        "extra_info": {
+                          "Projections": [
+                            "__internal_compress_string_uhugeint(#0)",
+                            "__internal_compress_integral_usmallint(#1, 1)",
+                            "#2",
+                            "#3"
+                          ],
+                          "Estimated Cardinality": "184"
+                        }
+                      }
+                    ],
+                    "extra_info": {
+                      "Projections": [
+                        "ss_customer_sk",
+                        "i_category",
+                        "ss_ticket_number",
+                        "ss_net_paid"
+                      ],
+                      "Estimated Cardinality": "184"
+                    }
+                  }
+                ],
+                "extra_info": {
+                  "Groups": [
+                    "#0",
+                    "#1"
+                  ],
+                  "Aggregates": [
+                    "count(DISTINCT #2)",
+                    "sum(#3)"
+                  ],
+                  "Estimated Cardinality": "183"
+                }
+              }
+            ],
+            "extra_info": {
+              "Projections": [
+                "__internal_decompress_integral_bigint(#0, 1)",
+                "__internal_decompress_string(#1)",
+                "#2",
+                "#3"
+              ],
+              "Estimated Cardinality": "183"
+            }
+          }
+        ],
+        "extra_info": {
+          "Top": "20",
+          "Order By": "sum(\"sample\".main.store_sales.ss_net_paid) DESC"
+        }
+      }
+    ],
+    "explain_analyze_json": {
+      "total_bytes_written": 0,
+      "total_bytes_read": 786432,
+      "system_peak_temp_dir_size": 0,
+      "system_peak_buffer_memory": 21602304,
+      "rows_returned": 0,
+      "wal_replay_entry_count": 0,
+      "result_set_size": 0,
+      "query_name": "EXPLAIN (ANALYZE, FORMAT json) \nSELECT ss_customer_sk, i_category, count(DISTINCT ss_ticket_number) AS n, sum(ss_net_paid) AS s\nFROM store_sales JOIN item ON ss_item_sk = i_item_sk\nJOIN date_dim ON ss_sold_date_sk = d_date_sk\nWHERE d_year = 2001\nGROUP BY ss_customer_sk, i_category\nORDER BY s DESC LIMIT 20\n",
+      "waiting_to_attach_latency": 0.0,
+      "attach_load_storage_latency": 0.0,
+      "blocked_thread_time": 0.0,
+      "cpu_time": 0.09914342400000001,
+      "extra_info": {},
+      "total_memory_allocated": 15728640,
+      "cumulative_cardinality": 36696,
+      "checkpoint_latency": 0.0,
+      "cumulative_rows_scanned": 103521,
+      "write_to_wal_latency": 0.0,
+      "latency": 0.050846271,
+      "attach_replay_wal_latency": 0.0,
+      "commit_local_storage_latency": 0.0,
+      "children": [
+        {
+          "system_peak_temp_dir_size": 0,
+          "system_peak_buffer_memory": 0,
+          "result_set_size": 0,
+          "operator_timing": 8.36e-07,
+          "operator_type": "EXPLAIN_ANALYZE",
+          "cpu_time": 0.09914342400000001,
+          "extra_info": {},
+          "cumulative_cardinality": 36696,
+          "cumulative_rows_scanned": 103521,
+          "operator_cardinality": 0,
+          "operator_name": "EXPLAIN_ANALYZE",
+          "operator_rows_scanned": 0,
+          "children": [
+            {
+              "system_peak_temp_dir_size": 0,
+              "system_peak_buffer_memory": 0,
+              "result_set_size": 960,
+              "operator_timing": 0.08547753300000001,
+              "operator_type": "TOP_N",
+              "cpu_time": 0.099142588,
+              "extra_info": {
+                "Top": "20",
+                "Order By": "sum(\"sample\".main.store_sales.ss_net_paid) DESC"
+              },
+              "cumulative_cardinality": 36696,
+              "cumulative_rows_scanned": 103521,
+              "operator_cardinality": 20,
+              "operator_name": "TOP_N",
+              "operator_rows_scanned": 0,
+              "children": [
+                {
+                  "system_peak_temp_dir_size": 0,
+                  "system_peak_buffer_memory": 0,
+                  "result_set_size": 157488,
+                  "operator_timing": 0.000281118,
+                  "operator_type": "PROJECTION",
+                  "cpu_time": 0.013665055,
+                  "extra_info": {
+                    "Projections": [
+                      "__internal_decompress_integral_bigint(#0, 1)",
+                      "__internal_decompress_string(#1)",
+                      "#2",
+                      "#3"
+                    ],
+                    "Estimated Cardinality": "183"
+                  },
+                  "cumulative_cardinality": 36676,
+                  "cumulative_rows_scanned": 103521,
+                  "operator_cardinality": 3281,
+                  "operator_name": "PROJECTION",
+                  "operator_rows_scanned": 0,
+                  "children": [
+                    {
+                      "system_peak_temp_dir_size": 0,
+                      "system_peak_buffer_memory": 0,
+                      "result_set_size": 137802,
+                      "operator_timing": 0.0071306930000000004,
+                      "operator_type": "HASH_GROUP_BY",
+                      "cpu_time": 0.013383937,
+                      "extra_info": {
+                        "Groups": [
+                          "#0",
+                          "#1"
+                        ],
+                        "Aggregates": [
+                          "count(DISTINCT #2)",
+                          "sum(#3)"
+                        ],
+                        "Estimated Cardinality": "183"
+                      },
+                      "cumulative_cardinality": 33395,
+                      "cumulative_rows_scanned": 103521,
+                      "operator_cardinality": 3281,
+                      "operator_name": "HASH_GROUP_BY",
+                      "operator_rows_scanned": 0,
+                      "children": [
+                        {
+                          "system_peak_temp_dir_size": 0,
+                          "system_peak_buffer_memory": 0,
+                          "result_set_size": 165510,
+                          "operator_timing": 3.137e-06,
+                          "operator_type": "PROJECTION",
+                          "cpu_time": 0.006253244,
+                          "extra_info": {
+                            "Projections": [
+                              "ss_customer_sk",
+                              "i_category",
+                              "ss_ticket_number",
+                              "ss_net_paid"
+                            ],
+                            "Estimated Cardinality": "184"
+                          },
+                          "cumulative_cardinality": 30114,
+                          "cumulative_rows_scanned": 103521,
+                          "operator_cardinality": 5517,
+                          "operator_name": "PROJECTION",
+                          "operator_rows_scanned": 0,
+                          "children": [
+                            {
+                              "system_peak_temp_dir_size": 0,
+                              "system_peak_buffer_memory": 0,
+                              "result_set_size": 165510,
+                              "operator_timing": 0.00021255699999999996,
+                              "operator_type": "PROJECTION",
+                              "cpu_time": 0.0062501069999999995,
+                              "extra_info": {
+                                "Projections": [
+                                  "__internal_compress_string_uhugeint(#0)",
+                                  "__internal_compress_integral_usmallint(#1, 1)",
+                                  "#2",
+                                  "#3"
+                                ],
+                                "Estimated Cardinality": "184"
+                              },
+                              "cumulative_cardinality": 24597,
+                              "cumulative_rows_scanned": 103521,
+                              "operator_cardinality": 5517,
+                              "operator_name": "PROJECTION",
+                              "operator_rows_scanned": 0,
+                              "children": [
+                                {
+                                  "system_peak_temp_dir_size": 0,
+                                  "system_peak_buffer_memory": 0,
+                                  "result_set_size": 198612,
+                                  "operator_timing": 0.0018132069999999998,
+                                  "operator_type": "HASH_JOIN",
+                                  "cpu_time": 0.006037549999999999,
+                                  "extra_info": {
+                                    "Join Type": "INNER",
+                                    "Conditions": "i_item_sk = ss_item_sk",
+                                    "Estimated Cardinality": "184"
+                                  },
+                                  "cumulative_cardinality": 19080,
+                                  "cumulative_rows_scanned": 103521,
+                                  "operator_cardinality": 5517,
+                                  "operator_name": "HASH_JOIN",
+                                  "operator_rows_scanned": 0,
+                                  "children": [
+                                    {
+                                      "system_peak_temp_dir_size": 0,
+                                      "system_peak_buffer_memory": 0,
+                                      "result_set_size": 43176,
+                                      "operator_timing": 0.000559091,
+                                      "operator_type": "TABLE_SCAN",
+                                      "cpu_time": 0.000559091,
+                                      "extra_info": {
+                                        "Table": "\"sample\".main.item",
+                                        "Type": "Sequential Scan",
+                                        "Projections": [
+                                          "i_item_sk",
+                                          "i_category"
+                                        ],
+                                        "Dynamic Filters": "optional: i_item_sk>=1 AND optional: i_item_sk<=1799",
+                                        "Estimated Cardinality": "1800"
+                                      },
+                                      "cumulative_cardinality": 1799,
+                                      "cumulative_rows_scanned": 1800,
+                                      "operator_cardinality": 1799,
+                                      "operator_name": "SEQ_SCAN",
+                                      "operator_rows_scanned": 1800,
+                                      "children": []
+                                    },
+                                    {
+                                      "system_peak_temp_dir_size": 0,
+                                      "system_peak_buffer_memory": 0,
+                                      "result_set_size": 198612,
+                                      "operator_timing": 0.000623547,
+                                      "operator_type": "HASH_JOIN",
+                                      "cpu_time": 0.0036652519999999995,
+                                      "extra_info": {
+                                        "Join Type": "INNER",
+                                        "Conditions": "ss_sold_date_sk = d_date_sk",
+                                        "Estimated Cardinality": "229"
+                                      },
+                                      "cumulative_cardinality": 11764,
+                                      "cumulative_rows_scanned": 101721,
+                                      "operator_cardinality": 5517,
+                                      "operator_name": "HASH_JOIN",
+                                      "operator_rows_scanned": 0,
+                                      "children": [
+                                        {
+                                          "system_peak_temp_dir_size": 0,
+                                          "system_peak_buffer_memory": 0,
+                                          "result_set_size": 198612,
+                                          "operator_timing": 0.0022355019999999995,
+                                          "operator_type": "TABLE_SCAN",
+                                          "cpu_time": 0.0022355019999999995,
+                                          "extra_info": {
+                                            "Table": "\"sample\".main.store_sales",
+                                            "Type": "Sequential Scan",
+                                            "Projections": [
+                                              "ss_item_sk",
+                                              "ss_sold_date_sk",
+                                              "ss_customer_sk",
+                                              "ss_ticket_number",
+                                              "ss_net_paid"
+                                            ],
+                                            "Dynamic Filters": "optional: ss_sold_date_sk>=2451911 AND optional: ss_sold_date_sk<=2452275",
+                                            "Estimated Cardinality": "28672"
+                                          },
+                                          "cumulative_cardinality": 5517,
+                                          "cumulative_rows_scanned": 28672,
+                                          "operator_cardinality": 5517,
+                                          "operator_name": "SEQ_SCAN",
+                                          "operator_rows_scanned": 28672,
+                                          "children": []
+                                        },
+                                        {
+                                          "system_peak_temp_dir_size": 0,
+                                          "system_peak_buffer_memory": 0,
+                                          "result_set_size": 2920,
+                                          "operator_timing": 3.247e-05,
+                                          "operator_type": "FILTER",
+                                          "cpu_time": 0.000806203,
+                                          "extra_info": {
+                                            "Expression": "(d_date_sk BETWEEN 2450816 AND 2452642)",
+                                            "Estimated Cardinality": "585"
+                                          },
+                                          "cumulative_cardinality": 730,
+                                          "cumulative_rows_scanned": 73049,
+                                          "operator_cardinality": 365,
+                                          "operator_name": "FILTER",
+                                          "operator_rows_scanned": 0,
+                                          "children": [
+                                            {
+                                              "system_peak_temp_dir_size": 0,
+                                              "system_peak_buffer_memory": 0,
+                                              "result_set_size": 2920,
+                                              "operator_timing": 0.000773733,
+                                              "operator_type": "TABLE_SCAN",
+                                              "cpu_time": 0.000773733,
+                                              "extra_info": {
+                                                "Table": "\"sample\".main.date_dim",
+                                                "Type": "Sequential Scan",
+                                                "Projections": "d_date_sk",
+                                                "Filters": "d_year=2001",
+                                                "Estimated Cardinality": "585"
+                                              },
+                                              "cumulative_cardinality": 365,
+                                              "cumulative_rows_scanned": 73049,
+                                              "operator_cardinality": 365,
+                                              "operator_name": "SEQ_SCAN",
+                                              "operator_rows_scanned": 73049,
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "full_db": {
+    "physical_plan_text": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502           TOP_N           \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502          Top: 20          \u2502\n\u2502                           \u2502\n\u2502         Order By:         \u2502\n\u2502      sum(\"full\".main      \u2502\n\u2502 .store_sales.ss_net_paid) \u2502\n\u2502            DESC           \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502         PROJECTION        \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502__internal_decompress_integ\u2502\n\u2502     ral_bigint(#0, 1)     \u2502\n\u2502__internal_decompress_strin\u2502\n\u2502           g(#1)           \u2502\n\u2502             #2            \u2502\n\u2502             #3            \u2502\n\u2502                           \u2502\n\u2502        ~2,015 rows        \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502       HASH_GROUP_BY       \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502          Groups:          \u2502\n\u2502             #0            \u2502\n\u2502             #1            \u2502\n\u2502                           \u2502\n\u2502        Aggregates:        \u2502\n\u2502     count(DISTINCT #2)    \u2502\n\u2502          sum(#3)          \u2502\n\u2502                           \u2502\n\u2502        ~2,015 rows        \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502         PROJECTION        \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502       ss_customer_sk      \u2502\n\u2502         i_category        \u2502\n\u2502      ss_ticket_number     \u2502\n\u2502        ss_net_paid        \u2502\n\u2502                           \u2502\n\u2502        ~2,016 rows        \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502         PROJECTION        \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502__internal_compress_integra\u2502\n\u2502     l_usmallint(#0, 1)    \u2502\n\u2502             #1            \u2502\n\u2502             #2            \u2502\n\u2502__internal_compress_string_\u2502\n\u2502        uhugeint(#3)       \u2502\n\u2502                           \u2502\n\u2502        ~2,016 rows        \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502         HASH_JOIN         \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502      Join Type: INNER     \u2502\n\u2502                           \u2502\n\u2502        Conditions:        \u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502   ss_item_sk = i_item_sk  \u2502                                           \u2502\n\u2502                           \u2502                                           \u2502\n\u2502        ~2,016 rows        \u2502                                           \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518                                           \u2502\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510                             \u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502         HASH_JOIN         \u2502                             \u2502          SEQ_SCAN         \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502                             \u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502      Join Type: INNER     \u2502                             \u2502           Table:          \u2502\n\u2502                           \u2502                             \u2502      \"full\".main.item     \u2502\n\u2502        Conditions:        \u2502                             \u2502                           \u2502\n\u2502ss_sold_date_sk = d_date_sk\u2502                             \u2502   Type: Sequential Scan   \u2502\n\u2502                           \u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510              \u2502                           \u2502\n\u2502                           \u2502              \u2502              \u2502        Projections:       \u2502\n\u2502                           \u2502              \u2502              \u2502         i_item_sk         \u2502\n\u2502                           \u2502              \u2502              \u2502         i_category        \u2502\n\u2502                           \u2502              \u2502              \u2502                           \u2502\n\u2502        ~2,310 rows        \u2502              \u2502              \u2502        ~1,800 rows        \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518              \u2502              \u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502          SEQ_SCAN         \u2502\u2502           FILTER          \u2502\n\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n\u2502           Table:          \u2502\u2502 (d_date_sk BETWEEN 2450816\u2502\n\u2502  \"full\".main.store_sales  \u2502\u2502        AND 2452642)       \u2502\n\u2502                           \u2502\u2502                           \u2502\n\u2502   Type: Sequential Scan   \u2502\u2502                           \u2502\n\u2502                           \u2502\u2502                           \u2502\n\u2502        Projections:       \u2502\u2502                           \u2502\n\u2502         ss_item_sk        \u2502\u2502                           \u2502\n\u2502      ss_sold_date_sk      \u2502\u2502                           \u2502\n\u2502       ss_customer_sk      \u2502\u2502                           \u2502\n\u2502      ss_ticket_number     \u2502\u2502                           \u2502\n\u2502        ss_net_paid        \u2502\u2502                           \u2502\n\u2502                           \u2502\u2502                           \u2502\n\u2502       ~288,464 rows       \u2502\u2502         ~585 rows         \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n                             \u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n                             \u2502          SEQ_SCAN         \u2502\n                             \u2502    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500   \u2502\n                             \u2502           Table:          \u2502\n                             \u2502    \"full\".main.date_dim   \u2502\n                             \u2502                           \u2502\n                             \u2502   Type: Sequential Scan   \u2502\n                             \u2502                           \u2502\n                             \u2502        Projections:       \u2502\n                             \u2502         d_date_sk         \u2502\n                             \u2502                           \u2502\n                             \u2502    Filters: d_year=2001   \u2502\n                             \u2502                           \u2502\n                             \u2502         ~585 rows         \u2502\n                             \u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n",
+    "explain_json": [
+      {
+        "name": "TOP_N",
+        "children": [
+          {
+            "name": "PROJECTION",
+            "children": [
+              {
+                "name": "HASH_GROUP_BY",
+                "children": [
+                  {
+                    "name": "PROJECTION",
+                    "children": [
+                      {
+                        "name": "PROJECTION",
+                        "children": [
+                          {
+                            "name": "HASH_JOIN",
+                            "children": [
+                              {
+                                "name": "HASH_JOIN",
+                                "children": [
+                                  {
+                                    "name": "SEQ_SCAN",
+                                    "children": [],
+                                    "extra_info": {
+                                      "Table": "\"full\".main.store_sales",
+                                      "Type": "Sequential Scan",
+                                      "Projections": [
+                                        "ss_item_sk",
+                                        "ss_sold_date_sk",
+                                        "ss_customer_sk",
+                                        "ss_ticket_number",
+                                        "ss_net_paid"
+                                      ],
+                                      "Estimated Cardinality": "288464"
+                                    }
+                                  },
+                                  {
+                                    "name": "FILTER",
+                                    "children": [
+                                      {
+                                        "name": "SEQ_SCAN",
+                                        "children": [],
+                                        "extra_info": {
+                                          "Table": "\"full\".main.date_dim",
+                                          "Type": "Sequential Scan",
+                                          "Projections": "d_date_sk",
+                                          "Filters": "d_year=2001",
+                                          "Estimated Cardinality": "585"
+                                        }
+                                      }
+                                    ],
+                                    "extra_info": {
+                                      "Expression": "(d_date_sk BETWEEN 2450816 AND 2452642)",
+                                      "Estimated Cardinality": "585"
+                                    }
+                                  }
+                                ],
+                                "extra_info": {
+                                  "Join Type": "INNER",
+                                  "Conditions": "ss_sold_date_sk = d_date_sk",
+                                  "Estimated Cardinality": "2310"
+                                }
+                              },
+                              {
+                                "name": "SEQ_SCAN",
+                                "children": [],
+                                "extra_info": {
+                                  "Table": "\"full\".main.item",
+                                  "Type": "Sequential Scan",
+                                  "Projections": [
+                                    "i_item_sk",
+                                    "i_category"
+                                  ],
+                                  "Estimated Cardinality": "1800"
+                                }
+                              }
+                            ],
+                            "extra_info": {
+                              "Join Type": "INNER",
+                              "Conditions": "ss_item_sk = i_item_sk",
+                              "Estimated Cardinality": "2016"
+                            }
+                          }
+                        ],
+                        "extra_info": {
+                          "Projections": [
+                            "__internal_compress_integral_usmallint(#0, 1)",
+                            "#1",
+                            "#2",
+                            "__internal_compress_string_uhugeint(#3)"
+                          ],
+                          "Estimated Cardinality": "2016"
+                        }
+                      }
+                    ],
+                    "extra_info": {
+                      "Projections": [
+                        "ss_customer_sk",
+                        "i_category",
+                        "ss_ticket_number",
+                        "ss_net_paid"
+                      ],
+                      "Estimated Cardinality": "2016"
+                    }
+                  }
+                ],
+                "extra_info": {
+                  "Groups": [
+                    "#0",
+                    "#1"
+                  ],
+                  "Aggregates": [
+                    "count(DISTINCT #2)",
+                    "sum(#3)"
+                  ],
+                  "Estimated Cardinality": "2015"
+                }
+              }
+            ],
+            "extra_info": {
+              "Projections": [
+                "__internal_decompress_integral_bigint(#0, 1)",
+                "__internal_decompress_string(#1)",
+                "#2",
+                "#3"
+              ],
+              "Estimated Cardinality": "2015"
+            }
+          }
+        ],
+        "extra_info": {
+          "Top": "20",
+          "Order By": "sum(\"full\".main.store_sales.ss_net_paid) DESC"
+        }
+      }
+    ],
+    "explain_analyze_json": {
+      "total_bytes_written": 0,
+      "total_bytes_read": 2097152,
+      "system_peak_temp_dir_size": 0,
+      "system_peak_buffer_memory": 48365568,
+      "rows_returned": 0,
+      "wal_replay_entry_count": 0,
+      "result_set_size": 0,
+      "query_name": "EXPLAIN (ANALYZE, FORMAT json) \nSELECT ss_customer_sk, i_category, count(DISTINCT ss_ticket_number) AS n, sum(ss_net_paid) AS s\nFROM store_sales JOIN item ON ss_item_sk = i_item_sk\nJOIN date_dim ON ss_sold_date_sk = d_date_sk\nWHERE d_year = 2001\nGROUP BY ss_customer_sk, i_category\nORDER BY s DESC LIMIT 20\n",
+      "waiting_to_attach_latency": 0.0,
+      "attach_load_storage_latency": 0.0,
+      "blocked_thread_time": 0.0,
+      "cpu_time": 0.061108114,
+      "extra_info": {},
+      "total_memory_allocated": 23068672,
+      "cumulative_cardinality": 336865,
+      "checkpoint_latency": 0.0,
+      "cumulative_rows_scanned": 363313,
+      "write_to_wal_latency": 0.0,
+      "latency": 0.034950052,
+      "attach_replay_wal_latency": 0.0,
+      "commit_local_storage_latency": 0.0,
+      "children": [
+        {
+          "system_peak_temp_dir_size": 0,
+          "system_peak_buffer_memory": 0,
+          "result_set_size": 0,
+          "operator_timing": 6.35e-07,
+          "operator_type": "EXPLAIN_ANALYZE",
+          "cpu_time": 0.061108114,
+          "extra_info": {},
+          "cumulative_cardinality": 336865,
+          "cumulative_rows_scanned": 363313,
+          "operator_cardinality": 0,
+          "operator_name": "EXPLAIN_ANALYZE",
+          "operator_rows_scanned": 0,
+          "children": [
+            {
+              "system_peak_temp_dir_size": 0,
+              "system_peak_buffer_memory": 0,
+              "result_set_size": 960,
+              "operator_timing": 0.0011481360000000001,
+              "operator_type": "TOP_N",
+              "cpu_time": 0.061107479,
+              "extra_info": {
+                "Top": "20",
+                "Order By": "sum(\"full\".main.store_sales.ss_net_paid) DESC"
+              },
+              "cumulative_cardinality": 336865,
+              "cumulative_rows_scanned": 363313,
+              "operator_cardinality": 20,
+              "operator_name": "TOP_N",
+              "operator_rows_scanned": 0,
+              "children": [
+                {
+                  "system_peak_temp_dir_size": 0,
+                  "system_peak_buffer_memory": 0,
+                  "result_set_size": 1361040,
+                  "operator_timing": 0.000476484,
+                  "operator_type": "PROJECTION",
+                  "cpu_time": 0.059959343,
+                  "extra_info": {
+                    "Projections": [
+                      "__internal_decompress_integral_bigint(#0, 1)",
+                      "__internal_decompress_string(#1)",
+                      "#2",
+                      "#3"
+                    ],
+                    "Estimated Cardinality": "2015"
+                  },
+                  "cumulative_cardinality": 336845,
+                  "cumulative_rows_scanned": 363313,
+                  "operator_cardinality": 28355,
+                  "operator_name": "PROJECTION",
+                  "operator_rows_scanned": 0,
+                  "children": [
+                    {
+                      "system_peak_temp_dir_size": 0,
+                      "system_peak_buffer_memory": 0,
+                      "result_set_size": 1190910,
+                      "operator_timing": 0.039085744,
+                      "operator_type": "HASH_GROUP_BY",
+                      "cpu_time": 0.059482859,
+                      "extra_info": {
+                        "Groups": [
+                          "#0",
+                          "#1"
+                        ],
+                        "Aggregates": [
+                          "count(DISTINCT #2)",
+                          "sum(#3)"
+                        ],
+                        "Estimated Cardinality": "2015"
+                      },
+                      "cumulative_cardinality": 308490,
+                      "cumulative_rows_scanned": 363313,
+                      "operator_cardinality": 28355,
+                      "operator_name": "HASH_GROUP_BY",
+                      "operator_rows_scanned": 0,
+                      "children": [
+                        {
+                          "system_peak_temp_dir_size": 0,
+                          "system_peak_buffer_memory": 0,
+                          "result_set_size": 1665630,
+                          "operator_timing": 0.00010270200000000002,
+                          "operator_type": "PROJECTION",
+                          "cpu_time": 0.020397115,
+                          "extra_info": {
+                            "Projections": [
+                              "ss_customer_sk",
+                              "i_category",
+                              "ss_ticket_number",
+                              "ss_net_paid"
+                            ],
+                            "Estimated Cardinality": "2016"
+                          },
+                          "cumulative_cardinality": 280135,
+                          "cumulative_rows_scanned": 363313,
+                          "operator_cardinality": 55521,
+                          "operator_name": "PROJECTION",
+                          "operator_rows_scanned": 0,
+                          "children": [
+                            {
+                              "system_peak_temp_dir_size": 0,
+                              "system_peak_buffer_memory": 0,
+                              "result_set_size": 1665630,
+                              "operator_timing": 0.0012755,
+                              "operator_type": "PROJECTION",
+                              "cpu_time": 0.020294413,
+                              "extra_info": {
+                                "Projections": [
+                                  "__internal_compress_integral_usmallint(#0, 1)",
+                                  "#1",
+                                  "#2",
+                                  "__internal_compress_string_uhugeint(#3)"
+                                ],
+                                "Estimated Cardinality": "2016"
+                              },
+                              "cumulative_cardinality": 224614,
+                              "cumulative_rows_scanned": 363313,
+                              "operator_cardinality": 55521,
+                              "operator_name": "PROJECTION",
+                              "operator_rows_scanned": 0,
+                              "children": [
+                                {
+                                  "system_peak_temp_dir_size": 0,
+                                  "system_peak_buffer_memory": 0,
+                                  "result_set_size": 1998756,
+                                  "operator_timing": 0.001034766,
+                                  "operator_type": "HASH_JOIN",
+                                  "cpu_time": 0.019018913000000002,
+                                  "extra_info": {
+                                    "Join Type": "INNER",
+                                    "Conditions": "ss_item_sk = i_item_sk",
+                                    "Estimated Cardinality": "2016"
+                                  },
+                                  "cumulative_cardinality": 169093,
+                                  "cumulative_rows_scanned": 363313,
+                                  "operator_cardinality": 55521,
+                                  "operator_name": "HASH_JOIN",
+                                  "operator_rows_scanned": 0,
+                                  "children": [
+                                    {
+                                      "system_peak_temp_dir_size": 0,
+                                      "system_peak_buffer_memory": 0,
+                                      "result_set_size": 1998756,
+                                      "operator_timing": 0.0018649909999999999,
+                                      "operator_type": "HASH_JOIN",
+                                      "cpu_time": 0.017360069000000002,
+                                      "extra_info": {
+                                        "Join Type": "INNER",
+                                        "Conditions": "ss_sold_date_sk = d_date_sk",
+                                        "Estimated Cardinality": "2310"
+                                      },
+                                      "cumulative_cardinality": 111772,
+                                      "cumulative_rows_scanned": 361513,
+                                      "operator_cardinality": 55521,
+                                      "operator_name": "HASH_JOIN",
+                                      "operator_rows_scanned": 0,
+                                      "children": [
+                                        {
+                                          "system_peak_temp_dir_size": 0,
+                                          "system_peak_buffer_memory": 0,
+                                          "result_set_size": 1998756,
+                                          "operator_timing": 0.014489141000000004,
+                                          "operator_type": "TABLE_SCAN",
+                                          "cpu_time": 0.014489141000000004,
+                                          "extra_info": {
+                                            "Table": "\"full\".main.store_sales",
+                                            "Type": "Sequential Scan",
+                                            "Projections": [
+                                              "ss_item_sk",
+                                              "ss_sold_date_sk",
+                                              "ss_customer_sk",
+                                              "ss_ticket_number",
+                                              "ss_net_paid"
+                                            ],
+                                            "Dynamic Filters": [
+                                              "optional: ss_item_sk>=1 AND optional: ss_item_sk<=1800",
+                                              "optional: ss_sold_date_sk>=2451911 AND optional: ss_sold_date_sk<=2452275"
+                                            ],
+                                            "Estimated Cardinality": "288464"
+                                          },
+                                          "cumulative_cardinality": 55521,
+                                          "cumulative_rows_scanned": 288464,
+                                          "operator_cardinality": 55521,
+                                          "operator_name": "SEQ_SCAN",
+                                          "operator_rows_scanned": 288464,
+                                          "children": []
+                                        },
+                                        {
+                                          "system_peak_temp_dir_size": 0,
+                                          "system_peak_buffer_memory": 0,
+                                          "result_set_size": 2920,
+                                          "operator_timing": 2.2674e-05,
+                                          "operator_type": "FILTER",
+                                          "cpu_time": 0.001005937,
+                                          "extra_info": {
+                                            "Expression": "(d_date_sk BETWEEN 2450816 AND 2452642)",
+                                            "Estimated Cardinality": "585"
+                                          },
+                                          "cumulative_cardinality": 730,
+                                          "cumulative_rows_scanned": 73049,
+                                          "operator_cardinality": 365,
+                                          "operator_name": "FILTER",
+                                          "operator_rows_scanned": 0,
+                                          "children": [
+                                            {
+                                              "system_peak_temp_dir_size": 0,
+                                              "system_peak_buffer_memory": 0,
+                                              "result_set_size": 2920,
+                                              "operator_timing": 0.0009832629999999998,
+                                              "operator_type": "TABLE_SCAN",
+                                              "cpu_time": 0.0009832629999999998,
+                                              "extra_info": {
+                                                "Table": "\"full\".main.date_dim",
+                                                "Type": "Sequential Scan",
+                                                "Projections": "d_date_sk",
+                                                "Filters": "d_year=2001",
+                                                "Estimated Cardinality": "585"
+                                              },
+                                              "cumulative_cardinality": 365,
+                                              "cumulative_rows_scanned": 73049,
+                                              "operator_cardinality": 365,
+                                              "operator_name": "SEQ_SCAN",
+                                              "operator_rows_scanned": 73049,
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "system_peak_temp_dir_size": 0,
+                                      "system_peak_buffer_memory": 0,
+                                      "result_set_size": 43200,
+                                      "operator_timing": 0.0006240779999999999,
+                                      "operator_type": "TABLE_SCAN",
+                                      "cpu_time": 0.0006240779999999999,
+                                      "extra_info": {
+                                        "Table": "\"full\".main.item",
+                                        "Type": "Sequential Scan",
+                                        "Projections": [
+                                          "i_item_sk",
+                                          "i_category"
+                                        ],
+                                        "Estimated Cardinality": "1800"
+                                      },
+                                      "cumulative_cardinality": 1800,
+                                      "cumulative_rows_scanned": 1800,
+                                      "operator_cardinality": 1800,
+                                      "operator_name": "SEQ_SCAN",
+                                      "operator_rows_scanned": 1800,
+                                      "children": []
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

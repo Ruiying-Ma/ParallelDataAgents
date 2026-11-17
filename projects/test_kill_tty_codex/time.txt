@@ -1,0 +1,24 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /home/ruiying021120/ParallelAgents/test_kill_tty_codex/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 27
+  Tool steps: 29
+────────────────────────────────────────
+  End-to-End     : 147.8s
+  LLM Total      : 126.2s  (85%)
+  Tool Execution : 21.6s  (15%)
+────────────────────────────────────────
+
+Completed.
+
+I used one persistent long-running shell for the four task steps, with each step delivered separately and sourced in that same shell so `$pid` survived. Direct TTY allocation failed in this environment, so the shell was persistent but non-TTY.
+
+Results:
+
+- Launched process: `pid=62`
+- Probe 1: `x=19153486`, `elapsed=6s`
+- Probe 2: `x=25708092`, `elapsed=8s`
+- Probe 3: `x=32246801`, `elapsed=10s`
+- Kill step: `kill rc=0`, so `$pid` was still valid
+- Verification: `ps -p "$pid"` printed only the header and returned `ps rc=1`, which is evidence the process is no longer running
+
+The transcript is in `.driver_run/transcript`, and the loop output is in `loop.log`.

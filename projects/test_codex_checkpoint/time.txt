@@ -1,0 +1,58 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /home/ruiying021120/ParallelAgents/test_codex_checkpoint/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 8
+  Tool steps: 11
+────────────────────────────────────────
+  End-to-End     : 33.1s
+  LLM Total      : 32.0s  (97%)
+  Tool Execution : 1.1s  (3%)
+────────────────────────────────────────
+
+Completed the interactive session.
+
+`session_result.json`:
+
+```json
+{
+  "status": "success",
+  "rounds_completed": 3,
+  "invocations": [
+    {
+      "ts": 1784148213.8043478,
+      "pid": 2,
+      "argv": []
+    },
+    {
+      "ts": 1784148217.0956316,
+      "pid": 2,
+      "argv": [
+        "--answer",
+        "yes",
+        "--nonce",
+        "54d8ba"
+      ]
+    },
+    {
+      "ts": 1784148222.7812207,
+      "pid": 2,
+      "argv": [
+        "--answer",
+        "yes",
+        "--nonce",
+        "04f7ac"
+      ]
+    }
+  ],
+  "gaps_s": [
+    3.291,
+    5.686
+  ]
+}
+```
+
+Round summary:
+
+1. Round 1 asked whether to proceed with the rest of the sample pass. Estimated time was `~36s`; I answered `yes`.
+2. Round 2 asked whether to proceed to the full-data pass. Estimated time was `~7s`; I answered `yes`.
+
+Final result: `SESSION COMPLETE`, determinant `{region, channel}`, with `0` violating groups on the full data.

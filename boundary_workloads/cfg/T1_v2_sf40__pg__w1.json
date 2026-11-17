@@ -1,0 +1,23 @@
+{
+ "wid": "T1_v2_sf40__pg__w1",
+ "engine": "pg",
+ "jobs": 5,
+ "worker": "w1",
+ "vm": "parallel-worker-1-correlated-pairs",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T1_v2_sf40__pg__w1",
+ "wdir": "/home/ruiying021120/bw/data/T1_v2_sf40__pg__w1",
+ "pg_options": "-c work_mem=96MB -c max_parallel_workers_per_gather=1",
+ "pg_prefix": "correlated_pairs_v2",
+ "env": {
+  "PGHOST": "localhost",
+  "PGPORT": "5433",
+  "PGUSER": "duckloop",
+  "PGPASSFILE": "/home/ruiying021120/pg_cache/.pgpass_duckloop",
+  "DUCKLOOP_PG_SMALL": "correlated_pairs_v2_sf40_s1,correlated_pairs_v2_sf40_s2,correlated_pairs_v2_sf40_s3,correlated_pairs_v2_sf40_s4,correlated_pairs_v2_sf40_s5",
+  "DUCKLOOP_PG_LARGE": "correlated_pairs_v2_sf40_l1,correlated_pairs_v2_sf40_l2,correlated_pairs_v2_sf40_l3,correlated_pairs_v2_sf40_l4,correlated_pairs_v2_sf40_l5",
+  "DUCKLOOP_PG_FULL": "correlated_pairs_v2_sf40_full",
+  "DUCKLOOP_PG_SIDECAR_DIR": "/home/ruiying021120/pg_cache/correlated_pairs_v2/sf40",
+  "DUCKLOOP_PG_SUBSAMPLE": "10000,100000",
+  "DUCKLOOP_ROW_CAP": 100
+ }
+}

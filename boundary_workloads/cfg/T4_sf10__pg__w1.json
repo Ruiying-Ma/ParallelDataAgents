@@ -1,0 +1,23 @@
+{
+ "wid": "T4_sf10__pg__w1",
+ "engine": "pg",
+ "jobs": 5,
+ "worker": "w2",
+ "vm": "parallel-worker-2-fd-hard",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T4_sf10__pg__w1",
+ "wdir": "/home/ruiying021120/bw/data/T4_sf10__pg__w1",
+ "pg_options": "-c work_mem=128MB -c max_parallel_workers_per_gather=2",
+ "pg_prefix": "habitual_returner_discovery_v2",
+ "env": {
+  "PGHOST": "localhost",
+  "PGPORT": "5433",
+  "PGUSER": "duckloop",
+  "PGPASSFILE": "/home/ruiying021120/pg_cache/.pgpass_duckloop",
+  "DUCKLOOP_PG_SMALL": "habitual_returner_discovery_v2_sf10_s1,habitual_returner_discovery_v2_sf10_s2,habitual_returner_discovery_v2_sf10_s3,habitual_returner_discovery_v2_sf10_s4,habitual_returner_discovery_v2_sf10_s5",
+  "DUCKLOOP_PG_LARGE": "habitual_returner_discovery_v2_sf10_l1,habitual_returner_discovery_v2_sf10_l2,habitual_returner_discovery_v2_sf10_l3,habitual_returner_discovery_v2_sf10_l4,habitual_returner_discovery_v2_sf10_l5",
+  "DUCKLOOP_PG_FULL": "habitual_returner_discovery_v2_sf10_full",
+  "DUCKLOOP_PG_SIDECAR_DIR": "/home/ruiying021120/pg_cache/habitual_returner_discovery_v2/sf10",
+  "DUCKLOOP_PG_SUBSAMPLE": "10000,100000",
+  "DUCKLOOP_ROW_CAP": 50
+ }
+}

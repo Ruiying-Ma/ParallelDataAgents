@@ -1,0 +1,29 @@
+Cost of the 6 traces, 1 per task, for Codex GPT-5.5
+
+Total: $20.74 (gpt-5.5 Codex traces)
+
+┌─────────────────────────────┬─────────────┬────────────┬─────────┬────────┐
+│            Task             │ Uncached in │ Cached in  │ Output  │  Cost  │
+├─────────────────────────────┼─────────────┼────────────┼─────────┼────────┤
+│ correlated_pairs            │      87,848 │  3,130,368 │  22,681 │  $2.68 │
+├─────────────────────────────┼─────────────┼────────────┼─────────┼────────┤
+│ fd_hard                     │     168,947 │  7,777,792 │  28,927 │  $5.60 │
+├─────────────────────────────┼─────────────┼────────────┼─────────┼────────┤
+│ gender_spending_pattern_3   │      96,001 │  2,368,000 │  34,650 │  $2.70 │
+├─────────────────────────────┼─────────────┼────────────┼─────────┼────────┤
+│ habitual_returner_discovery │      72,899 │  2,080,384 │  29,877 │  $2.30 │
+├─────────────────────────────┼─────────────┼────────────┼─────────┼────────┤
+│ trend_diagnosis             │     114,186 │  2,657,280 │  27,373 │  $2.72 │
+├─────────────────────────────┼─────────────┼────────────┼─────────┼────────┤
+│ view_reverse_engineering    │     146,174 │  5,186,048 │  46,919 │  $4.73 │
+├─────────────────────────────┼─────────────┼────────────┼─────────┼────────┤
+│ TOTAL                       │     686,055 │ 23,199,872 │ 190,427 │ $20.74 │
+└─────────────────────────────┴─────────────┴────────────┴─────────┴────────┘
+
+Method / assumptions:
+- Rate card applied — short-context tier only: input $5/M, cached input $0.5/M, output $30/M. I verified every request qualifies: the model context window is 258,400 tokens and the largest single request was 123,938 input tokens — both below the 272K long-context threshold, so the long-context tier ($10/$1/$45) never applies.
+- Cost = uncached·$5 + cached·$0.5 + output·$30, per million. uncached = input_tokens − cached_input_tokens.
+- output_tokens already includes reasoning tokens (53,062 total), so reasoning is priced at the output rate — no separate line.
+- Token figures are each trace's final cumulative total_token_usage. I confirmed the per-request deltas sum exactly to these totals (no double-counting).
+
+Notable: cost is dominated by cached input — 23.2M cached vs. 0.69M uncached (97% cache hit rate), reflecting the long, repeatedly-resent tool-loop context. Cached input ($11.60 total) and output ($5.71 total) are the two biggest components; fresh input is only $3.43 across all six.

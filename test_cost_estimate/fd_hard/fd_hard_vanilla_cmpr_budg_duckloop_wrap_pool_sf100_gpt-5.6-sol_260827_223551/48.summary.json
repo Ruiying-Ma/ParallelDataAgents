@@ -1,0 +1,72 @@
+{
+  "calls": [
+    {
+      "loop_id": "8f63ac756458",
+      "type": "loop",
+      "passes": [
+        {
+          "kind": "sample",
+          "batch_index": 0,
+          "dur_s": 0.13790379099998518
+        },
+        {
+          "kind": "sample",
+          "batch_index": 1,
+          "dur_s": 16.559128936999997
+        },
+        {
+          "kind": "large",
+          "batch_index": 0,
+          "dur_s": 0.13668600100001527
+        },
+        {
+          "kind": "large",
+          "batch_index": 1,
+          "dur_s": 0.12139516599998501
+        },
+        {
+          "kind": "large",
+          "batch_index": 2,
+          "dur_s": 0.11292307400000823
+        },
+        {
+          "kind": "large",
+          "batch_index": 3,
+          "dur_s": 0.10665944199999444
+        },
+        {
+          "kind": "large",
+          "batch_index": 4,
+          "dur_s": 0.12290790599999468
+        },
+        {
+          "kind": "large",
+          "batch_index": 5,
+          "dur_s": 0.11123346400000855
+        },
+        {
+          "kind": "large",
+          "batch_index": 6,
+          "dur_s": 0.13259493900000052
+        },
+        {
+          "kind": "large",
+          "batch_index": 7,
+          "dur_s": 0.12565309799998658
+        },
+        {
+          "kind": "large",
+          "batch_index": 8,
+          "dur_s": 0.1068831719999821
+        },
+        {
+          "kind": "large",
+          "batch_index": 9,
+          "dur_s": 0.07545779299999822
+        }
+      ]
+    }
+  ],
+  "missing_full": null,
+  "error": null
+}

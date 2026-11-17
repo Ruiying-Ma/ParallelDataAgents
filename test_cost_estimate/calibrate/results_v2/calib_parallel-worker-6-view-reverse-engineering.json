@@ -1,0 +1,61 @@
+{
+  "db": "/home/ruiying021120/calib_scratch.duckdb",
+  "cold_cache": true,
+  "config": {
+    "threads": 1,
+    "rows": 4000000,
+    "build_rows": 8192,
+    "repeats": 3,
+    "spill_mb": 150,
+    "io_memory_limit": "64MB",
+    "spilled_bytes": 44859392.0,
+    "io_rowbytes": 32
+  },
+  "absolute_seconds": {
+    "c_scan": 1.1742534999999963e-09,
+    "c_mem": 2.1805974999999984e-10,
+    "c_copy": 2.0456102750000046e-08,
+    "c_update": 5.254312499999952e-10,
+    "c_hash": 7.996129250000013e-09,
+    "c_finalize": 2.0456102750000046e-08,
+    "c_cmp": 7.804157484631493e-10,
+    "c_move": 0.0,
+    "c_lookup": 1.4713444500000075e-08,
+    "c_gather": 2.0456102750000046e-08,
+    "c_part": 1.616167499999982e-08,
+    "c_merge": 7.804157484631493e-10,
+    "c_ie": 6.40874307262443e-12,
+    "c_io_per_byte": 9.574121379086008e-09
+  },
+  "ratios_to_min": {
+    "c_scan": 5.3850080081262,
+    "c_mem": 1.0,
+    "c_copy": 93.80962213338346,
+    "c_update": 2.4095746693279967,
+    "c_hash": 36.669441517749235,
+    "c_finalize": 93.80962213338346,
+    "c_cmp": 3.5789078381643096,
+    "c_move": 0.0,
+    "c_lookup": 67.47437112993153,
+    "c_gather": 93.80962213338346,
+    "c_part": 74.11581000161576,
+    "c_merge": 3.5789078381643096,
+    "c_ie": 0.029389848757620032
+  },
+  "c_io": {
+    "per_byte": 9.574121379086008e-09,
+    "per_tuple_equiv": 3.0637188413075226e-07,
+    "ratio_tuple_equiv_to_min": 1404.9905318645576
+  },
+  "min_constant": {
+    "name": "c_mem",
+    "seconds": 2.1805974999999984e-10
+  },
+  "notes": [
+    "c_lookup = full per-probe-row cost (hash+lookup); model probe term = card_R*c_lookup",
+    "c_gather approximated by c_copy; c_finalize/c_part use proxies if noisy",
+    "c_merge = LINEAR merge/emit (piecewise-merge/asof), proxied by c_cmp+c_move",
+    "c_ie = QUADRATIC IE_JOIN bitmap term (per candidate pair, ~c_merge/64); model term = card_L*card_R*c_ie -- divided by Nm*Nm, not a linear count",
+    "c_io per-byte; ratio uses a 32B tuple"
+  ]
+}

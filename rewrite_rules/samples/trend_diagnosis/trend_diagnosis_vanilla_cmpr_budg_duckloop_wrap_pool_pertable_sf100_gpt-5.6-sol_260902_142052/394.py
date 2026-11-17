@@ -1,0 +1,106 @@
+import duckdb
+con=duckdb.connect("db.duckdb",read_only=True,memory_limit="12GB",threads=4)
+prefix=r"""
+WITH base AS MATERIALIZED (
+ SELECT i.i_manufact_id AS manufact_id,d.d_year AS syear,ss.ss_wholesale_cost AS cost,
+ d.d_moy,d.d_qoy,d.d_dow,d.d_holiday,d.d_weekend,d.d_following_holiday,d.d_dom,
+ t.t_hour,t.t_minute,t.t_am_pm,t.t_shift,t.t_sub_shift,t.t_meal_time
+ FROM store_sales ss JOIN date_dim d ON ss.ss_sold_date_sk=d.d_date_sk
+ JOIN customer c ON ss.ss_customer_sk=c.c_customer_sk JOIN item i ON ss.ss_item_sk=i.i_item_sk
+ LEFT JOIN time_dim t ON ss.ss_sold_time_sk=t.t_time_sk)
+"""
+template = r"""
+WITH g AS MATERIALIZED (
+    SELECT {attr1} AS val1, {attr2} AS val2, manufact_id, syear,
+           COUNT(*) AS cnt, SUM(cost) AS s1
+    FROM base
+    GROUP BY val1, val2, manufact_id, syear
+),
+fm AS MATERIALIZED (
+    SELECT manufact_id, syear, SUM(cnt) AS cnt, SUM(s1) AS s1
+    FROM g GROUP BY manufact_id, syear
+),
+vals AS MATERIALIZED (
+    SELECT val1, val2 FROM g
+    WHERE val1 IS NOT NULL AND val2 IS NOT NULL
+    GROUP BY val1, val2 HAVING SUM(cnt) >= 20
+),
+f AS MATERIALIZED (
+    SELECT y1.syear AS year1, y2.syear AS year2,
+           SUM(y1.s1) / SUM(y1.cnt) AS a1, SUM(y2.s1) / SUM(y2.cnt) AS a2,
+           COUNT(DISTINCT y1.manufact_id) AS n
+    FROM fm y1 JOIN fm y2
+      ON y1.manufact_id = y2.manufact_id AND y2.syear = y1.syear + 1
+    GROUP BY y1.syear, y2.syear
+),
+s AS MATERIALIZED (
+    SELECT y1.val1, y1.val2, y1.syear AS year1, y2.syear AS year2,
+           SUM(y1.s1) / SUM(y1.cnt) AS a1, SUM(y2.s1) / SUM(y2.cnt) AS a2
+    FROM g y1 JOIN g y2
+      ON y1.val1 IS NOT DISTINCT FROM y2.val1
+     AND y1.val2 IS NOT DISTINCT FROM y2.val2
+     AND y1.manufact_id = y2.manufact_id AND y2.syear = y1.syear + 1
+    JOIN vals v ON y1.val1 IS NOT DISTINCT FROM v.val1
+               AND y1.val2 IS NOT DISTINCT FROM v.val2
+    GROUP BY y1.val1, y1.val2, y1.syear, y2.syear
+),
+cm AS MATERIALIZED (
+    SELECT v.val1, v.val2, fm.manufact_id, fm.syear,
+           fm.cnt - COALESCE(g.cnt, 0) AS cnt,
+           fm.s1 - COALESCE(g.s1, 0) AS s1
+    FROM vals v CROSS JOIN fm
+    LEFT JOIN g ON g.val1 IS NOT DISTINCT FROM v.val1
+               AND g.val2 IS NOT DISTINCT FROM v.val2
+               AND g.manufact_id = fm.manufact_id AND g.syear = fm.syear
+    WHERE fm.cnt - COALESCE(g.cnt, 0) > 0
+),
+c AS MATERIALIZED (
+    SELECT y1.val1, y1.val2, y1.syear AS year1, y2.syear AS year2,
+           SUM(y1.s1) / SUM(y1.cnt) AS a1, SUM(y2.s1) / SUM(y2.cnt) AS a2
+    FROM cm y1 JOIN cm y2
+      ON y1.val1 IS NOT DISTINCT FROM y2.val1
+     AND y1.val2 IS NOT DISTINCT FROM y2.val2
+     AND y1.manufact_id = y2.manufact_id AND y2.syear = y1.syear + 1
+    GROUP BY y1.val1, y1.val2, y1.syear, y2.syear
+),
+d AS MATERIALIZED (
+    SELECT v.val1, v.val2, f.year1, f.a2 - f.a1 AS d_f, f.n AS n_f,
+           s.a2 - s.a1 AS d_s, c.a2 - c.a1 AS d_c
+    FROM vals v CROSS JOIN f
+    LEFT JOIN s ON s.val1 IS NOT DISTINCT FROM v.val1
+               AND s.val2 IS NOT DISTINCT FROM v.val2
+               AND s.year1 = f.year1 AND s.year2 = f.year2
+    LEFT JOIN c ON c.val1 IS NOT DISTINCT FROM v.val1
+               AND c.val2 IS NOT DISTINCT FROM v.val2
+               AND c.year1 = f.year1 AND c.year2 = f.year2
+),
+sup AS (SELECT *, n_f >= 0.10 * MAX(n_f) OVER () AS supported FROM d),
+spk AS (
+    SELECT *, supported AND d_f = MAX(CASE WHEN supported THEN d_f END)
+      OVER (PARTITION BY val1, val2) AS is_spike
+    FROM sup
+),
+scores AS (
+    SELECT val1, val2,
+           MAX(d_f) FILTER (WHERE is_spike) AS df,
+           MAX(d_s) FILTER (WHERE is_spike) AS ds,
+           MAX(d_c) FILTER (WHERE is_spike) AS dc,
+           AVG(d_f) FILTER (WHERE supported AND NOT is_spike) AS base_delta
+    FROM spk GROUP BY val1, val2
+),
+ranked AS (
+    SELECT CAST(val1 AS VARCHAR) AS subgroup_value1,
+           CAST(val2 AS VARCHAR) AS subgroup_value2,
+           (df - dc) / NULLIF(df - base_delta, 0) AS explanatory_power,
+           (ds - base_delta) / NULLIF(df - base_delta, 0) AS concentration
+    FROM scores
+)
+SELECT subgroup_value1, subgroup_value2, explanatory_power, concentration,
+       LEAST(explanatory_power / 0.7, concentration / 3.5) AS pass_score
+FROM ranked
+WHERE explanatory_power IS NOT NULL AND concentration IS NOT NULL
+ORDER BY pass_score DESC
+LIMIT 1
+"""
+attrs=["d_moy","d_qoy","d_dow","d_holiday","d_weekend","d_following_holiday","d_dom","t_hour","t_minute","t_am_pm","t_shift","t_sub_shift","t_meal_time"]
+con.loop(template,prefix=prefix,attr1=attrs,attr2=attrs,where=lambda attr1,attr2:attr1<attr2,distinct=True,top_k=0.5,order_by=[("pass_score","desc")])

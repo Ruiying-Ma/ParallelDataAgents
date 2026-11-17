@@ -22,6 +22,13 @@ Safety (the DuckDB cache is never modified, the PG cache is never overwritten):
     database (a previous partial build of ours) is dropped and rebuilt;
   * sidecars + manifest go to a NEW dir (default ~/pg_cache/<task>/sf<sf>/).
 
+The admin role ``pgadmin`` is NOLOGIN outside builds (pg_prepare_worker.sh: the
+sandboxed agent can read its password file). Before a build:
+``sudo -u postgres psql -c 'ALTER ROLE pgadmin LOGIN'``; afterwards set it back
+to NOLOGIN, then re-run pg_prepare_worker.sh (grants) and, since the tier
+databases changed, take a new integrity baseline
+(``pg_integrity.py protect`` + ``snapshot --force``).
+
 Usage (on the worker holding the task's cache):
     python build_pg_cache.py --task correlated_pairs --sf 100 \
         --pg "host=/var/run/postgresql user=pgadmin"
@@ -79,22 +86,116 @@ TPCDS_PK = {
 # the task's committed schema_map.json ({orig_table: {"table": new, "columns": {orig: new}}}).
 _SCHEMA_MAP = {
     "correlated_pairs": REPO / "tasks" / "correlated_pairs" / "schema_map.json",
+    "correlated_pairs_v1": REPO / "tasks" / "correlated_pairs_v1" / "schema_map.json",
+    "correlated_pairs_v2": REPO / "tasks" / "correlated_pairs_v2" / "schema_map.json",
 }
 
 # Sample naming per task (verified inventory 2026-10-05). Pertable tasks: per-table
 # reservoir row counts per sf (small, large); FK-closure tasks: the param-keyed
 # sample names (small key, large key) per sf -- sf100 = regime A, sf10 = the wrap
 # per-sf setting 0.01/1k/50k with the harness-default large (10x).
-_PERTABLE_TASKS = {"correlated_pairs", "gender_spending_pattern",
-                   "gender_spending_pattern_3", "trend_diagnosis",
+_PERTABLE_TASKS = {"correlated_pairs", "correlated_pairs_v1", "correlated_pairs_v2", "gender_spending_pattern",
+                   "gender_spending_pattern_3", "gender_spending_pattern_a",
+                   "gender_spending_pattern_b", "gender_spending_pattern_c",
+                   "gender_spending_pattern_d", "trend_diagnosis",
                    "trend_diagnosis_hard", "view_reverse_engineering"}
 _PERTABLE_ROWS = {"100": ("100k", "1m"), "10": ("10k", "100k")}
-_FK_TASKS = {"fd_hard", "habitual_returner_discovery"}
+# Per-task overrides of _PERTABLE_ROWS. gsp + correlated_pairs at sf10 were rebuilt
+# (2026-10-09, HDD cluster 16/hdd only) with sf100's row counts: small = the
+# existing pertable100k draws, large = new pertable1m draws. The previous sf10 tier
+# databases were kept, renamed <name>_bak10k / <name>_bak100k (CONNECT revoked).
+_PERTABLE_ROWS_TASK = {
+    ("gender_spending_pattern", "10"): ("100k", "1m"),
+    ("correlated_pairs", "10"): ("100k", "1m"),
+    # correlated_pairs_v1 sf10 (2026-10-30): the same sizes as cp sf10.
+    ("correlated_pairs_v1", "10"): ("100k", "1m"),
+    ("correlated_pairs_v2", "10"): ("100k", "1m"),
+    # gender_spending_pattern_a sf10 (2026-10-12): the same sizes as gsp sf10.
+    ("gender_spending_pattern_a", "10"): ("100k", "1m"),
+    # gender_spending_pattern_b sf10 (2026-10-13): the same sizes as gsp sf10.
+    ("gender_spending_pattern_b", "10"): ("100k", "1m"),
+    # gender_spending_pattern_c / _d sf10 (2026-10-14): the same sizes as gsp sf10.
+    ("gender_spending_pattern_c", "10"): ("100k", "1m"),
+    ("gender_spending_pattern_d", "10"): ("100k", "1m"),
+}
+# sf 1/2/5/20/40 (built 2026-10-10, HDD cluster only): the same 100k / 1m per-table
+# sizes as sf10 / sf100.
+for _t in ("gender_spending_pattern", "correlated_pairs"):
+    for _sf in ("1", "2", "5", "20", "40"):
+        _PERTABLE_ROWS_TASK[(_t, _sf)] = ("100k", "1m")
+# correlated_pairs_v1 sf20 / sf40 (2026-10-30): the same sizes as cp.
+for _sf in ("20", "40"):
+    _PERTABLE_ROWS_TASK[("gender_spending_pattern_c", _sf)] = ("100k", "1m")   # 2026-10-31
+    _PERTABLE_ROWS_TASK[("correlated_pairs_v1", _sf)] = ("100k", "1m")
+    _PERTABLE_ROWS_TASK[("correlated_pairs_v2", _sf)] = ("100k", "1m")
+_FK_TASKS = {"fd_hard", "fd_hard_a", "fd_hard_b", "fd_hard_c",
+             "habitual_returner_discovery", "habitual_returner_discovery_v2",
+             "habitual_returner_discovery_v2_v1",
+              "trend_diagnosis_v2", "trend_diagnosis_a", "trend_diagnosis_a_c"}
 _FK_KEYS = {
     "100": ("db.sample.duckdb__r0.001_min1000_max50000",
             "db.sample.large.duckdb__r0.01_min10000_max500000"),
     "10": ("db.sample.duckdb__r0.01_min1000_max50000",
            "db.sample.large.duckdb__r0.1_min10000_max500000"),
+}
+
+
+# Per-task overrides of _FK_KEYS. fd_hard sf10 (2026-10-10): m1 join-synopsis samples
+# (tasks/fd_hard/_sample_db.py) with exactly 100k / 1m store_sales rows (ratio 1,
+# min = max = N), seeded (primary seed 0, rep<i> seed i). The previous m0 tiers were
+# renamed <name>_m0 (CONNECT revoked).
+_FK_KEYS_TASK = {
+    ("fd_hard", "10"): ("db.sample.duckdb__r1_min100000_max100000",
+                        "db.sample.large.duckdb__r1_min1000000_max1000000"),
+    # habitual_returner_discovery_v2 sf10 (2026-10-11): customer-universe samples
+    # (tasks/habitual_returner_discovery_v2/_sample_db.py) of exactly 5k / 50k
+    # customers, seeded (primary seed 0, rep<i> seed i).
+    ("habitual_returner_discovery_v2", "10"): ("db.sample.duckdb__r1_min5000_max5000",
+                                               "db.sample.large.duckdb__r1_min50000_max50000"),
+    # fd_hard sf20 / sf40 (2026-10-11): m1 samples, same 100k / 1m rows as sf10.
+    ("fd_hard", "20"): ("db.sample.duckdb__r1_min100000_max100000",
+                        "db.sample.large.duckdb__r1_min1000000_max1000000"),
+    ("fd_hard", "40"): ("db.sample.duckdb__r1_min100000_max100000",
+                        "db.sample.large.duckdb__r1_min1000000_max1000000"),
+    # fd_hard_a / _b / _c sf10 (2026-10-12): same m1 samples (100k / 1m store_sales rows).
+    # fd_hard_a sf20 / sf40 (2026-10-30, w6): same m1 samples as sf10.
+    ("fd_hard_a", "10"): ("db.sample.duckdb__r1_min100000_max100000",
+                        "db.sample.large.duckdb__r1_min1000000_max1000000"),
+    ("fd_hard_a", "20"): ("db.sample.duckdb__r1_min100000_max100000",
+                        "db.sample.large.duckdb__r1_min1000000_max1000000"),
+    ("fd_hard_a", "40"): ("db.sample.duckdb__r1_min100000_max100000",
+                        "db.sample.large.duckdb__r1_min1000000_max1000000"),
+    ("fd_hard_b", "10"): ("db.sample.duckdb__r1_min100000_max100000",
+                        "db.sample.large.duckdb__r1_min1000000_max1000000"),
+    ("fd_hard_c", "10"): ("db.sample.duckdb__r1_min100000_max100000",
+                        "db.sample.large.duckdb__r1_min1000000_max1000000"),
+    # trend_diagnosis_v2 sf10 (2026-10-11): item-universe samples
+    # (tasks/trend_diagnosis_v2/_sample_db.py) of exactly 5k / 10k items, seeded.
+    ("trend_diagnosis_v2", "10"): ("db.sample.duckdb__r1_min5000_max5000",
+                                   "db.sample.large.duckdb__r1_min10000_max10000"),
+    # trend_diagnosis_a sf10 (2026-10-14): the same item-universe samples (5k / 10k items).
+    # results_main_aug data-scale sweep (2026-10-28): the same sample sizes as sf10
+    # at sf2 / sf5 (fd_hard) and sf2 / sf5 / sf40 (hr_v2, td_a).
+    **{("fd_hard", _sf): ("db.sample.duckdb__r1_min100000_max100000",
+                          "db.sample.large.duckdb__r1_min1000000_max1000000") for _sf in ("2", "5")},
+    **{("habitual_returner_discovery_v2", _sf): ("db.sample.duckdb__r1_min5000_max5000",
+                                                 "db.sample.large.duckdb__r1_min50000_max50000")
+       for _sf in ("2", "5", "20", "40")},
+    **{("trend_diagnosis_a", _sf): ("db.sample.duckdb__r1_min5000_max5000",
+                                    "db.sample.large.duckdb__r1_min10000_max10000")
+       for _sf in ("2", "5", "20", "40")},
+    # trend_diagnosis_a_c (2026-10-31): td_a's item-universe sample sizes (5k / 10k items).
+    **{("trend_diagnosis_a_c", _sf): ("db.sample.duckdb__r1_min5000_max5000",
+                                      "db.sample.large.duckdb__r1_min10000_max10000")
+       for _sf in ("10", "20", "40")},
+    # habitual_returner_discovery_v2_v1 (2026-10-31): customer-universe samples, sf10 5k / 50k
+    # customers; sf20 / sf40 row-matched to sf10's fact rows (as hr_v2's new samples).
+    ("habitual_returner_discovery_v2_v1", "10"): ("db.sample.duckdb__r1_min5000_max5000",
+                                                  "db.sample.large.duckdb__r1_min50000_max50000"),
+    ("habitual_returner_discovery_v2_v1", "20"): ("db.sample.duckdb__r1_min1334_max1334",
+                                                  "db.sample.large.duckdb__r1_min13455_max13455"),
+    ("habitual_returner_discovery_v2_v1", "40"): ("db.sample.duckdb__r1_min1503_max1503",
+                                                  "db.sample.large.duckdb__r1_min14931_max14931"),
 }
 
 
@@ -110,29 +211,36 @@ def _one(pattern):
     return Path(hits[0])
 
 
-def source_map(task, sf, cdir: Path) -> dict:
-    """{tier: duckdb source path} for full, s1..s5, l1..l5."""
+def source_map(task, sf, cdir: Path, want=None) -> dict:
+    """{tier: duckdb source path} for full, s1..s5, l1..l5 (only ``want`` if given:
+    ``want == ["full"]`` needs no sample naming, e.g. fd_hard / hr at a new sf)."""
     sf = str(sf)
     m = {"full": cdir / "db.duckdb"}
-    if task in _PERTABLE_TASKS:
-        if sf not in _PERTABLE_ROWS:
+    if want is not None and set(want) <= {"full"}:
+        pass
+    elif task in _PERTABLE_TASKS:
+        if (task, sf) not in _PERTABLE_ROWS_TASK and sf not in _PERTABLE_ROWS:
             raise SystemExit(f"[abort] no pertable row sizes registered for sf{sf}")
-        small, large = _PERTABLE_ROWS[sf]
+        small, large = _PERTABLE_ROWS_TASK.get((task, sf)) or _PERTABLE_ROWS[sf]
         for i in range(5):
             m[f"s{i+1}"] = cdir / f"db.sample.pertable{small}.rep{i}.duckdb"
+        if not m["s1"].exists():   # e.g. pertable100k: primary is the plain name
+            m["s1"] = cdir / f"db.sample.pertable{small}.duckdb"
         m["l1"] = cdir / f"db.sample.pertable{large}.duckdb"
         for i in range(1, 5):
             m[f"l{i+1}"] = cdir / f"db.sample.pertable{large}.rep{i}.duckdb"
     elif task in _FK_TASKS:
-        if sf not in _FK_KEYS:
+        if (task, sf) not in _FK_KEYS_TASK and sf not in _FK_KEYS:
             raise SystemExit(f"[abort] no FK sample keys registered for sf{sf}")
-        sk, lk = _FK_KEYS[sf]
+        sk, lk = _FK_KEYS_TASK.get((task, sf)) or _FK_KEYS[sf]
         m["s1"], m["l1"] = cdir / sk, cdir / lk
         for i in range(1, 5):
             m[f"s{i+1}"] = _one(str(cdir / "samples_var" / f"{sk}.rep{i}*"))
             m[f"l{i+1}"] = _one(str(cdir / "samples_var" / f"{lk}.rep{i}*"))
     else:
         raise SystemExit(f"[abort] no sample naming known for task {task!r}")
+    if want is not None:
+        m = {t: p for t, p in m.items() if t in want}
     for t, p in m.items():
         if not p.is_file():
             raise SystemExit(f"[abort] missing source for {t}: {p}")
@@ -377,11 +485,12 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     cdir = Path(a.cache_root) / a.task / f"sf{a.sf}"
-    srcs = source_map(a.task, a.sf, cdir)
     order = ["full", "l1", "l2", "l3", "l4", "l5", "s1", "s2", "s3", "s4", "s5"]
+    want = None
     if a.only:
         want = [x.strip() for x in a.only.split(",") if x.strip()]
         order = [t for t in order if t in want]
+    srcs = source_map(a.task, a.sf, cdir, want)
 
     pk_map = dict(TPCDS_PK)
     if a.task in _SCHEMA_MAP:

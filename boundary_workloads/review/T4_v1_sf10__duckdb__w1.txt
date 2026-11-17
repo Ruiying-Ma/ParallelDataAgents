@@ -1,0 +1,110 @@
+You are working on the task below.
+
+# Task: Discover the Pattern That Identifies Habitual Returners
+
+Identify the buying and returning pattern of customers labelled as habitual returners in the database. The database contains a `habitual_returner` column (1 = habitual returner, 0 = not) that you should use as ground truth.
+
+---
+
+## Objective
+
+- A **pattern** is a chain of buying and returning activities (a join path over activity tables) that a customer went through in **strict date order**; a customer matches it if their history contains the chain. Each consecutive pair of tables is linked by just two predicates: the earlier event falls on a strictly earlier date than the later one , plus **one equivalence predicate** (`col1 = col2`) that connects them. In addition, **exactly one** consecutive pair of the chain must occur **within 10 days**: the later event's date is at most 10 days after the earlier one's (`later_date_sk - earlier_date_sk <= 10`; one `date_sk` per day). The search is over which activity tables to chain, in what date order, which equivalence key joins each pair, and which pair carries the 10-day window.
+- The pattern should reveal a **semantically meaningful** buying and returning behaviour shared among all habitual returners (100% coverage) but absent in non-habitual returners (100% purity).
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+- **SQL File**: `pattern.sql`
+    - A single SQL query that reveals the discovered pattern and caculates the pattern's coverage and purity. Build it from the template query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the required pattern within the time limit.
+
+The template query:
+```sql
+-- Template: coverage & purity of a pattern
+--
+--   coverage = matched habitual returners / all habitual returners   (recall)
+--   purity   = matched habitual returners / all matched customers     (precision)
+--
+-- A valid pattern reaches coverage >= 0.99 AND purity = 1.0.
+
+WITH matched AS (
+    -- Your pattern: the customers whose history contains the chain.
+    -- SELECT DISTINCT the customer, and link each consecutive pair of activity
+    -- tables by EXACTLY two predicates:
+    --   * one equivalence key   e1.<key> = e2.<key>
+    --   * strict date order     e1.<earlier_date> < e2.<later_date>
+    -- and on EXACTLY ONE consecutive pair, also the 10-day window:
+    --   * e2.<later_date> - e1.<earlier_date> <= 10
+    SELECT DISTINCT e1.<customer_col> AS customer_sk
+    FROM <activity_table_1> e1
+    JOIN <activity_table_2> e2
+      ON e1.<join_key>     = e2.<join_key>
+     AND e1.<earlier_date> < e2.<later_date>
+     AND e2.<later_date> - e1.<earlier_date> <= 10   -- on exactly ONE pair of the chain
+    ...
+)
+SELECT
+    count(*) FILTER (WHERE l.habitual_returner = 1)::DOUBLE
+        / (SELECT count(*) FROM habitual_returner_labels WHERE habitual_returner = 1)
+        AS coverage,
+    avg(l.habitual_returner)::DOUBLE
+        AS purity
+FROM matched m
+JOIN habitual_returner_labels l USING (customer_sk)
+```
+
+---
+
+To search for the answer, you started a sweep of 26244 queries.
+
+The values below are built by this code:
+
+```python
+prefix="""
+WITH events AS (
+ SELECT 'ss' typ,ss_customer_sk customer_sk,ss_sold_date_sk date_sk,ss_customer_sk cust,ss_item_sk item,ss_ticket_number ord FROM store_sales
+ UNION ALL SELECT 'sr',sr_customer_sk,sr_returned_date_sk,sr_customer_sk,sr_item_sk,sr_ticket_number FROM store_returns
+ UNION ALL SELECT 'cs',cs_bill_customer_sk,cs_sold_date_sk,cs_bill_customer_sk,cs_item_sk,cs_order_number FROM catalog_sales
+ UNION ALL SELECT 'cr',cr_refunded_customer_sk,cr_returned_date_sk,cr_refunded_customer_sk,cr_item_sk,cr_order_number FROM catalog_returns
+ UNION ALL SELECT 'ws',ws_bill_customer_sk,ws_sold_date_sk,ws_bill_customer_sk,ws_item_sk,ws_order_number FROM web_sales
+ UNION ALL SELECT 'wr',wr_refunded_customer_sk,wr_returned_date_sk,wr_refunded_customer_sk,wr_item_sk,wr_order_number FROM web_returns
+)
+"""
+template="""
+WITH matched AS (
+ SELECT DISTINCT e1.customer_sk FROM events e1
+ JOIN events e2 ON e1.{k12}=e2.{k12} AND e1.date_sk<e2.date_sk {w12}
+ JOIN events e3 ON e2.{k23}=e3.{k23} AND e2.date_sk<e3.date_sk {w23}
+ JOIN events e4 ON e3.{k34}=e4.{k34} AND e3.date_sk<e4.date_sk {w34}
+ WHERE e1.typ='{t1}' AND e2.typ='{t2}' AND e3.typ='{t3}' AND e4.typ='{t4}'
+),s AS (SELECT count(*) FILTER(WHERE habitual_returner=1) tp,count(*) FILTER(WHERE habitual_returner=0) fp,count(*) matched FROM matched JOIN habitual_returner_labels USING(customer_sk))
+SELECT tp,fp,matched,tp::DOUBLE/NULLIF((SELECT count(*) FROM habitual_returner_labels WHERE habitual_returner=1),0) coverage,tp::DOUBLE/NULLIF(matched,0) purity,
+ hash('{t1}','{t2}','{t3}','{t4}','{k12}','{k23}','{k34}','{w12}','{w23}','{w34}') tie_break FROM s
+"""
+sales=['ss','cs','ws']
+rets=['sr','cr','wr']
+keys=['cust','item','ord']
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is the template `template` (defined above), with `{t1}` replaced by one value of `sales`, `{t2}` replaced by one value of `rets`, `{t3}` replaced by one value of `sales`, `{t4}` replaced by one value of `rets`, `{k12}` replaced by one value of `keys`, `{k23}` replaced by one value of `keys`, `{k34}` replaced by one value of `keys`, `{w12}` replaced by one value of `['AND e2.date_sk-e1.date_sk<=10','','']`, `{w23}` replaced by one value of `['','AND e3.date_sk-e2.date_sk<=10','']`, `{w34}` replaced by one value of `['','','AND e4.date_sk-e3.date_sk<=10']` (one query per combination).
+
+Only combinations that satisfy `lambda t1,t2,t3,t4,k12,k23,k34,w12,w23,w34: sum(bool(x) for x in [w12,w23,w34])==1` are run.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 26244 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+26236 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 26236 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

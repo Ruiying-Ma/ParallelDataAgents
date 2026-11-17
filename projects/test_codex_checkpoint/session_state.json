@@ -1,0 +1,33 @@
+{
+  "rounds_completed": 2,
+  "invocations": [
+    {
+      "ts": 1784148213.8043478,
+      "pid": 2,
+      "argv": []
+    },
+    {
+      "ts": 1784148217.0956316,
+      "pid": 2,
+      "argv": [
+        "--answer",
+        "yes",
+        "--nonce",
+        "54d8ba"
+      ]
+    },
+    {
+      "ts": 1784148222.7812207,
+      "pid": 2,
+      "argv": [
+        "--answer",
+        "yes",
+        "--nonce",
+        "04f7ac"
+      ]
+    }
+  ],
+  "step": 2,
+  "nonce": "04f7ac",
+  "phase": "done"
+}

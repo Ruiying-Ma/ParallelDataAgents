@@ -1,0 +1,111 @@
+You are working on the task below.
+
+# Task: Identify the Functional Dependency
+
+Identify the **smallest set of attributes** that functionally determines the target attribute `ss_visit_segment`, using the database.
+
+A set of attributes X **functionally determines** attribute Y (X → Y) if and only if any two rows that agree on all attributes in X also agree on Y — i.e., the values of X uniquely determine the value of Y.
+
+---
+
+## Objective
+
+Find the **smallest** attribute set X such that X → target holds exactly over the data. Smallest means globally minimal: among all valid determinant sets, the returned set must have the fewest attributes.
+
+- The determinant attributes **may span multiple tables**.
+- The functional dependency must be **semantically meaningful and non-trivial** — the determinant attributes must reveal an FD that is interesting and actionable, providing real insight I can base subsequent business decisions on. An FD that is technically correct but uninteresting or useless for decision-making does not count.
+    - For example, surrogate keys (`*_sk`) and identifiers (`*_id` / `*_number`) yield only trivial FDs, so never use them as determinant attributes — keys are used solely for joining. These examples are not exhaustive: the data holds many other trivial FDs that teach me nothing, and those do not count either.
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+
+- **SQL File**: `fd_determinant.sql`
+    - A SQL file that names the minimal determinant set and demonstrates it determines the target — build it from the template query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the required set within the time limit.
+
+The template query:
+```sql
+-- Template for fd_determinant.sql
+-- Target attribute: ss_visit_segment
+-- Replace <det1>, <det2>, ... (the full determinant set) and the FROM/JOIN
+-- clause with your actual answer.
+-- Output is a single row with one column:
+--   violating_groups : number of groups that map to >1 distinct ss_visit_segment
+--                      (must be 0 for the FD to hold)
+SELECT
+    COUNT(*) AS violating_groups
+FROM (
+    SELECT <det1>, <det2>, ...                    -- all determinant attributes
+    FROM <table_or_joins>
+    GROUP BY <det1>, <det2>, ...                  -- all determinant attributes
+    HAVING COUNT(DISTINCT ss_visit_segment) > 1
+) violations;
+```
+
+---
+
+To search for the answer, you started a sweep of 35960 queries.
+
+The values below are built by this code:
+
+```python
+import itertools
+columns = [
+    "d_year", "d_moy", "d_dow", "d_dom",
+    "t_hour", "t_shift", "t_sub_shift", "t_meal_time",
+    "i_brand", "i_class", "i_category", "i_manufact", "i_size", "i_color", "i_units", "i_container", "i_manager_id",
+    "cd_gender", "cd_marital_status", "cd_education_status", "cd_purchase_estimate", "cd_credit_rating", "cd_dep_count", "cd_dep_employed_count", "cd_dep_college_count",
+    "hd_buy_potential", "hd_dep_count", "hd_vehicle_count", "ib_lower_bound",
+    "s_market_id", "s_state", "s_gmt_offset",
+]
+select_list = ",\n        ".join(columns)
+prefix = f"""
+WITH name AS (
+    SELECT ss.ss_visit_segment, {select_list}
+    FROM store_sales ss
+    LEFT JOIN date_dim d ON ss.ss_sold_date_sk = d.d_date_sk
+    LEFT JOIN time_dim t ON ss.ss_sold_time_sk = t.t_time_sk
+    LEFT JOIN item i ON ss.ss_item_sk = i.i_item_sk
+    LEFT JOIN customer_demographics cd ON ss.ss_cdemo_sk = cd.cd_demo_sk
+    LEFT JOIN household_demographics hd ON ss.ss_hdemo_sk = hd.hd_demo_sk
+    LEFT JOIN income_band ib ON hd.hd_income_band_sk = ib.ib_income_band_sk
+    LEFT JOIN store s ON ss.ss_store_sk = s.s_store_sk
+)
+"""
+candidates = [", ".join(combo) for combo in itertools.combinations(columns, 4)]
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is this template:
+
+```sql
+SELECT COUNT(*) FILTER (WHERE target_count > 1) AS violating_groups,
+       COALESCE(MAX(target_count), 0) AS max_targets_per_group,
+       COUNT(*) AS determinant_groups
+FROM (
+    SELECT {det}, COUNT(DISTINCT ss_visit_segment) AS target_count
+    FROM name
+    GROUP BY {det}
+) grouped
+```
+
+with `{det}` replaced by one value of `candidates`.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 35960 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+35952 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 35952 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

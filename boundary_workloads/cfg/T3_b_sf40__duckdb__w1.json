@@ -1,0 +1,16 @@
+{
+ "wid": "T3_b_sf40__duckdb__w1",
+ "engine": "duckdb",
+ "jobs": 5,
+ "worker": "w2",
+ "vm": "parallel-worker-2-fd-hard",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T3_b_sf40__duckdb__w1",
+ "wdir": "/home/ruiying021120/bw/data/T3_b_sf40__duckdb__w1",
+ "memory_limit": "16GB",
+ "threads": 8,
+ "sample": "/home/ruiying021120/db_cache/gender_spending_pattern_b/sf40/db.sample.pertable100k.duckdb",
+ "env": {
+  "DUCKLOOP_SUBSAMPLE": "10000,100000",
+  "DUCKLOOP_ROW_CAP": 50
+ }
+}

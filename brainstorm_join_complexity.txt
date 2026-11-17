@@ -1,0 +1,806 @@
+╭─── Claude Code v2.1.145 ─────────────────────────────────────────────────────╮
+│                                               │ Tips for getting started     │
+│             Welcome back Ruiying!             │ Run /init to create a CLAUD… │
+│                                               │ ──────────────────────────── │
+│                    ▐▛███▜▌                    │ What's new                   │
+│                   ▝▜█████▛▘                   │ Added `claude agents --json… │
+│                     ▘▘ ▝▝                     │ Added `agent_id` and `paren… │
+│                                               │ Status line JSON input now … │
+│   Sonnet 4.6 · Claude Team · EPICDataPeople   │ /release-notes for more      │
+│               ~/ParallelAgents                │                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+❯ In TPC-DS dataset, are there any cases we need to do a list of self-joins?    
+  You can refer to tpcds/sqls for inspiration                                   
+
+● Let me explore the TPC-DS SQL files to look for self-join patterns.
+
+  Listed 1 directory (ctrl+o to expand)
+
+● Explore(Find self-join patterns in TPC-DS SQL files)
+  ⎿  Done (40 tool uses · 50.7k tokens · 2m 28s)
+  (ctrl+o to expand)
+
+● Yes, there are many self-join cases in TPC-DS — 17 out of 99 queries use them.
+   Here's a structured breakdown by pattern:
+
+  ---
+  Self-Join Patterns in TPC-DS
+
+  1. Sales table self-joins — multi-warehouse detection
+
+  Checking whether an order was fulfilled from more than one warehouse. The same
+   order number appears with different warehouse keys.
+  - q16.sql: catalog_sales cs1, cs2 — "exists another row with same order but
+  different warehouse"
+  - q94.sql, q95.sql: web_sales ws1, ws2 — same pattern for web channel
+
+  2. date_dim self-joins — multi-period comparisons
+
+  Joining date_dim 2–3 times to apply different time constraints to different
+  fact tables in the same query (e.g., sale date vs. return date vs. ship date).
+  - q17, q25, q29, q72: triple join d1, d2, d3 for store_sales + store_returns +
+   catalog_sales with different quarter/month filters
+  - q50: double join d1, d2 comparing sold-date vs. returned-date ranges
+  - q14: date_dim joined once per channel (store/catalog/web) across an
+  INTERSECT
+
+  3. customer_demographics self-joins — compare two demographic snapshots
+
+  A customer has both a "billed" demographic and a "current" demographic, and
+  the query filters on both simultaneously.
+  - q18.sql: cd1 for cs_bill_cdemo_sk, cd2 for c_current_cdemo_sk
+  - q85.sql: cd1 for wr_refunded_cdemo_sk, cd2 for wr_returning_cdemo_sk —
+  comparing the refunder vs. the returner
+
+  4. CTE self-joins — above-average comparison
+
+  Define a CTE that aggregates per customer/state, then join it to itself: one
+  alias is the "subject", the other computes the average for the same group via
+  a correlated subquery.
+  - q01.sql: customer_total_return ctr1, ctr2 — customers with returns > 1.2×
+  store average
+  - q30.sql: same pattern for web returns, grouped by state
+  - q81.sql: same pattern for catalog returns
+
+  5. CTE self-joins — quarter-over-quarter growth
+
+  Define a CTE for channel sales, then instantiate it three times for Q1, Q2, Q3
+   in the same FROM clause to compare sequential growth.
+  - q31.sql: ss ss1, ss2, ss3 and ws ws1, ws2, ws3 — store vs. web sales growth
+  by county
+
+  6. Complex multi-dimensional self-join
+
+  - q64.sql: The most complex case — a cross_sales CTE that itself contains
+  self-joins on date_dim (d1,d2,d3), customer_address (ad1,ad2),
+  customer_demographics (cd1,cd2), household_demographics (hd1,hd2), income_band
+   (ib1,ib2), and item (iss,ics,iws). Then cross_sales is joined to itself (cs1,
+   cs2) to compare item sales between year Y and year Y+1.
+  - q44.sql: item i1, i2 — pairing best-ranked and worst-ranked items per store
+
+  ---
+  Recurring themes
+
+  ┌───────────────────────┬─────────────────────────────┬───────────────────┐
+  │         Theme         │     Tables self-joined      │      Queries      │
+  ├───────────────────────┼─────────────────────────────┼───────────────────┤
+  │ Multi-warehouse       │ catalog_sales, web_sales    │ q16, q94, q95     │
+  │ fulfillment           │                             │                   │
+  ├───────────────────────┼─────────────────────────────┼───────────────────┤
+  │ Multi-period date     │ date_dim                    │ q14, q17, q25,    │
+  │ filtering             │                             │ q29, q50, q72     │
+  ├───────────────────────┼─────────────────────────────┼───────────────────┤
+  │ Dual demographic      │ customer_demographics       │ q18, q85          │
+  │ snapshot              │                             │                   │
+  ├───────────────────────┼─────────────────────────────┼───────────────────┤
+  │ Above-average         │ CTE (customer_total_return) │ q01, q30, q81     │
+  │ aggregation           │                             │                   │
+  ├───────────────────────┼─────────────────────────────┼───────────────────┤
+  │ Sequential growth     │ CTE (ss, ws)                │ q31               │
+  │ comparison            │                             │                   │
+  ├───────────────────────┼─────────────────────────────┼───────────────────┤
+  │ Year-over-year        │ CTE (cross_sales) +         │ q64               │
+  │ cross-sell            │ multiple dims               │                   │
+  ├───────────────────────┼─────────────────────────────┼───────────────────┤
+  │ Item rank pairing     │ item                        │ q44               │
+  └───────────────────────┴─────────────────────────────┴───────────────────┘
+
+  The most actionable pattern for a list of self-joins task would be the
+  multi-warehouse and multi-period cases — they involve a concrete, repeatable
+  pattern where the same table needs to be scanned multiple times
+  simultaneously.
+
+✻ Churned for 2m 43s
+
+※ recap: Explored TPC-DS SQL files to identify self-join patterns. Found 17 of 99 queries use self-joins across 6 patterns. No action pending — waiting for the user's next direction. (disable recaps in /config)
+
+❯ Describe this to me with more detail: multi-warehouse and multi-period cases  
+  — they involve a concrete, repeatable pattern where the same table needs to   
+  be scanned multiple                                                           
+    times simultaneously.                                                       
+
+● Let me read the actual SQL files to give you precise details.
+
+  Read 5 files (ctrl+o to expand)
+
+● Here's a precise breakdown of both patterns:
+
+  ---
+  Pattern 1: Multi-warehouse self-join (q16, q94, q95)
+
+  The business question: Count orders that were shipped from more than one 
+  warehouse — i.e., a single order was split across warehouses.
+
+  Why a self-join is needed: Each row in catalog_sales or web_sales represents
+  one item line, and it carries a cs_warehouse_sk. A single cs_order_number can
+  appear on multiple rows with different warehouse keys. To detect that
+  splitting, you need to compare rows within the same table that share an order
+  number but differ on warehouse.
+
+  q16.sql — the exact structure:
+  FROM catalog_sales cs1, date_dim, customer_address, call_center
+  WHERE ...
+    AND EXISTS (
+      SELECT * FROM catalog_sales cs2          -- second scan of same table
+      WHERE cs1.cs_order_number = cs2.cs_order_number   -- same order
+        AND cs1.cs_warehouse_sk <> cs2.cs_warehouse_sk  -- but different 
+  warehouse
+    )
+    AND NOT EXISTS (
+      SELECT * FROM catalog_returns cr1
+      WHERE cs1.cs_order_number = cr1.cr_order_number   -- exclude returned 
+  orders
+    )
+
+  cs1 is the "subject" row you're measuring (shipping cost, profit). cs2 is a
+  correlated existence check — it only asks "does any sibling row exist with a
+  different warehouse?" The outer query aggregates only orders where that
+  sibling exists.
+
+  The NOT EXISTS (catalog_returns) filter is also a correlated subquery, but not
+   a self-join — it's cross-table. q94 and q95 do the same thing for web_sales.
+
+  ---
+  Pattern 2: Multi-period date_dim self-join (q17, q50, q72)
+
+  The core problem: date_dim is a pure lookup/dimension table — it has no
+  foreign key to itself. It just maps a surrogate key (d_date_sk) to calendar
+  attributes (year, quarter, month, week, actual date). The fact tables
+  (store_sales, store_returns, catalog_sales, inventory) each have their own
+  date foreign key pointing into date_dim. When a single query involves multiple
+   fact tables, each with an independent date constraint, you need a separate
+  alias of date_dim per constraint.
+
+  ---
+  q50.sql — simplest case, two aliases:
+
+  The query asks: for items sold and later returned in August 2001, how many
+  days elapsed between the sale and the return (bucketed into 30-day bins)?
+
+  FROM store_sales, store_returns, store,
+       date_dim d1,      -- anchors the sale date
+       date_dim d2       -- anchors the return date
+  WHERE d2.d_year = 2001
+    AND d2.d_moy = 8                          -- return happened in Aug 2001
+    AND ss_sold_date_sk  = d1.d_date_sk       -- d1 resolves the sale date
+    AND sr_returned_date_sk = d2.d_date_sk    -- d2 resolves the return date
+    AND ss_ticket_number = sr_ticket_number   -- link sale to its return
+
+  The CASE expressions then compute sr_returned_date_sk - ss_sold_date_sk
+  directly as integer key arithmetic. d1 is unconstrained (we don't filter on
+  when it was sold, only when it was returned), but it still needs its own alias
+   because ss_sold_date_sk and sr_returned_date_sk are two distinct FK columns
+  pointing to the same dimension.
+
+  ---
+  q17.sql — three aliases, three independent constraints:
+
+  The question: for a customer who bought an item in Q1 2001, then returned it,
+  then re-bought it through catalog — compute quantity statistics across all
+  three events.
+
+  FROM store_sales,
+       store_returns,
+       catalog_sales,
+       date_dim d1,     -- sale date
+       date_dim d2,     -- return date
+       date_dim d3,     -- catalog re-purchase date
+       store, item
+  WHERE d1.d_quarter_name = '2001Q1'          -- original sale: Q1 only
+    AND d1.d_date_sk = ss_sold_date_sk
+    AND d2.d_quarter_name IN ('2001Q1','2001Q2','2001Q3')  -- return: Q1–Q3
+    AND d2.d_date_sk = sr_returned_date_sk
+    AND d3.d_quarter_name IN ('2001Q1','2001Q2','2001Q3')  -- re-buy: Q1–Q3
+    AND d3.d_date_sk = cs_sold_date_sk
+
+  Each dN applies a different filter on d_quarter_name. If you used just one
+  alias, WHERE d.d_quarter_name = '2001Q1' AND d.d_quarter_name IN 
+  ('2001Q1','2001Q2','2001Q3') would be one contradictory constraint applied to
+  a single row — you can't use the same row to represent both the sale date and
+  the return date simultaneously.
+
+  ---
+  q72.sql — three aliases with relational constraints between them:
+
+  This is the most interesting case. The constraints aren't just "filter d2 to
+  month X" — they relate d1, d2, d3 to each other:
+
+  JOIN date_dim d1 ON cs_sold_date_sk   = d1.d_date_sk
+  JOIN date_dim d2 ON inv_date_sk        = d2.d_date_sk
+  JOIN date_dim d3 ON cs_ship_date_sk   = d3.d_date_sk
+  WHERE d1.d_week_seq = d2.d_week_seq   -- inventory check happened same week as
+   sale
+    AND d3.d_date > d1.d_date + 5       -- item shipped more than 5 days after 
+  sale
+    AND d1.d_year = 1999
+
+  d1.d_week_seq = d2.d_week_seq is a join between two aliases of the same table
+  — it asserts that the inventory snapshot and the sale happened in the same
+  calendar week, without constraining which specific week. And d3.d_date > 
+  d1.d_date + 5 compares the actual calendar dates from two different aliases to
+   detect late shipments. You cannot express either of these with a single
+  date_dim alias.
+
+  ---
+  Summary of the structural difference
+
+  ┌───────────────────┬───────────────────┬────────────────────────────────┐
+  │      Pattern      │    Self-join      │     Why you can't avoid it     │
+  │                   │     mechanism     │                                │
+  ├───────────────────┼───────────────────┼────────────────────────────────┤
+  │                   │ Correlated EXISTS │ Need to compare two rows in    │
+  │ Multi-warehouse   │  subquery on same │ the same table that share a    │
+  │ (q16/q94)         │  table            │ key but differ on another      │
+  │                   │                   │ column                         │
+  ├───────────────────┼───────────────────┼────────────────────────────────┤
+  │                   │ Two aliases,      │ Two FK columns in different    │
+  │ Multi-period date │ independent       │ fact tables both point to      │
+  │  (q50)            │ filters           │ date_dim; each needs its own   │
+  │                   │                   │ filter                         │
+  ├───────────────────┼───────────────────┼────────────────────────────────┤
+  │ Multi-period date │ Three aliases,    │ Three FK columns, each with a  │
+  │  (q17)            │ independent       │ different d_quarter_name       │
+  │                   │ filters           │ constraint                     │
+  ├───────────────────┼───────────────────┼────────────────────────────────┤
+  │                   │ Three aliases,    │ Need to compare calendar       │
+  │ Multi-period date │ cross-alias join  │ attributes across the three    │
+  │  (q72)            │ predicates        │ event dates (same week, 5-day  │
+  │                   │                   │ gap)                           │
+  └───────────────────┴───────────────────┴────────────────────────────────┘
+
+  The unifying reason: both patterns arise because the query needs to assert
+  something about the relationship between two or more instances of the same 
+  entity — two shipment legs of the same order, or two/three calendar dates
+  attached to the same transaction.
+
+✻ Baked for 42s
+
+❯ These questions are analytical queries. Inspired by these queries, can you    
+  design exploratory or diagnostic tasks, where to solve them, one need to      
+  search over a huge space of hypotheses, and checking each hypotheses is       
+  similar to one scuh anlytical queries.                                        
+
+● This is a good design problem. Let me think through it carefully.
+
+  The key property of those TPC-DS queries is that they embed a structural 
+  assertion — "the same order was split across warehouses", "the return happened
+   within N days of a sale that happened in quarter Q". Each query tests one
+  specific configuration of that assertion. The exploratory challenge is: the 
+  right configuration is unknown — you have to search for it.
+
+  ---
+  Framing
+
+  In each task below:
+  - The goal is diagnostic or exploratory — find which slice of the data has a
+  meaningful pattern
+  - The hypothesis space is large — combinations of attributes you iterate over
+  - Each hypothesis check is structurally a query like the TPC-DS ones
+  (self-join, multi-alias date_dim, etc.)
+  - The task cannot be solved by a single fixed query — the agent must navigate
+  the space
+
+  ---
+  Task 1: Split-Shipment Rate Discovery
+
+  (inspired by q16/q94)
+
+  Scenario: Operations suspects that certain order profiles are
+  disproportionately split across warehouses, driving up shipping cost. No one
+  knows which profile — it could be a product category, a region, a call center,
+   a time window, or some combination.
+
+  Exploratory goal: Find the combination of attributes (item category, customer
+  state, call center, month) that maximizes the split-shipment rate — the
+  fraction of orders that were fulfilled from more than one warehouse.
+
+  Hypothesis space: Each hypothesis is a conjunction of attribute filters, e.g.:
+  (item_category = 'Electronics') AND (ca_state = 'TX') AND (d_month = 3)
+  With ~20 item categories × 50 states × 12 months, there are already ~12,000
+  base combinations — and interactions between them expand the space further.
+
+  Each hypothesis check looks like q16, scoped to that slice:
+  SELECT
+      count(DISTINCT cs_order_number) AS total_orders,
+      count(DISTINCT CASE WHEN split.cs_order_number IS NOT NULL
+                          THEN cs1.cs_order_number END) AS split_orders,
+      split_orders * 1.0 / total_orders AS split_rate
+  FROM catalog_sales cs1
+  JOIN item ON cs1.cs_item_sk = i_item_sk
+  JOIN customer_address ON cs1.cs_ship_addr_sk = ca_address_sk
+  JOIN date_dim ON cs1.cs_ship_date_sk = d_date_sk
+  LEFT JOIN (
+      SELECT cs2.cs_order_number
+      FROM catalog_sales cs2
+      JOIN catalog_sales cs3
+        ON cs2.cs_order_number = cs3.cs_order_number
+       AND cs2.cs_warehouse_sk <> cs3.cs_warehouse_sk   -- self-join: the 
+  hypothesis check
+  ) split ON cs1.cs_order_number = split.cs_order_number
+  WHERE i_category = ?          -- hypothesis parameter
+    AND ca_state = ?             -- hypothesis parameter
+    AND d_month_seq = ?          -- hypothesis parameter
+
+  The agent must decide: which attributes to condition on, in which order, and
+  when to prune branches (e.g., if i_category = 'Electronics' has a uniformly
+  low split rate across all states, don't recurse into states).
+
+  ---
+  Task 2: Return Latency Anomaly Detection
+
+  (inspired by q50)
+
+  Scenario: A store operations team notices that some stores have high rates of
+  very late returns (>90 days after purchase), which causes inventory
+  forecasting problems. The team doesn't know which stores, which item types, or
+   which sale seasons drive this.
+
+  Exploratory goal: Find the combination of (store region, item category, sale
+  month) where the tail of the return latency distribution is longest —
+  specifically, where the proportion of ">120 day" returns is anomalously high
+  compared to the store's overall average.
+
+  Hypothesis space: Each hypothesis defines a slice: "Among items of category C
+  sold in month M at stores in region R, what fraction of returns took >90
+  days?" There are also threshold hypotheses: is the anomaly at >90 days, or
+  only visible at >120 days?
+
+  Each hypothesis check looks like q50 — two date_dim aliases needed because the
+   sale date and return date are independent FK columns with separate filters:
+
+  SELECT
+      s_state,
+      i_category,
+      d1.d_moy AS sale_month,
+      sum(CASE WHEN sr_returned_date_sk - ss_sold_date_sk > 120 THEN 1 ELSE 0
+  END)
+          * 1.0 / count(*) AS very_late_rate
+  FROM store_sales
+  JOIN store_returns ON ss_ticket_number = sr_ticket_number
+                     AND ss_item_sk = sr_item_sk
+  JOIN store ON ss_store_sk = s_store_sk
+  JOIN item ON ss_item_sk = i_item_sk
+  JOIN date_dim d1 ON ss_sold_date_sk = d1.d_date_sk      -- sale date
+  JOIN date_dim d2 ON sr_returned_date_sk = d2.d_date_sk  -- return date; 
+  independent constraint
+  WHERE i_category = ?         -- hypothesis parameter
+    AND s_state = ?             -- hypothesis parameter
+    AND d1.d_moy = ?            -- hypothesis parameter (sale month)
+    AND d2.d_year = ?           -- return must fall in a specific year
+
+  The two date_dim aliases are not redundant — d1 constrains when items were
+  sold, d2 constrains when returns were observed. The agent's search needs to
+  vary both the sale window and the return observation window, since the anomaly
+   might only appear for items sold in December but returned the following
+  spring.
+
+  ---
+  Task 3: Buy → Return → Rebuy Funnel Window Search
+
+  (inspired by q17/q25/q29)
+
+  Scenario: A merchandising team believes that certain item categories drive a
+  "buy in-store, return, then repurchase via catalog" behavior — a signal of
+  high engagement. They want to find the time window configuration where this
+  funnel is most pronounced, to target promotions.
+
+  Exploratory goal: Find the triple (sale quarter Q1, return window W_r, rebuy
+  window W_c) and item category where the count of customers who complete the
+  full sale→return→rebuy cycle is maximized.
+
+  Hypothesis space: sale quarter ∈ {4 quarters × 5 years}, return window ∈ {Q1
+  only, Q1+Q2, Q1+Q2+Q3, full year}, rebuy window ∈ same options, item_category
+  ∈ {~20 categories}. That's on the order of 4 × 5 × 4 × 4 × 20 = 6,400
+  combinations, each needing a separate query.
+
+  Each hypothesis check uses three date_dim aliases like q17:
+
+  SELECT i_category, count(*) AS funnel_completions
+  FROM store_sales
+  JOIN store_returns ON ss_customer_sk = sr_customer_sk
+                     AND ss_item_sk = sr_item_sk
+                     AND ss_ticket_number = sr_ticket_number
+  JOIN catalog_sales ON sr_customer_sk = cs_bill_customer_sk
+                     AND sr_item_sk = cs_item_sk
+  JOIN date_dim d1 ON ss_sold_date_sk = d1.d_date_sk       -- sale date
+  JOIN date_dim d2 ON sr_returned_date_sk = d2.d_date_sk   -- return date
+  JOIN date_dim d3 ON cs_sold_date_sk = d3.d_date_sk       -- rebuy date
+  JOIN item ON ss_item_sk = i_item_sk
+  WHERE d1.d_quarter_name = ?               -- hypothesis: sale quarter
+    AND d2.d_quarter_name IN (?, ?, ?)      -- hypothesis: return window
+    AND d3.d_quarter_name IN (?, ?, ?)      -- hypothesis: rebuy window
+    AND i_category = ?                      -- hypothesis: item category
+  GROUP BY i_category
+
+  The three aliases are structurally required — you cannot collapse them,
+  because the sale date, return date, and rebuy date are three independent
+  events attached to the same item/customer tuple. The agent must search over
+  the window parameters to find the configuration that maximizes
+  funnel_completions, and can prune: if a sale quarter has very few sales for a
+  category, its funnel is trivially small.
+
+  ---
+  Task 4: Inventory-Shipment Lag Root Cause Search
+
+  (inspired by q72)
+
+  Scenario: Logistics finds that a significant number of catalog orders are
+  shipped more than 5 days after the sale date, even though inventory was on
+  hand at the warehouse at sale time. This suggests an operational bottleneck —
+  but it's unclear whether it's specific to certain warehouses, item types,
+  promotional periods, or customer demographics.
+
+  Exploratory goal: Find which (warehouse, item category, week, demographic
+  segment) combination has the highest rate of late shipments despite available
+  inventory.
+
+  Hypothesis space: ~20 warehouses × ~20 item categories × ~52 weeks × ~10
+  demographic segments ≈ 200,000+ combinations. In practice the agent prunes by
+  starting with marginals (warehouse only, then warehouse × category, etc.).
+
+  Each hypothesis check uses three date_dim aliases like q72, with cross-alias
+  predicates:
+
+  SELECT
+      w_warehouse_name, i_category,
+      d1.d_week_seq,
+      sum(CASE WHEN p_promo_sk IS NULL THEN 1 ELSE 0 END) AS late_non_promo,
+      count(*) AS total_late
+  FROM catalog_sales
+  JOIN inventory ON cs_item_sk = inv_item_sk
+                 AND inv_quantity_on_hand < cs_quantity   -- in-stock condition
+  JOIN warehouse ON w_warehouse_sk = inv_warehouse_sk
+  JOIN item ON i_item_sk = cs_item_sk
+  JOIN customer_demographics ON cs_bill_cdemo_sk = cd_demo_sk
+  JOIN date_dim d1 ON cs_sold_date_sk   = d1.d_date_sk    -- sale date
+  JOIN date_dim d2 ON inv_date_sk        = d2.d_date_sk   -- inventory snapshot 
+  date
+  JOIN date_dim d3 ON cs_ship_date_sk   = d3.d_date_sk    -- ship date
+  LEFT JOIN promotion ON cs_promo_sk = p_promo_sk
+  WHERE d1.d_week_seq = d2.d_week_seq     -- inventory was checked in same week 
+  as sale
+    AND d3.d_date > d1.d_date + ?         -- hypothesis: lag threshold (5, 7, 
+  10, 14 days)
+    AND d1.d_year = ?                     -- hypothesis: year
+    AND w_warehouse_sk = ?                -- hypothesis: specific warehouse
+    AND i_category = ?                    -- hypothesis: item category
+    AND cd_marital_status = ?             -- hypothesis: demographic filter
+  GROUP BY w_warehouse_name, i_category, d1.d_week_seq
+
+  The cross-alias predicate d3.d_date > d1.d_date + N is itself a hypothesis
+  parameter — the agent must decide whether the threshold should be 5, 7, or 10
+  days. The constraint d1.d_week_seq = d2.d_week_seq is a structural join
+  between two aliases of the same table, enforcing that the inventory check and
+  the sale are contemporaneous.
+
+  ---
+  The Common Structure
+
+  All four tasks share this shape:
+
+  hypothesis = (filter_1, filter_2, ..., window_param_1, threshold_1, ...)
+  score(hypothesis) = run_analytical_query(hypothesis)
+  goal = argmax_{hypothesis} score(hypothesis)
+
+  The search is hard because:
+  1. The space is too large to enumerate exhaustively
+  2. The queries are expensive (full scans of large fact tables)
+  3. The landscape is not convex — the best slice might be a non-obvious
+  conjunction
+
+  This makes them natural tasks for a parallel agent: one agent per hypothesis
+  branch, with a coordinator pruning branches based on partial scores — exactly
+  the kind of work the multi-agent setup in this repo is designed to support.
+
+✻ Baked for 1m 28s
+
+❯ All your exploratory tasks are exploring spaces of predicates. I want to also 
+   explore space of the strucutre of sql queries, such as which tables to join, 
+   how to join them, join them for how many times.                              
+
+● Good point. Predicate search only varies the WHERE clause — the structure
+  (which tables, how many copies, how they connect) stays fixed. A richer search
+   space treats the query structure itself as the unknown. Here are the
+  structural dimensions that can vary, and tasks built around searching them.
+
+  ---
+  Structural dimensions
+
+  ┌────────────────┬───────────────────────┬────────────────────────────────┐
+  │   Dimension    │      What varies      │         TPC-DS analog          │
+  ├────────────────┼───────────────────────┼────────────────────────────────┤
+  │ Join           │ How many copies of    │ 1, 2, or 3 date_dim aliases in │
+  │ multiplicity   │ the same table        │  q17/q50/q72                   │
+  ├────────────────┼───────────────────────┼────────────────────────────────┤
+  │                │ Which sequence of     │ Direct vs. indirect paths      │
+  │ Join path      │ tables connects two   │ through the schema             │
+  │                │ entities              │                                │
+  ├────────────────┼───────────────────────┼────────────────────────────────┤
+  │ Table set      │ Which tables to       │ Adding promotion,              │
+  │                │ include at all        │ customer_demographics, etc.    │
+  ├────────────────┼───────────────────────┼────────────────────────────────┤
+  │ Join key       │ Which FK column to    │ cs_bill_cdemo_sk vs.           │
+  │ selection      │ use when multiple     │ cs_ship_cdemo_sk in q18/q85    │
+  │                │ exist                 │                                │
+  ├────────────────┼───────────────────────┼────────────────────────────────┤
+  │ Join type      │ INNER JOIN vs. EXISTS │ q16's correlated EXISTS vs. a  │
+  │                │  vs. NOT EXISTS       │ regular join                   │
+  └────────────────┴───────────────────────┴────────────────────────────────┘
+
+  ---
+  Task 1: Optimal self-join depth for event chain detection
+
+  (structural variable: join multiplicity)
+
+  Scenario: You observe that certain customers return items repeatedly. The
+  hypothesis is that there is a sequence — return event A precedes return event
+  B precedes event C — that predicts a final outcome (e.g., customer never
+  repurchases). The question is: how many chained self-joins of store_returns 
+  are needed before the predictive signal saturates or disappears?
+
+  You don't know in advance whether the signal lives in 2-event chains, 3-event
+  chains, or longer. Each depth is a structurally different query.
+
+  Depth-1 hypothesis (two copies of store_returns):
+  -- Do customers with at least one prior return in the same category 
+  -- have a higher final-return rate?
+  SELECT sr2.sr_customer_sk, count(*) AS chain_len_2
+  FROM store_returns sr1
+  JOIN store_returns sr2
+    ON sr1.sr_customer_sk = sr2.sr_customer_sk   -- same customer
+   AND sr1.sr_item_sk = sr2.sr_item_sk            -- same item category
+   AND sr1.sr_returned_date_sk < sr2.sr_returned_date_sk  -- sr1 preceded sr2
+  JOIN date_dim d1 ON sr1.sr_returned_date_sk = d1.d_date_sk
+  JOIN date_dim d2 ON sr2.sr_returned_date_sk = d2.d_date_sk
+  WHERE d2.d_date - d1.d_date <= 90  -- within a 90-day window
+  GROUP BY sr2.sr_customer_sk
+
+  Depth-2 hypothesis (three copies — structurally different query):
+  FROM store_returns sr1
+  JOIN store_returns sr2
+    ON sr1.sr_customer_sk = sr2.sr_customer_sk
+   AND sr1.sr_returned_date_sk < sr2.sr_returned_date_sk
+  JOIN store_returns sr3                         -- third copy: new structural 
+  element
+    ON sr2.sr_customer_sk = sr3.sr_customer_sk
+   AND sr2.sr_returned_date_sk < sr3.sr_returned_date_sk
+  JOIN date_dim d1 ON sr1.sr_returned_date_sk = d1.d_date_sk
+  JOIN date_dim d2 ON sr2.sr_returned_date_sk = d2.d_date_sk
+  JOIN date_dim d3 ON sr3.sr_returned_date_sk = d3.d_date_sk  -- third alias too
+  WHERE d3.d_date - d1.d_date <= 90
+
+  Search structure: The agent tries depth k = 1, 2, 3, … and measures how many
+  customers complete a chain of that length, and whether the chain members have
+  systematically different final outcomes. It stops when either the chains
+  become too sparse or the signal stops improving. The query structure grows by
+  one store_returns alias and one date_dim alias per step — this is not
+  expressible as a predicate change.
+
+  ---
+  Task 2: Join path discovery between two entities
+
+  (structural variable: which tables connect two endpoints)
+
+  Scenario: Warehouse inventory levels are declining for certain items. You
+  suspect the cause is somewhere in the customer-to-warehouse pipeline, but you
+  don't know the causal path. Find which join path through the schema most 
+  tightly connects high-return customers to specific warehouse depletion.
+
+  Each hypothesis is a different path through the schema. The paths have
+  genuinely different structures — different intermediate tables, different join
+   conditions, different numbers of hops.
+
+  Path A — direct: customer → returns → catalog_sales → warehouse
+  SELECT w_warehouse_sk, count(*) AS high_return_orders
+  FROM customer c
+  JOIN store_returns sr ON c.c_customer_sk = sr.sr_customer_sk
+  JOIN catalog_sales cs ON sr.sr_customer_sk = cs.cs_bill_customer_sk
+                        AND sr.sr_item_sk = cs.cs_item_sk
+  JOIN warehouse w ON cs.cs_warehouse_sk = w.w_warehouse_sk
+  WHERE <customer is high-returner>
+  GROUP BY w_warehouse_sk
+
+  Path B — through inventory: customer → returns → item → inventory → warehouse
+  SELECT w_warehouse_sk, sum(inv_quantity_on_hand) AS remaining_stock
+  FROM customer c
+  JOIN store_returns sr ON c.c_customer_sk = sr.sr_customer_sk
+  JOIN item i ON sr.sr_item_sk = i.i_item_sk
+  JOIN inventory inv ON i.i_item_sk = inv.inv_item_sk   -- different 
+  intermediate table
+  JOIN warehouse w ON inv.inv_warehouse_sk = w.w_warehouse_sk
+  JOIN date_dim d ON inv.inv_date_sk = d.d_date_sk
+  WHERE <customer is high-returner>
+    AND d.d_date = <recent snapshot>
+  GROUP BY w_warehouse_sk
+
+  Path C — through fulfillment chain: customer → returns → catalog_sales →
+  date_dim (self-join) → warehouse
+  -- Does the warehouse depletion correlate with orders placed same week as 
+  returns?
+  FROM store_returns sr
+  JOIN catalog_sales cs ON sr.sr_customer_sk = cs.cs_bill_customer_sk
+  JOIN date_dim d1 ON sr.sr_returned_date_sk = d1.d_date_sk
+  JOIN date_dim d2 ON cs.cs_sold_date_sk = d2.d_date_sk   -- second date alias: 
+  return week ≈ sale week
+  JOIN warehouse w ON cs.cs_warehouse_sk = w.w_warehouse_sk
+  WHERE d1.d_week_seq = d2.d_week_seq   -- cross-alias join: structural, not a 
+  predicate
+
+  Search structure: The hypothesis space is all acyclic paths of length 2–5 hops
+   from customer to warehouse through the TPC-DS foreign key graph. There are
+  ~15 tables and ~40 FK edges, so this is a graph search problem. Each path
+  produces a different query that is evaluated on how strong the correlation is.
+   The agent can prune: if item as an intermediate node produces no signal,
+  paths going through item → inventory can be skipped.
+
+  ---
+  Task 3: Explanatory table set discovery
+
+  (structural variable: which tables to include)
+
+  Scenario: You observe that split-warehouse orders (q16 pattern) have
+  systematically lower net profit. You want to find the minimal set of 
+  additional tables that, when joined to the base self-join, explains which 
+  orders will be split before they ship. This is model discovery through query
+  structure search.
+
+  Base query (q16 self-join, no explanation):
+  SELECT cs1.cs_order_number, cs1.cs_net_profit
+  FROM catalog_sales cs1
+  WHERE EXISTS (
+      SELECT 1 FROM catalog_sales cs2
+      WHERE cs1.cs_order_number = cs2.cs_order_number
+        AND cs1.cs_warehouse_sk <> cs2.cs_warehouse_sk
+  )
+  -- produces the set of split orders; no explanation of WHY
+
+  Hypothesis: item category explains it — add item:
+  FROM catalog_sales cs1
+  JOIN item i ON cs1.cs_item_sk = i.i_item_sk   -- new structural element
+  WHERE EXISTS (SELECT 1 FROM catalog_sales cs2
+    WHERE cs1.cs_order_number = cs2.cs_order_number
+      AND cs1.cs_warehouse_sk <> cs2.cs_warehouse_sk)
+  GROUP BY i_category
+  -- does split rate vary by category?
+
+  Hypothesis: customer demographics explains it — add customer_demographics once
+   or twice:
+  FROM catalog_sales cs1
+  JOIN customer_demographics cd ON cs1.cs_bill_cdemo_sk = cd.cd_demo_sk  -- one 
+  alias
+  WHERE EXISTS (...)
+  GROUP BY cd_education_status, cd_marital_status
+
+  Hypothesis: both billing AND shipping demographics matter — two
+  customer_demographics aliases (like q18/q85), structurally different from one
+  alias:
+  FROM catalog_sales cs1
+  JOIN customer_demographics cd1 ON cs1.cs_bill_cdemo_sk = cd1.cd_demo_sk
+  JOIN customer_demographics cd2 ON cs1.cs_ship_cdemo_sk = cd2.cd_demo_sk  -- 
+  second alias
+  WHERE EXISTS (...)
+    AND cd1.cd_marital_status <> cd2.cd_marital_status  -- cross-alias predicate
+
+  Hypothesis: promotional timing explains it — add promotion and a second
+  date_dim:
+  FROM catalog_sales cs1
+  JOIN promotion p ON cs1.cs_promo_sk = p.p_promo_sk
+  JOIN date_dim d1 ON cs1.cs_sold_date_sk = d1.d_date_sk
+  JOIN date_dim d2 ON p.p_end_date_sk = d2.d_date_sk   -- second date alias: was
+   promo ending?
+  WHERE EXISTS (...)
+    AND d1.d_date > d2.d_date   -- sold after promo ended — cross-alias 
+  predicate
+
+  Search structure: The hypothesis space is the powerset of candidate
+  explanation tables — here roughly 2^8 = 256 subsets. But the structure of each
+   query changes not just by which tables are added, but by how many times each
+  is added and which FK column is used to join them. Adding
+  customer_demographics once vs. twice is a different hypothesis with a
+  different query. The agent searches this space and scores each structure by
+  how much it reduces entropy in the split/not-split outcome.
+
+  ---
+  Task 4: FK column selection and join type search
+
+  (structural variables: join key selection + join type)
+
+  Scenario: You want to understand whether the demographic profile of the biller
+   or the shipper (or their difference) predicts return behavior — and whether
+  the relationship should be modeled as a presence check (EXISTS), an absence
+  check (NOT EXISTS), or a direct join (INNER JOIN). Both the column choice and 
+  the join type are unknowns.
+
+  catalog_sales exposes multiple demographic FK columns:
+  - cs_bill_cdemo_sk — billing customer demographics
+  - cs_ship_cdemo_sk — shipping customer demographics
+
+  And the relationship to catalog_returns can be modeled three ways:
+
+  Structure A — INNER JOIN on billing demographics, correlated NOT EXISTS on
+  returns:
+  FROM catalog_sales cs
+  JOIN customer_demographics cd ON cs.cs_bill_cdemo_sk = cd.cd_demo_sk  -- 
+  billing
+  WHERE NOT EXISTS (SELECT 1 FROM catalog_returns cr
+    WHERE cr.cr_order_number = cs.cs_order_number)
+
+  Structure B — Two demographic aliases (billing ≠ shipping), INNER JOIN
+  returns:
+  FROM catalog_sales cs
+  JOIN catalog_returns cr ON cs.cs_order_number = cr.cr_order_number  -- INNER 
+  JOIN
+  JOIN customer_demographics cd1 ON cs.cs_bill_cdemo_sk = cd1.cd_demo_sk
+  JOIN customer_demographics cd2 ON cs.cs_ship_cdemo_sk = cd2.cd_demo_sk  -- 
+  second alias
+  WHERE cd1.cd_marital_status = cd2.cd_marital_status   -- billing and shipping 
+  match
+
+  Structure C — Single demographic alias on shipping, EXISTS returns from a
+  different channel:
+  FROM catalog_sales cs
+  JOIN customer_demographics cd ON cs.cs_ship_cdemo_sk = cd.cd_demo_sk  -- 
+  shipping, not billing
+  WHERE EXISTS (SELECT 1 FROM web_returns wr    -- cross-channel: did they 
+  return via web?
+    WHERE wr.wr_returning_customer_sk = cs.cs_bill_customer_sk)
+
+  Structure D — Two demographic aliases with a cross-alias join predicate,
+  EXISTS on same-channel return:
+  FROM catalog_sales cs
+  JOIN customer_demographics cd1 ON cs.cs_bill_cdemo_sk = cd1.cd_demo_sk
+  JOIN customer_demographics cd2 ON cs.cs_ship_cdemo_sk = cd2.cd_demo_sk
+  WHERE cd1.cd_education_status <> cd2.cd_education_status  -- billing/shipping 
+  differ
+    AND EXISTS (SELECT 1 FROM catalog_returns cr
+      WHERE cr.cr_order_number = cs.cs_order_number)
+
+  Search structure: The space is (FK column choice)^k × (join type)^m where k is
+   the number of times customer_demographics appears (1 or 2) and m is the
+  number of other table relationships. Each cell in this grid is a structurally
+  distinct query. The predicate cd1.cd_education_status <> 
+  cd2.cd_education_status in Structure D is only possible when two aliases exist
+   — it is a structural predicate that cannot appear in Structure A, no matter
+  what constants you change.
+
+  ---
+  What unifies these
+
+  All four tasks have the same meta-structure:
+
+  hypothesis = a query skeleton (table set, join graph, alias count, join keys,
+  join types)
+  score(hypothesis) = aggregate result of running the query (correlation, count,
+   entropy reduction)
+  goal = find the skeleton that best explains the diagnostic target
+
+  The search is hard for a different reason than predicate search: you cannot 
+  interpolate between structures. There is no gradient between "one date_dim
+  alias" and "two date_dim aliases" — they are categorically different queries.
+  The agent must enumerate, try, and prune, which is why it maps naturally to a
+  parallel search where each branch explores a different structural region.
+
+✻ Crunched for 2m 0s
+
+※ recap: Designing exploratory diagnostic tasks over TPC-DS where solving them requires searching over SQL query structures—table sets, join multiplicities, join paths, and join types. Next action: decide whether to implement one of these tasks as a concrete runner. (disable recaps in /config)

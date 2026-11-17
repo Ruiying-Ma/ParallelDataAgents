@@ -1,0 +1,21 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /home/ruiying021120/ParallelAgents/smoketest_kill_tty/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 23
+  Tool steps: 30
+────────────────────────────────────────
+  End-to-End     : 229.7s
+  LLM Total      : 166.4s  (72%)
+  Tool Execution : 63.3s  (28%)
+────────────────────────────────────────
+
+Implemented [smoke_long_sweep.py](/home/ruiying021120/ParallelAgents/smoketest_kill_tty/smoke_long_sweep.py), which imports `duckloop as duckdb`, connects to `db.duckdb` with `memory_limit="8GB"` and `threads=4`, and runs one `con.loop(...)` over all 91,390 4-column combinations.
+
+Launch command/mechanism used for the successful abort run:
+
+```bash
+set +e; python -u smoke_long_sweep.py & pid=$!; echo "launcher_pid=$pid"; sleep 2; kill -KILL "$pid"; wait "$pid"; rc=$?; echo "wait_rc=$rc"; if ps -p "$pid" -o pid=,stat=,args=; then echo "verification: pid $pid still present"; else echo "verification: pid $pid is gone"; fi; pgrep -af '^python -u smoke_long_sweep.py$' || echo 'verification: no exact python sweep command match'
+```
+
+Kill mechanism: shell-captured child PID `3`, terminated with `kill -KILL "$pid"` after progress rows were visible. Early progress showed `8/91390 ... ETA 1.31 min`, then many more rows before the kill.
+
+Evidence it stopped: `wait_rc=137`, `verification: pid 3 is gone`, and `verification: no exact python sweep command match`.

@@ -1,0 +1,6 @@
+{
+  "calls": [],
+  "missing_full": null,
+  "note": "no events file",
+  "error": "FileNotFoundError(2, 'No such file or directory')"
+}

@@ -7,11 +7,19 @@
 # the DuckDB variant packages, and the VM is STOPPED once the driver finishes.
 #
 # The worker must already hold the task's PostgreSQL databases
-# (build_pg_cache.py) and be prepared once with pg_prepare_worker.sh.
+# (build_pg_cache.py) and be prepared once with pg_prepare_worker.sh (which also
+# records the integrity baseline the trial checks before and after the run).
+#
+# PG_MODE=pgloop (default) runs the pgloop variant; PG_MODE=vanilla runs plain
+# vanilla on a private copy of the full database (see the worker script).
+# PG_STORAGE=ssd (default) uses cluster 16/main on the pd-ssd (port 5432);
+# PG_STORAGE=hdd uses cluster 16/hdd on the boot pd-standard disk (port 5433,
+# parallel_vms/pg_hdd_copy_worker.sh); hdd run names carry "_hdd".
 #
 # Usage:
 #   MATRIX_SFS="10" MATRIX_RUN_IDS="0" PROMPT=cmpr_budg MODEL=gpt-5.6-sol \
-#     USE_OPENAI=1 TIME_LIMIT="1 hour" \
+#     PG_MODE=pgloop PG_STORAGE=ssd USE_OPENAI=1 TIME_LIMIT="1 hour" \
+#     CODEX_REASONING_EFFORT=high \
 #     bash parallel_vms/run_wrap_pool_pertable_pg_restart.sh <vm> <task>
 #
 set -uo pipefail
@@ -19,7 +27,18 @@ PROJECT=ruiyingm-260511
 ZONE=us-central1-a
 BUCKET=gs://ruiyingm-260511-parallel-exp
 PROMPT="${PROMPT:-cmpr_budg}"
-VARIANT=wrap_pool_pertable_pg
+PG_MODE="${PG_MODE:-pgloop}"
+case "$PG_MODE" in
+  pgloop)  SEG="duckloop_wrap_pool_pertable_pg" ;;   # <task>_vanilla_<prompt>_<SEG>_sf..
+  vanilla) SEG="pg" ;;
+  *) echo "PG_MODE must be pgloop or vanilla"; exit 2 ;;
+esac
+PG_STORAGE="${PG_STORAGE:-ssd}"
+case "$PG_STORAGE" in
+  ssd) ;;
+  hdd) SEG="${SEG}_hdd" ;;   # matches runner.py's run-name suffix
+  *) echo "PG_STORAGE must be ssd or hdd"; exit 2 ;;
+esac
 MODEL="${MODEL:-gpt-5.6-sol}"
 REMOTE=/home/ruiying021120/ParallelAgents
 MAX_WAIT_ITERS=600
@@ -37,7 +56,7 @@ scp_vm() { gcloud compute scp "$@" --project="$PROJECT" --zone="$ZONE" --quiet; 
 
 run_done() {  # $1=sf $2=run_id -> 0 if the trial's run jsonl is already in the bucket.
   gsutil -q ls \
-    "$BUCKET/$TASK/trials/"*"_vanilla_${PROMPT}_duckloop_${VARIANT}_sf${1}_${MODEL}_"*"/"*"_vanilla_${PROMPT}_duckloop_${VARIANT}_sf${1}_${MODEL}_run${2}.jsonl" \
+    "$BUCKET/$TASK/trials/${TASK}_vanilla_${PROMPT}_${SEG}_sf${1}_${MODEL}_"*"/${TASK}_vanilla_${PROMPT}_${SEG}_sf${1}_${MODEL}_run${2}.jsonl" \
     >/dev/null 2>&1
 }
 
@@ -51,7 +70,8 @@ wait_ssh() {
 sync_code() {
   local f
   # 1. harness + entry points + parser.
-  for f in .env run_codex.py run_claude.py parse_trace.py tasks/runner.py tasks/_db_cache.py; do
+  for f in .env run_codex.py run_claude.py parse_trace.py tasks/runner.py tasks/_db_cache.py \
+           parallel_vms/pg_integrity.py parallel_vms/trial_profiler.sh; do
     [ -f "$REPO/$f" ] && scp_vm "$REPO/$f" "$VM:$REMOTE/$f"
   done
   # 1b. per-task files (run.py + prompt + templates; best-effort).
@@ -70,13 +90,13 @@ sync_code() {
     "$VM:/home/ruiying021120/worker_wrap_pool_pertable_pg_trial.sh"
 }
 
-echo "===== wrap_pool_pertable_pg restart-driver  vm=$VM task=$TASK  start $(date -u +%FT%TZ) ====="
-echo "plan: sf {${SFS[*]}} x run_id {${RUN_IDS[*]}}  prompt=$PROMPT model=$MODEL (reboot before every trial)"
+echo "===== PostgreSQL restart-driver ($PG_MODE, $PG_STORAGE)  vm=$VM task=$TASK  start $(date -u +%FT%TZ) ====="
+echo "plan: sf {${SFS[*]}} x run_id {${RUN_IDS[*]}}  prompt=$PROMPT model=$MODEL effort=${CODEX_REASONING_EFFORT:-default} (reboot before every trial)"
 
 for sf in "${SFS[@]}"; do
   for run_id in "${RUN_IDS[@]}"; do
     echo ""
-    echo ">>> $(date -u +%FT%TZ)  TRIAL task=$TASK sf=$sf run_id=$run_id variant=$VARIANT"
+    echo ">>> $(date -u +%FT%TZ)  TRIAL task=$TASK sf=$sf run_id=$run_id mode=$PG_MODE"
     if run_done "$sf" "$run_id"; then
       echo "    already in bucket — skipping"; continue
     fi
@@ -95,15 +115,30 @@ for sf in "${SFS[@]}"; do
     fi
 
     echo "    launching trial (detached): SF=$sf RUN_ID=$run_id PROMPT=$PROMPT MODEL=$MODEL"
-    ssh_vm "TASK='$TASK' SF='$sf' RUN_ID='$run_id' PROMPT='$PROMPT' CODEX_MODEL='$MODEL' \
+    ssh_vm "TASK='$TASK' SF='$sf' RUN_ID='$run_id' PROMPT='$PROMPT' CODEX_MODEL='$MODEL' PG_MODE='$PG_MODE' PG_STORAGE='$PG_STORAGE' \
       CODEX_SANDBOX='${CODEX_SANDBOX:-}' TIME_LIMIT='${TIME_LIMIT:-}' \
+      CODEX_REASONING_EFFORT='${CODEX_REASONING_EFFORT:-}' \
       nohup bash /home/ruiying021120/worker_wrap_pool_pertable_pg_trial.sh \
-        > /home/ruiying021120/trial_wrap_pool_pertable_pg_sf${sf}_run${run_id}.log 2>&1 < /dev/null & \
+        > /home/ruiying021120/trial_pg_${PG_MODE}_${PG_STORAGE}_sf${sf}_run${run_id}.log 2>&1 < /dev/null & \
       echo launched pid=\$!"
 
     echo "    waiting for trial upload (polling bucket every 3 min)..."
     n=0
     until run_done "$sf" "$run_id"; do
+      status="$(gsutil -q cat "$BUCKET/$TASK/STATUS" 2>/dev/null)"
+      if grep -q "ABORTED.* ${TASK}_vanilla_${PROMPT}_${SEG}_sf${sf}_${MODEL}_run${run_id} " <<< "$status"; then
+        echo "    ABORTED on the worker (see $BUCKET/$TASK/logs/); stopping"
+        gcloud compute instances stop "$VM" --project="$PROJECT" --zone="$ZONE" --quiet 2>/dev/null
+        exit 1
+      fi
+      # The worker uploads the trial BEFORE it posts DONE, so DONE without the
+      # trial's run file means the run produced none (e.g. its setup failed):
+      # report it and move on to the next run id instead of polling for hours.
+      if grep -q "DONE.* ${TASK}_vanilla_${PROMPT}_${SEG}_sf${sf}_${MODEL}_run${run_id} " <<< "$status" \
+           && ! run_done "$sf" "$run_id"; then
+        echo "    ✗ FAILED sf$sf run$run_id: worker finished but uploaded no trial (see $BUCKET/$TASK/logs/)"
+        break
+      fi
       n=$((n+1))
       if [ "$n" -ge "$MAX_WAIT_ITERS" ]; then echo "    TIMEOUT waiting for sf$sf run$run_id"; break; fi
       sleep 180
@@ -115,4 +150,4 @@ done
 echo ""
 echo "    stopping $VM (driver finished)"
 gcloud compute instances stop "$VM" --project="$PROJECT" --zone="$ZONE" --quiet 2>/dev/null
-echo "===== wrap_pool_pertable_pg driver finished vm=$VM task=$TASK  $(date -u +%FT%TZ) ====="
+echo "===== PostgreSQL driver ($PG_MODE) finished vm=$VM task=$TASK  $(date -u +%FT%TZ) ====="

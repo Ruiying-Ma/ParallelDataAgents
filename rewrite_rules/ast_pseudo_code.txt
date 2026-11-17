@@ -1,0 +1,400 @@
+===================================================================================
+QUERY MODELING
+===================================================================================
+
+A query is a tree T = (Nodes, Edges):
+- Node = (role, content, edges) — role is a hierarchical tag; content is a role-specific record.
+    - role: 
+        Query nodes
+            - Select
+            - SetOp.{union|intersect|except}[.all] → 6 values
+            - RecursiveCTE[.all] → 2 values
+            - CTENode
+
+        Table-ref nodes
+            - BaseTable
+            - Join.{join_type}.{ref_type} — join_type ∈ {inner,left,right,full,semi,anti}, ref_type ∈ {regular,natural,cross,positional,asof}
+            - Subquery
+            - TableFunction
+            - ExpressionList (VALUES)
+            - Pivot
+            - Empty, ColumnData, ShowRef, CTE, DelimGet
+
+        Modifier nodes
+            - Modifier.{order|limit|limit_percent|distinct}
+
+        Expression nodes
+            - Expr.{colref|constant|comparison|conjunction|function|operator|cast|case|subquery|window|star|…}
+            - (full set = DuckDB's ExpressionClass; signature never reads these roles — see below)
+    - content: role-specific; different roles may have different content schema
+        ┌────────────────────────────────┬────────────────────────────────────────────────────────────────────────────────────┐
+        │        schema (fields)         │                                   roles using it                                   │
+        ├────────────────────────────────┼────────────────────────────────────────────────────────────────────────────────────┤
+        │ {catalog, schema, table_name,  │ BaseTable                                                                          │
+        │ alias}                         │                                                                                    │
+        ├────────────────────────────────┼────────────────────────────────────────────────────────────────────────────────────┤
+        │ {alias, column_name_alias}     │ Subquery, TableFunction, ExpressionList, Pivot                                     │
+        ├────────────────────────────────┼────────────────────────────────────────────────────────────────────────────────────┤
+        │ {column_names}                 │ Expr.colref                                                                        │
+        ├────────────────────────────────┼────────────────────────────────────────────────────────────────────────────────────┤
+        │ {value}                        │ Expr.constant                                                                      │
+        ├────────────────────────────────┼────────────────────────────────────────────────────────────────────────────────────┤
+        │ {function_name, distinct,      │ Expr.function                                                                      │
+        │ is_operator, …}                │                                                                                    │
+        ├────────────────────────────────┼────────────────────────────────────────────────────────────────────────────────────┤
+        │ {sample, group_sets,           │ Select                                                                             │
+        │ aggregate_handling}            │                                                                                    │
+        ├────────────────────────────────┼────────────────────────────────────────────────────────────────────────────────────┤
+        │ {} (empty)                     │ Join, SetOp, RecursiveCTE, CTENode, Empty, Modifier.*, Expr.comparison,            │
+        │                                │ Expr.conjunction, Expr.operator, Expr.cast, Expr.case, DelimGet, …                 │
+        └────────────────────────────────┴────────────────────────────────────────────────────────────────────────────────────┘
+        (CTE names live as content on the Select/CTENode)
+    - edges are paritally ordered (position matters for modifier edges).
+- Edge = (from, role, to) — parent, relationship name, child.
+    Structural edges (signature recurses):
+    - from_table, left, right, body, source, children, cte
+
+    Expression edges (signature counts, never enters):
+    - select, where, group
+
+    Flag edges (signature keeps present-or-not):
+    - having, qualify
+
+    Modifier edges (signature keeps the ordered sequence of roles):
+    - modifier
+
+    Dropped edges (signature ignores entirely):
+    - join condition (a join's ON)
+        - t1 JOIN t2 ON t1.k = t2.k; signature only keeps the join and both sides, but the ON t1.k=t2.k edge is dropped — two joins with different ON conditions look the same.
+    - every edge inside an Expression 
+        - Signature never enters an expression, so the whole sub-tree under one is dropped:
+        - a comparison's operands (x, 5 under x > 5)
+        - a function's arguments (price under avg(price))
+        - a CASE's when/then/else, a CAST's child, a conjunction's children
+        - a scalar/EXISTS subquery's inner query — this is the important one: a subquery buried inside a WHERE/SELECT expression has its whole shape dropped. It only adds +1 to that clause's count.
+            WHERE x > (SELECT avg(a) FROM t1)
+            WHERE x > (SELECT max(b) FROM t2 JOIN t3)
+            Both are just "1 WHERE condition" — the inner subqueries' shapes are invisible.
+
+
+a traceability table of node role and edge role
+
+┌──────────────────────┬──────────────────────┬────────────────────────────────────────────────────────┬──────────────┐
+│  From (parent) role  │      Edge role       │                    To (child) role                     │  signature   │
+│                      │                      │                                                        │  treatment   │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Select               │ cte                  │ query node (Select/SetOp/…)                            │ RECURSE      │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Select               │ from_table           │ table-ref                                              │ RECURSE      │
+│                      │                      │ (BaseTable/Join/Subquery/TableFunction/Pivot/Empty/…)  │              │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Select               │ select               │ Expr.*                                                 │ COUNT        │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Select               │ where                │ Expr.* (one edge per top-level AND conjunct)           │ COUNT        │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Select               │ group                │ Expr.*                                                 │ COUNT        │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Select               │ having               │ Expr.*                                                 │ FLAG         │
+│                      │                      │                                                        │ (present?)   │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Select               │ qualify              │ Expr.*                                                 │ FLAG         │
+│                      │                      │                                                        │ (present?)   │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│                      │                      │                                                        │ MODIFIER     │
+│ Select               │ modifier             │ Modifier.*                                             │ (type +      │
+│                      │                      │                                                        │ order)       │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ SetOp                │ left / right /       │ query node                                             │ RECURSE      │
+│                      │ children             │                                                        │              │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ SetOp                │ cte                  │ query node                                             │ RECURSE      │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ SetOp                │ modifier             │ Modifier.*                                             │ MODIFIER     │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ RecursiveCTE         │ left / right         │ query node                                             │ RECURSE      │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ RecursiveCTE         │ modifier             │ Modifier.*                                             │ MODIFIER     │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ CTENode              │ query / child        │ query node                                             │ RECURSE      │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Join                 │ left / right         │ table-ref                                              │ RECURSE      │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Join                 │ condition            │ Expr.*                                                 │ DROP         │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Subquery             │ body                 │ query node                                             │ RECURSE      │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Pivot                │ source               │ table-ref / query node                                 │ RECURSE      │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ Pivot                │ aggregate / pivot /  │ Expr.*                                                 │ DROP         │
+│                      │ unpivot              │                                                        │              │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ TableFunction        │ args                 │ Expr.*                                                 │ DROP         │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│ ExpressionList       │ values               │ Expr.*                                                 │ COUNT        │
+│ (VALUES)             │                      │                                                        │              │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│                      │                      │                                                        │ DROP         │
+│ Modifier.order/limit │ order_expr /         │ Expr.*                                                 │ (modifier is │
+│                      │ limit_val            │                                                        │  a base      │
+│                      │                      │                                                        │ case)        │
+├──────────────────────┼──────────────────────┼────────────────────────────────────────────────────────┼──────────────┤
+│                      │ children / left /    │                                                        │              │
+│ Expr.*               │ right / child / then │ Expr.* or query node                                   │ DROP (never  │
+│                      │  / else / filter /   │                                                        │ entered)     │
+│                      │ body(subquery)       │                                                        │              │
+└──────────────────────┴──────────────────────┴────────────────────────────────────────────────────────┴──────────────┘
+
+
+===================================================================================
+AST SIGNATURE
+===================================================================================
+
+KEPT = { from_table, left, right, body, source, children, cte,   # structural → recurse
+         select, where, group,                                    # counted   (child → E)
+         having, qualify,                                         # present   (child → E)
+         modifier }                                               # child → its type
+
+signature(n):
+    # ── BASE CASES ──
+    if kind(n.role) == EXPRESSION:   return E          # role + internals dropped
+    if kind(n.role) == MODIFIER:     return n.role     # keep type (order/limit), drop inside
+    # ── RECURSIVE CASE (structural) ──
+    return ( n.role,
+             tuple( (c.role, signature(c.to))
+                    for c in edges(n) if c.role in KEPT ) )
+
+
+
+
+===================================================================================
+AST TEMPLATE ANNOTATION
+===================================================================================
+
+- Input: members = the ASTs in a cluster
+- Output: an annotated template for this cluster that labels the nodes with placeholders; represented as one tree (a copy of the first candidate) where each node gets two marks:
+  - _var — does this subtree differ across candidates? (True = varies, False = same in all)
+  - _hole — is this the smallest subtree that fully contains a difference?
+- Algorithm: 
+    Walking the aligned nodes together:
+    annotate_node(nodes):          # nodes = the aligned node from every candidate
+        if all nodes identical:
+            _var = False
+            return
+
+        if role differs across nodes:              # different kind of node
+            _var = True, _hole = True
+            return
+        
+        # (same role from here on)
+
+        if any content field differs:              # a scalar field diverges
+            _var = True, _hole = True
+            return
+
+        # only edges differ → node itself is the same
+        for each edge e whose child differs:
+            recurse annotate_node on e's children
+        
+        _var = True, _hole = True
+        return
+
+
+
+===================================================================================
+AST PULL-UP REWRITE
+===================================================================================
+
+
+A block = a query node (type ∈ {SELECT_NODE, SET_OPERATION_NODE}) — a self-contained (sub)query that returns rows.  #  CTE_NODE / RECURSIVE_CTE_NODE blocks are skipped HERE: they are just wrappers whose query bodies (SELECT / SET-OP) are yielded as their own blocks
+
+- Input: a cluster = its annotated template AST, and ALL instantiated ASTs
+- Output: a list of cuts, a cut = a prefix
+- Algorithm:
+    rewrite(cluster):
+        cuts, skip = [], {}
+        for (path, N) in walk_all(annotated_templ):     # ONE pre-order DFS over EVERY node
+            handle(path, N)
+        return cuts
+
+    walk_all(node, path=[]):
+        yield (path, node)
+        for edge in node.edges:                         # descend along EVERY edge
+            walk_all(edge.to, path + [edge])
+
+    # inside(path, S) = path lies within some p ∈ S  (p is a prefix of path)
+    handle(path, N):
+
+        # ── set-op block → Rule 7 ──
+        if N.role == SetOp:
+            if inside(path, skip) or _correlated(N):  return
+            cut = try_setop_merge(N)
+            if cut:
+                record cut;  skip += {path·left, path·right}     # claim both branches
+            return
+
+        # ── select block → filter split + from/agg cut ──
+        if N.role == Select:
+            if inside(path, skip) or not is_var(N) or _correlated(N):  return
+            F = N ─from_table→ child;   deps = CTE names F reads
+            if not f_invariant(F ∪ deps):  return
+            inv = [c for c in N.where if not is_var(c)]           # → prefix
+            var = [c for c in N.where if     is_var(c)]           # → loop
+            if only N.having varies:   record cut {kind: agg,  path, inv, deps};        return
+            if worth(F, inv):          record cut {kind: from, path, inv, var, deps};   return  # worth = ftype != "BASE_TABLE" or is_cte_ref or inv_idx; extensible to better gate
+            return
+
+        # ── scalar-subquery EXPRESSION → projection pull-up ──
+        if N.role == Expr.subquery.scalar:
+            if is_var(N):                                  return   # the subquery itself varies
+            if inside(path, skip) or inside(path, {c.path for c in cuts}):  return
+                                                                    # already covered by a set-op / from / agg / outer-scalar cut
+            inner = N ─subquery→ child block
+            if inner.from_table is Empty:                  return   # constant → nothing to materialize
+            if inner reads a varying CTE:                  return
+            if _correlated(inner):                         return   # references an enclosing scope
+            record cut {kind: scalar, path, deps: CTE names inner reads}
+            return
+
+        # other node roles: nothing to record — the walk keeps descending
+
+
+
+    try_setop_merge(B)
+    1. Is this set-op mergeable at all? (early bail → None)
+        - type is UNION / INTERSECT / EXCEPT (not UNION ALL — its operator is free),
+        - both branches are plain Select blocks (no nested set-op),
+        - no SELECT *, no set-op-level WITH, no LIMIT without ORDER BY.
+    2. Do the branches vary only in their WHERE? (branch_split per branch)
+        - every hole is under the where_clause, and no non-WHERE clause reads a varying CTE,
+        - split each branch's WHERE conjuncts into invariant vs varying.
+    3. Per set-op type, which filter can be pulled out? (the correctness core)
+        - INTERSECT — pull both branches' filters and AND them above (result rows are equal in every column).
+        - EXCEPT — pull the left filter only; the right branch must be invariant (all result rows are left-origin).
+        - UNION — pull one filter only if both branches' filters are identical and reference matching output positions (rows are unmatched, so a column must sit at the same position in both).
+    4. Are the filter's columns liftable? The filter may only touch bare pass-through output columns (so, once lifted above the set-op, they still resolve), and it must contain no subquery.
+    5. Per-candidate check — it loops the cluster's raw candidate ASTs (members[idxs]) to confirm those conditions hold for every candidate (not just candidate 0), using con for column/output info.
+
+
+
+    f_invariant(F):
+        if F is a direct base-ref to a CTE:          # e.g. FROM matched
+            return that CTE's definition is invariant     # cte_var[name] == False
+        if is_var(F):                                # F has a hole (FROM {tbl}, etc.)
+            return False
+        # F is hole-free and not a direct CTE ref (a JOIN / SUBQUERY):
+        refs = all CTE names F reads (deeply)
+        return none of refs is a varying CTE         # ← this is the Bug-A fix
+    (names = the query's CTE names; cte_var = which CTEs vary — from the taint pass, transitive: a CTE varies if its def has a hole or it reads another varying CTE.)
+    Example: 
+    A:  WITH matched AS (SELECT … FROM store_sales WHERE qty > 2)
+        SELECT … FROM matched JOIN labels
+    B:  WITH matched AS (SELECT … FROM store_sales WHERE qty < 5)
+        SELECT … FROM matched JOIN labels
+    Look at F = matched JOIN labels:
+    - The JOIN's subtree — matched (a name), labels (a name), join type — is byte-identical in A and B.
+    - So annotate correctly marks F._var = False. Its text really is invariant.
+
+
+===================================================================================
+AST REWRITE EMIT
+===================================================================================
+
+What emit does
+
+find_cuts produced recipes (cuts). emit turns them into actual SQL. It returns two things:
+- prefix_sqls — one prefix query per cut. The invariant part, run once.
+- loop_sqls — one query per candidate. Each reads a prefix table instead of its original FROM.
+
+The order (important)
+
+It builds the loops first, then the prefixes. Why: while rewriting each loop it records which columns that loop reads from the prefix. Then the prefix projects only those columns (rule-2 column prune). So loops must be walked first to know the minimum.
+
+Building each loop (per candidate)
+
+For each cut, find the block B at cut["path"] and rewrite it by kind:
+
+- from-cut: replace B's from_table with a base-ref to the prefix table _pfxN; keep only the varying WHERE conjuncts (var_idx); drop the invariant ones (they're now inside the prefix).
+  - Qualified refs like a.col get flattened to a single flat column "a.col" (_reflat) — so a self-join's a.region/b.region don't collide after materialization.
+- agg-cut: point B at the prefix; replace aggregates/group-keys with prefix columns; turn HAVING into WHERE; drop GROUP BY (the prefix already grouped).
+- setop-cut: replace the whole set-op with SELECT __c0 AS orig0, … FROM _pfxN WHERE <pulled filter> plus the set-op's ORDER/LIMIT.
+
+After rewriting, it also drops any CTE that's no longer referenced.
+
+Building each prefix (per cut)
+
+- from-cut: SELECT <needed cols> FROM <F> WHERE <invariant conjuncts>, wrapped with F's dependency CTEs (deps, in cte_map order).
+  - Column prune (rule 2): with con, it runs the prefix LIMIT 0 to learn its real output columns, then projects only the union of columns the loops read. No con → SELECT *.
+- agg-cut: the grouped aggregate, one row per group (built up front by _agg_prepare).
+- setop-cut: the set-op body (branches minus their varying filters), branch outputs aliased __c0…__cn, ORDER/LIMIT stripped off (they move above, into the loop).
+
+One line
+
+emit = materialize the invariant FROM/agg/set-op once as a prefix (projecting only the columns actually needed), and rewrite each candidate's block to read that flat prefix, keeping only its varying filter.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+rewrite(cluster):
+        for (path, B) in walk_blocks(annotated_templ):
+            handle(path, B)
+
+    BLOCK_ROLES = { Select, SetOp, RecursiveCTE, CTENode }   # the query-node roles
+    walk_blocks(node, path = []):
+        if node.role ∈ BLOCK_ROLES:               # node is a BLOCK
+            yield (path, node)                     # emit (path root→node, this subtree)
+
+        for edge in node.edges:                    # descend along EVERY edge
+            walk_blocks(edge.to, path + [edge])
+    
+    handle(path, B):                      # B is a block node yielded by walk_blocks; path = edges root→B
+        # ── quick skips ──
+        if path is inside an already-claimed set-op branch:   return    # When merging a set-op (A SETOP B), it materializes the whole set-op body (both branches) as one prefix — so branches A and B are already handled. But walk_blocks is pre-order and keeps descending, so it will later yield A, B, and anything nested in them. We must not cut those a second time.
+        if _correlated(B):                                    return   # If B references an outer scope,  then once B is pulled out on its own, that outer column isn't in scope → the prefix fails to bind
+
+        # ── set-op block → Rule 7 ──
+        if B.role == SetOp:
+            cut = try_setop_merge(B)
+            if cut:
+                record cut
+                claim B's `left` and `right` branch paths          # so the walk skips them later
+            return
+
+        # ── select block → fileter/projection split and pull-up rules ──
+        F = B's child node along the `from_table` edge
+        deps = CTE names that F reads
+        if is_var(B) and f_invariant(F U deps):   # f_invariant checks whether is_var(F)==False (including CTE refs)
+            # ── split the WHERE conjunct-edges by their label (filter split) ──
+            inv = [ c for c in B's `where` conjuncts if not is_var(c) ]   # → prefix; c is a conjunct in the WHERE clause of B; so no necessarily be a node
+            var = [ c for c in B's `where` conjuncts if     is_var(c) ]   # → loop
+
+            # ── pick ONE rule, record ONE cut ──
+            if only B's `having` edge varies:                     # agg-cut, an optimozation over the from-cut (becaues smaller prefix size with agg); and this is only applicable when only the HAVING clause is varying in B
+                record cut = { kind: agg,  path, inv, deps };  return
+            if worth(F, inv):                                     # from-cut (not a bare base table): worth = ftype != "BASE_TABLE" or is_cte_ref or inv_idx; extensible for gates of join-predicate pull-up, etc.; from-cut implicitly already have some projection pull-up rules: the prefix projects a UNION of all attributes used by all queries in this cluster
+                record cut = { kind: from, path, inv, var, deps }
+            # else: nothing worth hoisting → no cut for this B
+        else: return

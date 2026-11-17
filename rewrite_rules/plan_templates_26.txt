@@ -1,0 +1,369 @@
+##############################################################################
+#  QUERY TEMPLATE  (simplified all_sales; identical shape to real 26.py)
+#  con.loop(template, candidate=[...])  -- one query per candidate
+##############################################################################
+WITH all_sales AS (
+    SELECT cd.cd_gender AS gender,
+           ss.ss_net_paid::DOUBLE AS net_paid,
+           ss.ss_quantity AS quantity,
+           i.i_category AS category,
+           i.i_current_price::DOUBLE AS current_price
+    FROM store_sales ss
+    JOIN customer_demographics cd ON cd.cd_demo_sk = ss.ss_cdemo_sk
+    JOIN item i ON i.i_item_sk = ss.ss_item_sk
+),
+binned AS (
+    SELECT gender, net_paid, ({candidate})::INTEGER AS attr
+    FROM all_sales
+    WHERE gender IN ('F','M') AND net_paid IS NOT NULL
+),
+dist AS (
+    SELECT attr,
+           100.0 * SUM(net_paid) FILTER (WHERE gender='F') /
+             (SELECT SUM(net_paid) FROM binned WHERE gender='F') AS f_pct,
+           100.0 * SUM(net_paid) FILTER (WHERE gender='M') /
+             (SELECT SUM(net_paid) FROM binned WHERE gender='M') AS m_pct
+    FROM binned GROUP BY attr
+)
+SELECT AVG(ABS(f_pct-m_pct)) AS avg_diff, COUNT(*) AS group_count FROM dist
+
+candidate = [
+    'quantity <= 24',
+    "category = 'Women'",
+    'current_price <= 5',
+    'quantity > 48',
+]
+
+==============================================================================
+PLAN TEMPLATES for 26 (SIMPLIFIED all_sales: 3-table join, 5 cols; shape = real 26)
+==============================================================================
+candidates: 4  (quantity <= 24, category = 'Women', current_price <= 5, quantity > 48)
+clusters: 1   holes: ['candidate']   (CTEs inlined)
+
+##############################################################################
+CLUSTER 0  (x4)
+##############################################################################
+
+------------------------------------------------------------------------------
+1. PER-CLUSTER PLAN TEMPLATE   (cluster_shapes.py)
+------------------------------------------------------------------------------
+PROJECTION
+    Expressions = ["avg_diff", "group_count"]
+  AGGREGATE
+      Expressions = ["avg(abs((f_pct - m_pct)))", "count_star()"]
+    PROJECTION
+        Expressions = ["#[20.0]", "#[20.1]", "#[20.2]"]
+      PROJECTION
+          Expressions = ["attr", "((CAST(100.0 AS DOUBLE) * sum(net_paid) FILTER (WHERE (gender = CAST('F' AS VARCHAR)))) / SUBQUERY)", "((CAST(100.0 AS DOUBLE) * sum(net_paid) FILTER (WHERE (gender = CAST('M' AS VARCHAR)))) / SUBQUERY)"]
+        CROSS_PRODUCT
+          CROSS_PRODUCT
+            AGGREGATE
+                Expressions = ["sum(net_paid) FILTER (WHERE (gender = CAST('F' AS VARCHAR)))", "sum(net_paid) FILTER (WHERE (gender = CAST('M' AS VARCHAR)))"]
+                Groups = ["attr"]
+              PROJECTION
+                  Expressions = ["#[54.0]", "#[54.1]", "#[54.2]"]
+                PROJECTION
+                    Expressions = {candidate}  ["gender", "net_paid", "CAST(({…})) AS INTEGER)"]
+                  FILTER
+                      Expressions = ["(gender IN (CAST('F' AS VARCHAR), CAST('M' AS VARCHAR)))", "(net_paid IS NOT NULL)"]
+                    PROJECTION
+                        Expressions = ["#[62.0]", "#[62.1]", "#[62.2]", "#[62.3]", "#[62.4]"]
+                      PROJECTION
+                          Expressions = ["gender", "CAST(ss_net_paid AS DOUBLE)", "quantity", "category", "CAST(i_current_price AS DOUBLE)"]
+                        COMPARISON_JOIN
+                            Conditions = ["ss_item_sk = i_item_sk"]
+                            Join Type = INNER
+                          COMPARISON_JOIN
+                              Conditions = ["ss_cdemo_sk = cd_demo_sk"]
+                              Join Type = INNER
+                            GET
+                                ScanColumns = ["ss_cdemo_sk", "ss_item_sk", "ss_net_paid", "ss_quantity"]
+                                Table = tpcds_real.main.store_sales
+                                Type = Sequential Scan
+                            GET
+                                ScanColumns = ["cd_demo_sk", "cd_gender"]
+                                Table = tpcds_real.main.customer_demographics
+                                Type = Sequential Scan
+                          GET
+                              ScanColumns = ["i_item_sk", "i_category", "i_current_price"]
+                              Table = tpcds_real.main.item
+                              Type = Sequential Scan
+            PROJECTION
+                Expressions = ["CASE  WHEN ((#[40.1] > 1)) THEN (\"error\"('More than one row returned by a subquery used as an expression - scalar subqueries can only return a single row.\n\nUse \"SET scalar_subquery_error_on_multiple_rows=false\" to revert to previous behavior of returning a random row.')) ELSE #[40.0] END"]
+              AGGREGATE
+                  Expressions = ["\"first\"(#[27.0])", "count_star()"]
+                PROJECTION
+                    Expressions = ["sum(net_paid)"]
+                  AGGREGATE
+                      Expressions = ["sum(net_paid)"]
+                    FILTER
+                        Expressions = ["(gender = CAST('F' AS VARCHAR))"]
+                      PROJECTION
+                          Expressions = ["#[56.0]", "#[56.1]", "#[56.2]"]
+                        PROJECTION
+                            Expressions = {candidate}  ["gender", "net_paid", "CAST(({…})) AS INTEGER)"]
+                          FILTER
+                              Expressions = ["(gender IN (CAST('F' AS VARCHAR), CAST('M' AS VARCHAR)))", "(net_paid IS NOT NULL)"]
+                            PROJECTION
+                                Expressions = ["#[66.0]", "#[66.1]", "#[66.2]", "#[66.3]", "#[66.4]"]
+                              PROJECTION
+                                  Expressions = ["gender", "CAST(ss_net_paid AS DOUBLE)", "quantity", "category", "CAST(i_current_price AS DOUBLE)"]
+                                COMPARISON_JOIN
+                                    Conditions = ["ss_item_sk = i_item_sk"]
+                                    Join Type = INNER
+                                  COMPARISON_JOIN
+                                      Conditions = ["ss_cdemo_sk = cd_demo_sk"]
+                                      Join Type = INNER
+                                    GET
+                                        ScanColumns = ["ss_cdemo_sk", "ss_item_sk", "ss_net_paid", "ss_quantity"]
+                                        Table = tpcds_real.main.store_sales
+                                        Type = Sequential Scan
+                                    GET
+                                        ScanColumns = ["cd_demo_sk", "cd_gender"]
+                                        Table = tpcds_real.main.customer_demographics
+                                        Type = Sequential Scan
+                                  GET
+                                      ScanColumns = ["i_item_sk", "i_category", "i_current_price"]
+                                      Table = tpcds_real.main.item
+                                      Type = Sequential Scan
+          PROJECTION
+              Expressions = ["CASE  WHEN ((#[43.1] > 1)) THEN (\"error\"('More than one row returned by a subquery used as an expression - scalar subqueries can only return a single row.\n\nUse \"SET scalar_subquery_error_on_multiple_rows=false\" to revert to previous behavior of returning a random row.')) ELSE #[43.0] END"]
+            AGGREGATE
+                Expressions = ["\"first\"(#[34.0])", "count_star()"]
+              PROJECTION
+                  Expressions = ["sum(net_paid)"]
+                AGGREGATE
+                    Expressions = ["sum(net_paid)"]
+                  FILTER
+                      Expressions = ["(gender = CAST('M' AS VARCHAR))"]
+                    PROJECTION
+                        Expressions = ["#[58.0]", "#[58.1]", "#[58.2]"]
+                      PROJECTION
+                          Expressions = {candidate}  ["gender", "net_paid", "CAST(({…})) AS INTEGER)"]
+                        FILTER
+                            Expressions = ["(gender IN (CAST('F' AS VARCHAR), CAST('M' AS VARCHAR)))", "(net_paid IS NOT NULL)"]
+                          PROJECTION
+                              Expressions = ["#[70.0]", "#[70.1]", "#[70.2]", "#[70.3]", "#[70.4]"]
+                            PROJECTION
+                                Expressions = ["gender", "CAST(ss_net_paid AS DOUBLE)", "quantity", "category", "CAST(i_current_price AS DOUBLE)"]
+                              COMPARISON_JOIN
+                                  Conditions = ["ss_item_sk = i_item_sk"]
+                                  Join Type = INNER
+                                COMPARISON_JOIN
+                                    Conditions = ["ss_cdemo_sk = cd_demo_sk"]
+                                    Join Type = INNER
+                                  GET
+                                      ScanColumns = ["ss_cdemo_sk", "ss_item_sk", "ss_net_paid", "ss_quantity"]
+                                      Table = tpcds_real.main.store_sales
+                                      Type = Sequential Scan
+                                  GET
+                                      ScanColumns = ["cd_demo_sk", "cd_gender"]
+                                      Table = tpcds_real.main.customer_demographics
+                                      Type = Sequential Scan
+                                GET
+                                    ScanColumns = ["i_item_sk", "i_category", "i_current_price"]
+                                    Table = tpcds_real.main.item
+                                    Type = Sequential Scan
+
+------------------------------------------------------------------------------
+2. AFTER PULL-UP   (pullup.py)   -   3 prefix subtree(s), 1 distinct  [PREFIX]=materialize once
+------------------------------------------------------------------------------
+PROJECTION
+    · avg_diff
+    · group_count
+  AGGREGATE
+      Expressions = ['avg(abs((f_pct - m_pct)))', 'count_star()']
+      Groups = 
+    PROJECTION
+        · #[20.0]
+        · #[20.1]
+        · #[20.2]
+      PROJECTION
+          · attr
+          · ((CAST(100.0 AS DOUBLE) * sum(net_paid) FILTER (WHERE (gender = CAST('F' AS VARCHAR)))) / SUBQUERY)
+          · ((CAST(100.0 AS DOUBLE) * sum(net_paid) FILTER (WHERE (gender = CAST('M' AS VARCHAR)))) / SUBQUERY)
+        CROSS_PRODUCT
+            Expressions = 
+          CROSS_PRODUCT
+              Expressions = 
+            AGGREGATE
+                Expressions = ["sum(net_paid) FILTER (WHERE (gender = CAST('F' AS VARCHAR)))", "sum(net_paid) FILTER (WHERE (gender = CAST('M' AS VARCHAR)))"]
+                Groups = ['attr']
+              PROJECTION
+                  · #[54.0]
+                  · #[54.1]
+                  · #[54.2]
+                PROJECTION
+                    · gender  (passthrough)
+                    · net_paid  (passthrough)
+                    · {candidate}
+                  PROJECTION  (invariant)  [PREFIX]
+                      · gender
+                      · net_paid
+                      · category  (passthrough)
+                      · current_price  (passthrough)
+                      · quantity  (passthrough)
+                    FILTER  (invariant)
+                        · (gender IN (CAST('F' AS VARCHAR), CAST('M' AS VARCHAR)))
+                        · (net_paid IS NOT NULL)
+                      PROJECTION  (invariant)
+                          · #[62.0]
+                          · #[62.1]
+                          · #[62.2]
+                          · #[62.3]
+                          · #[62.4]
+                        PROJECTION  (invariant)
+                            · gender
+                            · CAST(ss_net_paid AS DOUBLE)
+                            · quantity
+                            · category
+                            · CAST(i_current_price AS DOUBLE)
+                          COMPARISON_JOIN  (invariant)
+                              Conditions = ['ss_item_sk = i_item_sk']
+                              Join Type = INNER
+                            COMPARISON_JOIN  (invariant)
+                                Conditions = ['ss_cdemo_sk = cd_demo_sk']
+                                Join Type = INNER
+                              GET  (invariant)
+                                  Filters = 
+                                  ScanColumns = ['ss_cdemo_sk', 'ss_item_sk', 'ss_net_paid', 'ss_quantity']
+                                  Table = tpcds_real.main.store_sales
+                                  Type = Sequential Scan
+                              GET  (invariant)
+                                  Filters = 
+                                  ScanColumns = ['cd_demo_sk', 'cd_gender']
+                                  Table = tpcds_real.main.customer_demographics
+                                  Type = Sequential Scan
+                            GET  (invariant)
+                                Filters = 
+                                ScanColumns = ['i_item_sk', 'i_category', 'i_current_price']
+                                Table = tpcds_real.main.item
+                                Type = Sequential Scan
+            PROJECTION
+                · CASE  WHEN ((#[40.1] > 1)) THEN ("error"('More than one row returned by a subquery used as an expression - scalar subqueries can only return a single row.
+
+Use "SET scalar_subquery_error_on_multiple_rows=false" to revert to previous behavior of returning a random row.')) ELSE #[40.0] END
+              AGGREGATE
+                  Expressions = ['"first"(#[27.0])', 'count_star()']
+                  Groups = 
+                PROJECTION
+                    · sum(net_paid)
+                  AGGREGATE
+                      Expressions = ['sum(net_paid)']
+                      Groups = 
+                    FILTER
+                        · (gender = CAST('F' AS VARCHAR))
+                      PROJECTION
+                          · #[56.0]
+                          · #[56.1]
+                          · #[56.2]
+                        PROJECTION
+                            · gender  (passthrough)
+                            · net_paid  (passthrough)
+                            · {candidate}
+                          PROJECTION  (invariant)  [PREFIX]
+                              · gender
+                              · net_paid
+                              · category  (passthrough)
+                              · current_price  (passthrough)
+                              · quantity  (passthrough)
+                            FILTER  (invariant)
+                                · (gender IN (CAST('F' AS VARCHAR), CAST('M' AS VARCHAR)))
+                                · (net_paid IS NOT NULL)
+                              PROJECTION  (invariant)
+                                  · #[66.0]
+                                  · #[66.1]
+                                  · #[66.2]
+                                  · #[66.3]
+                                  · #[66.4]
+                                PROJECTION  (invariant)
+                                    · gender
+                                    · CAST(ss_net_paid AS DOUBLE)
+                                    · quantity
+                                    · category
+                                    · CAST(i_current_price AS DOUBLE)
+                                  COMPARISON_JOIN  (invariant)
+                                      Conditions = ['ss_item_sk = i_item_sk']
+                                      Join Type = INNER
+                                    COMPARISON_JOIN  (invariant)
+                                        Conditions = ['ss_cdemo_sk = cd_demo_sk']
+                                        Join Type = INNER
+                                      GET  (invariant)
+                                          Filters = 
+                                          ScanColumns = ['ss_cdemo_sk', 'ss_item_sk', 'ss_net_paid', 'ss_quantity']
+                                          Table = tpcds_real.main.store_sales
+                                          Type = Sequential Scan
+                                      GET  (invariant)
+                                          Filters = 
+                                          ScanColumns = ['cd_demo_sk', 'cd_gender']
+                                          Table = tpcds_real.main.customer_demographics
+                                          Type = Sequential Scan
+                                    GET  (invariant)
+                                        Filters = 
+                                        ScanColumns = ['i_item_sk', 'i_category', 'i_current_price']
+                                        Table = tpcds_real.main.item
+                                        Type = Sequential Scan
+          PROJECTION
+              · CASE  WHEN ((#[43.1] > 1)) THEN ("error"('More than one row returned by a subquery used as an expression - scalar subqueries can only return a single row.
+
+Use "SET scalar_subquery_error_on_multiple_rows=false" to revert to previous behavior of returning a random row.')) ELSE #[43.0] END
+            AGGREGATE
+                Expressions = ['"first"(#[34.0])', 'count_star()']
+                Groups = 
+              PROJECTION
+                  · sum(net_paid)
+                AGGREGATE
+                    Expressions = ['sum(net_paid)']
+                    Groups = 
+                  FILTER
+                      · (gender = CAST('M' AS VARCHAR))
+                    PROJECTION
+                        · #[58.0]
+                        · #[58.1]
+                        · #[58.2]
+                      PROJECTION
+                          · gender  (passthrough)
+                          · net_paid  (passthrough)
+                          · {candidate}
+                        PROJECTION  (invariant)  [PREFIX]
+                            · gender
+                            · net_paid
+                            · category  (passthrough)
+                            · current_price  (passthrough)
+                            · quantity  (passthrough)
+                          FILTER  (invariant)
+                              · (gender IN (CAST('F' AS VARCHAR), CAST('M' AS VARCHAR)))
+                              · (net_paid IS NOT NULL)
+                            PROJECTION  (invariant)
+                                · #[70.0]
+                                · #[70.1]
+                                · #[70.2]
+                                · #[70.3]
+                                · #[70.4]
+                              PROJECTION  (invariant)
+                                  · gender
+                                  · CAST(ss_net_paid AS DOUBLE)
+                                  · quantity
+                                  · category
+                                  · CAST(i_current_price AS DOUBLE)
+                                COMPARISON_JOIN  (invariant)
+                                    Conditions = ['ss_item_sk = i_item_sk']
+                                    Join Type = INNER
+                                  COMPARISON_JOIN  (invariant)
+                                      Conditions = ['ss_cdemo_sk = cd_demo_sk']
+                                      Join Type = INNER
+                                    GET  (invariant)
+                                        Filters = 
+                                        ScanColumns = ['ss_cdemo_sk', 'ss_item_sk', 'ss_net_paid', 'ss_quantity']
+                                        Table = tpcds_real.main.store_sales
+                                        Type = Sequential Scan
+                                    GET  (invariant)
+                                        Filters = 
+                                        ScanColumns = ['cd_demo_sk', 'cd_gender']
+                                        Table = tpcds_real.main.customer_demographics
+                                        Type = Sequential Scan
+                                  GET  (invariant)
+                                      Filters = 
+                                      ScanColumns = ['i_item_sk', 'i_category', 'i_current_price']
+                                      Table = tpcds_real.main.item
+                                      Type = Sequential Scan

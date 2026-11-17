@@ -1,0 +1,22 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /home/ruiying021120/ParallelAgents/test_codex_blocking_full/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 6
+  Tool steps: 8
+────────────────────────────────────────
+  End-to-End     : 17.5s
+  LLM Total      : 15.9s  (91%)
+  Tool Execution : 1.6s  (9%)
+────────────────────────────────────────
+
+`blocking_result.json`:
+
+```json
+{
+  "mode": "blocking",
+  "token": "a5f6a947",
+  "status": "proceeded_live",
+  "answer": "a5f6a947"
+}
+```
+
+It reached status `proceeded_live`.

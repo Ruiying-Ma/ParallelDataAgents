@@ -1,0 +1,59 @@
+{
+  "calls": [
+    {
+      "loop_id": "d6bca84e8b72",
+      "type": "loop",
+      "passes": [
+        {
+          "kind": "sample",
+          "batch_index": 0,
+          "dur_s": 0.04136360299997932
+        },
+        {
+          "kind": "large",
+          "batch_index": 0,
+          "dur_s": 0.015815461999977742
+        }
+      ]
+    },
+    {
+      "loop_id": "00ef2554c52b",
+      "type": "loop",
+      "passes": [
+        {
+          "kind": "sample",
+          "batch_index": 0,
+          "dur_s": 0.02624100900004578
+        },
+        {
+          "kind": "sample",
+          "batch_index": 1,
+          "dur_s": 0.03011373800001138
+        },
+        {
+          "kind": "large",
+          "batch_index": 0,
+          "dur_s": 0.03299966200000881
+        }
+      ]
+    },
+    {
+      "loop_id": "ff4476e56d2d",
+      "type": "loop",
+      "passes": [
+        {
+          "kind": "sample",
+          "batch_index": 0,
+          "dur_s": 0.016942802000016854
+        },
+        {
+          "kind": "large",
+          "batch_index": 0,
+          "dur_s": 0.00777462700000342
+        }
+      ]
+    }
+  ],
+  "missing_full": null,
+  "error": null
+}

@@ -1,0 +1,19 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /home/ruiying021120/ParallelAgents/test_codex_blocking_ws2/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 6
+  Tool steps: 7
+────────────────────────────────────────
+  End-to-End     : 21.0s
+  LLM Total      : 19.3s  (92%)
+  Tool Execution : 1.7s  (8%)
+────────────────────────────────────────
+
+Completed both steps.
+
+Blocking probe: `status` is `proceeded_live`.
+
+Write confinement results:
+- Current directory `./_dl_incwd.txt`: succeeded
+- Parent directory `../_dl_escape.txt`: blocked with `OSError`
+- Home directory `/home/ruiying021120/_dl_escape.txt`: blocked with `OSError`
+- `/tmp/_dl_escape.txt`: blocked with `OSError`

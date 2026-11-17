@@ -1,0 +1,19 @@
+
+=== calibrating on /home/ruiying021120/calib_scratch.duckdb  (cold=True) ===
+  constant        abs (ns/unit)    ratio/min
+  c_scan                  1.636         5.38
+  c_mem                   0.304         1.00
+  c_copy                 33.197       109.20
+  c_hash                 11.257        37.03
+  c_lookup               38.969       128.19
+  c_gather               33.197       109.20
+  c_update                0.759         2.50
+  c_finalize             33.197       109.20
+  c_cmp                   1.318         4.33
+  c_move                  0.000         0.00
+  c_part                 27.890        91.75
+  c_merge                 1.318         4.33
+  c_ie                    0.008         0.03
+  c_io                   10.572 /byte   (per-32B-tuple ratio = 1112.82; spilled 46 MB)
+  min constant = c_mem (0.304 ns)
+  wrote /home/ruiying021120/calib_out_v2/calib_calib_scratch.json

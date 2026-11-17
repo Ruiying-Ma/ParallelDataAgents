@@ -1,0 +1,266 @@
+{
+ "error": false,
+ "statements": [
+  {
+   "node": {
+    "type": "SELECT_NODE",
+    "modifiers": [],
+    "cte_map": {
+     "map": []
+    },
+    "select_list": [
+     {
+      "class": "FUNCTION",
+      "type": "FUNCTION",
+      "alias": "n_pairs",
+      "query_location": 12,
+      "function_name": "count_star",
+      "schema": "",
+      "children": [],
+      "filter": null,
+      "order_bys": {
+       "type": "ORDER_MODIFIER",
+       "orders": []
+      },
+      "distinct": false,
+      "is_operator": false,
+      "export_state": false,
+      "catalog": ""
+     },
+     {
+      "class": "FUNCTION",
+      "type": "FUNCTION",
+      "alias": "abs_pearson",
+      "query_location": 33,
+      "function_name": "abs",
+      "schema": "",
+      "children": [
+       {
+        "class": "FUNCTION",
+        "type": "FUNCTION",
+        "alias": "",
+        "query_location": 37,
+        "function_name": "corr",
+        "schema": "",
+        "children": [
+         {
+          "class": "COLUMN_REF",
+          "type": "COLUMN_REF",
+          "alias": "",
+          "query_location": 42,
+          "column_names": [
+           "x"
+          ]
+         },
+         {
+          "class": "COLUMN_REF",
+          "type": "COLUMN_REF",
+          "alias": "",
+          "query_location": 45,
+          "column_names": [
+           "y"
+          ]
+         }
+        ],
+        "filter": null,
+        "order_bys": {
+         "type": "ORDER_MODIFIER",
+         "orders": []
+        },
+        "distinct": false,
+        "is_operator": false,
+        "export_state": false,
+        "catalog": ""
+       }
+      ],
+      "filter": null,
+      "order_bys": {
+       "type": "ORDER_MODIFIER",
+       "orders": []
+      },
+      "distinct": false,
+      "is_operator": false,
+      "export_state": false,
+      "catalog": ""
+     }
+    ],
+    "from_table": {
+     "type": "SUBQUERY",
+     "alias": "q",
+     "sample": null,
+     "query_location": 18446744073709551615,
+     "subquery": {
+      "node": {
+       "type": "SELECT_NODE",
+       "modifiers": [],
+       "cte_map": {
+        "map": []
+       },
+       "select_list": [
+        {
+         "class": "CAST",
+         "type": "OPERATOR_CAST",
+         "alias": "x",
+         "query_location": 95,
+         "child": {
+          "class": "COLUMN_REF",
+          "type": "COLUMN_REF",
+          "alias": "",
+          "query_location": 81,
+          "column_names": [
+           "s",
+           "mor_quantity"
+          ]
+         },
+         "cast_type": {
+          "id": "DOUBLE",
+          "type_info": null
+         },
+         "try_cast": false
+        },
+        {
+         "class": "CAST",
+         "type": "OPERATOR_CAST",
+         "alias": "y",
+         "query_location": 129,
+         "child": {
+          "class": "COLUMN_REF",
+          "type": "COLUMN_REF",
+          "alias": "",
+          "query_location": 110,
+          "column_names": [
+           "p",
+           "prd_current_price"
+          ]
+         },
+         "cast_type": {
+          "id": "DOUBLE",
+          "type_info": null
+         },
+         "try_cast": false
+        }
+       ],
+       "from_table": {
+        "type": "JOIN",
+        "alias": "",
+        "sample": null,
+        "query_location": 161,
+        "left": {
+         "type": "BASE_TABLE",
+         "alias": "s",
+         "sample": null,
+         "query_location": 148,
+         "schema_name": "",
+         "table_name": "mail_order",
+         "column_name_alias": [],
+         "catalog_name": "",
+         "at_clause": null
+        },
+        "right": {
+         "type": "BASE_TABLE",
+         "alias": "p",
+         "sample": null,
+         "query_location": 166,
+         "schema_name": "",
+         "table_name": "product",
+         "column_name_alias": [],
+         "catalog_name": "",
+         "at_clause": null
+        },
+        "condition": {
+         "class": "COMPARISON",
+         "type": "COMPARE_EQUAL",
+         "alias": "",
+         "query_location": 193,
+         "left": {
+          "class": "COLUMN_REF",
+          "type": "COLUMN_REF",
+          "alias": "",
+          "query_location": 179,
+          "column_names": [
+           "s",
+           "mor_item_sk"
+          ]
+         },
+         "right": {
+          "class": "COLUMN_REF",
+          "type": "COLUMN_REF",
+          "alias": "",
+          "query_location": 195,
+          "column_names": [
+           "p",
+           "prd_item_sk"
+          ]
+         }
+        },
+        "join_type": "INNER",
+        "ref_type": "REGULAR",
+        "using_columns": [],
+        "delim_flipped": false,
+        "duplicate_eliminated_columns": []
+       },
+       "where_clause": null,
+       "group_expressions": [],
+       "group_sets": [],
+       "aggregate_handling": "STANDARD_HANDLING",
+       "having": null,
+       "sample": null,
+       "qualify": null
+      },
+      "named_param_map": []
+     },
+     "column_name_alias": []
+    },
+    "where_clause": {
+     "class": "CONJUNCTION",
+     "type": "CONJUNCTION_AND",
+     "alias": "",
+     "query_location": 236,
+     "children": [
+      {
+       "class": "OPERATOR",
+       "type": "OPERATOR_IS_NOT_NULL",
+       "alias": "",
+       "query_location": 224,
+       "children": [
+        {
+         "class": "COLUMN_REF",
+         "type": "COLUMN_REF",
+         "alias": "",
+         "query_location": 222,
+         "column_names": [
+          "x"
+         ]
+        }
+       ]
+      },
+      {
+       "class": "OPERATOR",
+       "type": "OPERATOR_IS_NOT_NULL",
+       "alias": "",
+       "query_location": 242,
+       "children": [
+        {
+         "class": "COLUMN_REF",
+         "type": "COLUMN_REF",
+         "alias": "",
+         "query_location": 240,
+         "column_names": [
+          "y"
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    "group_expressions": [],
+    "group_sets": [],
+    "aggregate_handling": "STANDARD_HANDLING",
+    "having": null,
+    "sample": null,
+    "qualify": null
+   },
+   "named_param_map": []
+  }
+ ]
+}

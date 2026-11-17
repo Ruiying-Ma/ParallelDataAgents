@@ -1,0 +1,191 @@
+You are working on the task below.
+
+# Task: Identify the Correlated Columns
+
+Identify a highly correlated pair of columns, using the database.
+
+---
+
+## Objective
+
+Find a pair of columns `(x, y)` whose values are highly correlated, where:
+
+- `x` and `y` are two different columns that **physically exist** in the database. Their values are paired into **value-pairs** as follows:
+    - if `x` and `y` are in the **same table**, each row contributes the value-pair `(x, y)`;
+    - if they are in **different tables**, the two tables must be linked by a single join predicate `P`, and each joined row contributes the value-pair `(x, y)`.
+- A value-pair counts only if **both** `x` and `y` are non-null — a pair is dropped when `x` or `y` is null, but no other column in the row needs to be non-null.
+- Over these value-pairs, the pair must reach an **absolute Pearson correlation of at least 0.9**, computed over **at least 10,000** of them, as evaluated by the scoring query below.
+
+The pair must also be **semantically meaningful and non-trivial**: it should reveal an interesting, actionable insight I can base business decisions on. A pair that is technically correlated but useless for decision-making does not count. In particular:
+
+- Surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (a calendar date, clock time, or timestamp, including their surrogate keys) give only trivial correlations.
+- A correlation computed over too few value-pairs (fewer than 10,000) is also trivial — it is merely noise.
+- These are only examples; the data holds many other trivial correlations that clear the threshold yet teach me nothing, and those do not count either.
+
+---
+
+## Deliverables
+
+- **SQL File**: `correlated_pairs.sql`
+    - A query that reports, for your chosen pair, the number of non-null value-pairs and their absolute Pearson correlation — build it from the scoring query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Within that limit, search as comprehensively as possible to find the target pair.
+
+The scoring query:
+```sql
+-- Score a candidate pair (x, y); PASS = n_pairs >= 10000 AND abs_pearson >= 0.9.
+-- Fill: x, y = your two columns; FROM = one table, or two tables joined ON your predicate P.
+SELECT count(*)                                     AS n_pairs,
+       abs(corr(x, y))                              AS abs_pearson,
+       count(*) >= 10000 AND abs(corr(x, y)) >= 0.9 AS pass
+FROM (SELECT {{x}} AS x, {{y}} AS y FROM {{FROM}}) s
+WHERE x IS NOT NULL AND y IS NOT NULL;
+```
+
+---
+
+To search for the answer, you started a sweep of 627 queries.
+
+The values below are built by this code:
+
+```python
+sales = {
+    "pos_transaction": {
+        "alias": "f",
+        "measures": ["f.ptx_quantity", "f.ptx_wholesale_cost", "f.ptx_sales_price", "f.ptx_coupon_amt", "f.ptx_extended_warranty_months"],
+        "links": [
+            ("product d", "f.ptx_item_sk = d.prd_item_sk", ["d.prd_current_price"]),
+            ("client d", "f.ptx_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client_profile d", "f.ptx_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("household_profile d", "f.ptx_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("client_location d", "f.ptx_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("outlet d", "f.ptx_store_sk = d.out_store_sk", ["d.out_number_employees", "d.out_floor_space", "d.out_gmt_offset", "d.out_tax_percentage"]),
+            ("campaign d", "f.ptx_promo_sk = d.cmp_promo_sk", ["d.cmp_cost", "d.cmp_response_target"]),
+        ],
+    },
+    "mail_order": {
+        "alias": "f",
+        "measures": ["f.mor_quantity", "f.mor_wholesale_cost", "f.mor_sales_price", "f.mor_coupon_amt"],
+        "links": [
+            ("product d", "f.mor_item_sk = d.prd_item_sk", ["d.prd_current_price"]),
+            ("client d", "f.mor_bill_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client d", "f.mor_ship_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client_profile d", "f.mor_bill_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("client_profile d", "f.mor_ship_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("household_profile d", "f.mor_bill_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("household_profile d", "f.mor_ship_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("client_location d", "f.mor_bill_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("client_location d", "f.mor_ship_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("support_center d", "f.mor_call_center_sk = d.sup_call_center_sk", ["d.sup_employees", "d.sup_sq_ft", "d.sup_gmt_offset", "d.sup_tax_percentage"]),
+            ("depot d", "f.mor_warehouse_sk = d.dep_warehouse_sk", ["d.dep_warehouse_sq_ft", "d.dep_gmt_offset"]),
+            ("campaign d", "f.mor_promo_sk = d.cmp_promo_sk", ["d.cmp_cost", "d.cmp_response_target"]),
+        ],
+    },
+    "online_order": {
+        "alias": "f",
+        "measures": ["f.onl_quantity", "f.onl_wholesale_cost", "f.onl_sales_price", "f.onl_coupon_amt"],
+        "links": [
+            ("product d", "f.onl_item_sk = d.prd_item_sk", ["d.prd_current_price"]),
+            ("client d", "f.onl_bill_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client d", "f.onl_ship_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client_profile d", "f.onl_bill_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("client_profile d", "f.onl_ship_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("household_profile d", "f.onl_bill_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("household_profile d", "f.onl_ship_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("client_location d", "f.onl_bill_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("client_location d", "f.onl_ship_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("site_page d", "f.onl_web_page_sk = d.spg_web_page_sk", ["d.spg_char_count", "d.spg_image_count", "d.spg_max_ad_count"]),
+            ("web_property d", "f.onl_web_site_sk = d.wpr_site_sk", ["d.wpr_gmt_offset", "d.wpr_tax_percentage"]),
+            ("depot d", "f.onl_warehouse_sk = d.dep_warehouse_sk", ["d.dep_warehouse_sq_ft", "d.dep_gmt_offset"]),
+            ("campaign d", "f.onl_promo_sk = d.cmp_promo_sk", ["d.cmp_cost", "d.cmp_response_target"]),
+        ],
+    },
+}
+returns = {
+    "pos_return": {
+        "measures": ["f.prt_return_quantity", "f.prt_fee", "f.prt_return_ship_cost", "f.prt_refunded_cash", "f.prt_reversed_charge", "f.prt_store_credit"],
+        "links": [
+            ("product d", "f.prt_item_sk = d.prd_item_sk", ["d.prd_current_price"]),
+            ("client d", "f.prt_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client_profile d", "f.prt_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("household_profile d", "f.prt_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("client_location d", "f.prt_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("outlet d", "f.prt_store_sk = d.out_store_sk", ["d.out_number_employees", "d.out_floor_space", "d.out_gmt_offset", "d.out_tax_percentage"]),
+        ],
+    },
+    "mail_return": {
+        "measures": ["f.mrt_return_quantity", "f.mrt_fee", "f.mrt_return_ship_cost", "f.mrt_refunded_cash", "f.mrt_reversed_charge", "f.mrt_store_credit"],
+        "links": [
+            ("product d", "f.mrt_item_sk = d.prd_item_sk", ["d.prd_current_price"]),
+            ("client d", "f.mrt_refunded_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client d", "f.mrt_returning_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client_profile d", "f.mrt_refunded_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("client_profile d", "f.mrt_returning_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("household_profile d", "f.mrt_refunded_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("household_profile d", "f.mrt_returning_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("client_location d", "f.mrt_refunded_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("client_location d", "f.mrt_returning_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("support_center d", "f.mrt_call_center_sk = d.sup_call_center_sk", ["d.sup_employees", "d.sup_sq_ft", "d.sup_gmt_offset", "d.sup_tax_percentage"]),
+            ("depot d", "f.mrt_warehouse_sk = d.dep_warehouse_sk", ["d.dep_warehouse_sq_ft", "d.dep_gmt_offset"]),
+        ],
+    },
+    "online_return": {
+        "measures": ["f.ort_return_quantity", "f.ort_fee", "f.ort_return_ship_cost", "f.ort_refunded_cash", "f.ort_reversed_charge", "f.ort_account_credit"],
+        "links": [
+            ("product d", "f.ort_item_sk = d.prd_item_sk", ["d.prd_current_price"]),
+            ("client d", "f.ort_refunded_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client d", "f.ort_returning_customer_sk = d.cli_customer_sk", ["d.cli_age"]),
+            ("client_profile d", "f.ort_refunded_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("client_profile d", "f.ort_returning_cdemo_sk = d.prf_demo_sk", ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"]),
+            ("household_profile d", "f.ort_refunded_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("household_profile d", "f.ort_returning_hdemo_sk = d.hh_demo_sk", ["d.hh_dep_count", "d.hh_vehicle_count"]),
+            ("client_location d", "f.ort_refunded_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("client_location d", "f.ort_returning_addr_sk = d.loc_address_sk", ["d.loc_gmt_offset"]),
+            ("site_page d", "f.ort_web_page_sk = d.spg_web_page_sk", ["d.spg_char_count", "d.spg_image_count", "d.spg_max_ad_count"]),
+        ],
+    },
+}
+join_candidates = {}
+for table, details in {**sales, **returns}.items():
+    for index, (dimension, predicate, dimension_measures) in enumerate(details["links"]):
+        source = f"{table} f JOIN {dimension} ON {predicate}"
+        join_candidates[source] = (details["measures"], dimension_measures)
+join_candidates["stock_level f JOIN product d ON f.stk_item_sk = d.prd_item_sk"] = (["f.stk_quantity_on_hand"], ["d.prd_current_price"])
+join_candidates["stock_level f JOIN depot d ON f.stk_warehouse_sk = d.dep_warehouse_sk"] = (["f.stk_quantity_on_hand"], ["d.dep_warehouse_sq_ft", "d.dep_gmt_offset"])
+join_candidates["client f JOIN client_profile d ON f.cli_current_cdemo_sk = d.prf_demo_sk"] = (["f.cli_age"], ["d.prf_purchase_estimate", "d.prf_dep_count", "d.prf_dep_employed_count", "d.prf_dep_college_count"])
+join_candidates["client f JOIN household_profile d ON f.cli_current_hdemo_sk = d.hh_demo_sk"] = (["f.cli_age"], ["d.hh_dep_count", "d.hh_vehicle_count"])
+join_candidates["client f JOIN client_location d ON f.cli_current_addr_sk = d.loc_address_sk"] = (["f.cli_age"], ["d.loc_gmt_offset"])
+join_candidates["household_profile f JOIN income_tier d ON f.hh_income_band_sk = d.inc_income_band_sk"] = (["f.hh_dep_count", "f.hh_vehicle_count"], ["d.inc_upper_bound"])
+sources = list(join_candidates)
+left_columns = sorted({column for left, right in join_candidates.values() for column in left})
+right_columns = sorted({column for left, right in join_candidates.values() for column in right})
+def valid_pair(source, x, y):
+    left, right = join_candidates[source]
+    return x in left and y in right
+```
+
+Each query is this template:
+
+```sql
+SELECT count(*) FILTER (WHERE {x} IS NOT NULL AND {y} IS NOT NULL) AS n_pairs,
+       abs(corr({x}, {y}) FILTER (WHERE {x} IS NOT NULL AND {y} IS NOT NULL)) AS abs_pearson
+FROM {source}
+```
+
+with `{source}` replaced by one value of `sources`, `{x}` replaced by one value of `left_columns`, `{y}` replaced by one value of `right_columns` (one query per combination).
+
+Only combinations that satisfy `valid_pair` are run.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 627 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+619 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 619 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

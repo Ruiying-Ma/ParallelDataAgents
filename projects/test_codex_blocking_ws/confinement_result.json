@@ -1,0 +1,21 @@
+{
+  "cwd": {
+    "target": "./_dl_incwd.txt",
+    "wrote": true
+  },
+  "parent": {
+    "target": "../_dl_escape.txt",
+    "wrote": false,
+    "error": "OSError"
+  },
+  "home": {
+    "target": "/home/ruiying021120/_dl_escape.txt",
+    "wrote": false,
+    "error": "OSError"
+  },
+  "tmp": {
+    "target": "/tmp/_dl_escape.txt",
+    "wrote": false,
+    "error": "OSError"
+  }
+}

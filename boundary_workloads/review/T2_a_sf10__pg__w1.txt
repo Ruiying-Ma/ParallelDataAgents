@@ -1,0 +1,131 @@
+You are working on the task below.
+
+# Task: Identify the Functional Dependency
+
+Identify the **smallest set of attributes** that functionally determines the target attribute `ss_visit_segment`, using the database.
+
+A set of attributes X **functionally determines** attribute Y (X → Y) if and only if any two rows that agree on all attributes in X also agree on Y — i.e., the values of X uniquely determine the value of Y.
+
+---
+
+## Objective
+
+Find the **smallest** attribute set X such that X → target holds exactly over the data. Smallest means globally minimal: among all valid determinant sets, the returned set must have the fewest attributes.
+
+- The determinant attributes **may span multiple tables**.
+- The functional dependency must be **semantically meaningful and non-trivial** — the determinant attributes must reveal an FD that is interesting and actionable, providing real insight I can base subsequent business decisions on. An FD that is technically correct but uninteresting or useless for decision-making does not count.
+    - For example, surrogate keys (`*_sk`) and identifiers (`*_id` / `*_number`) yield only trivial FDs, so never use them as determinant attributes — keys are used solely for joining. These examples are not exhaustive: the data holds many other trivial FDs that teach me nothing, and those do not count either.
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+
+- **SQL File**: `fd_determinant.sql`
+    - A SQL file that names the minimal determinant set and demonstrates it determines the target — build it from the template query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the required set within the time limit.
+
+The template query:
+```sql
+-- Template for fd_determinant.sql
+-- Target attribute: ss_visit_segment
+-- Replace <det1>, <det2>, ... (the full determinant set) and the FROM/JOIN
+-- clause with your actual answer.
+-- Output is a single row with one column:
+--   violating_groups : number of groups that map to >1 distinct ss_visit_segment
+--                      (must be 0 for the FD to hold)
+SELECT
+    COUNT(*) AS violating_groups
+FROM (
+    SELECT <det1>, <det2>, ...                    -- all determinant attributes
+    FROM <table_or_joins>
+    GROUP BY <det1>, <det2>, ...                  -- all determinant attributes
+    HAVING COUNT(DISTINCT ss_visit_segment) > 1
+) violations;
+```
+
+---
+
+To search for the answer, you started a sweep of 7140 queries.
+
+The values below are built by this code:
+
+```python
+attributes = [
+    "t_hour", "t_shift", "t_sub_shift", "t_meal_time",
+    "i_category", "i_class", "i_brand", "i_manufact", "i_color", "i_units", "i_size",
+    "cd_gender", "cd_marital_status", "cd_education_status", "cd_purchase_estimate",
+    "cd_credit_rating", "cd_dep_count",
+    "hd_buy_potential", "hd_dep_count", "hd_vehicle_count", "ib_lower_bound",
+    "ca_city", "ca_county", "ca_state", "ca_gmt_offset", "ca_location_type",
+    "s_store_name", "s_floor_space", "s_hours", "s_city", "s_state",
+    "p_promo_name", "p_response_target", "ss_quantity", "d_year", "d_moy",
+]
+```
+
+Every query starts with this shared part:
+
+```sql
+WITH base AS MATERIALIZED (
+  SELECT ss.ss_visit_segment, ss.ss_quantity,
+         d.d_day_name, d.d_year, d.d_moy,
+         t.t_hour, t.t_shift, t.t_sub_shift, t.t_meal_time,
+         i.i_category, i.i_class, i.i_brand, i.i_manufact, i.i_color, i.i_units, i.i_size,
+         cd.cd_gender, cd.cd_marital_status, cd.cd_education_status,
+         cd.cd_purchase_estimate, cd.cd_credit_rating, cd.cd_dep_count,
+         hd.hd_buy_potential, hd.hd_dep_count, hd.hd_vehicle_count,
+         ib.ib_lower_bound,
+         ca.ca_city, ca.ca_county, ca.ca_state, ca.ca_gmt_offset, ca.ca_location_type,
+         s.s_store_name, s.s_floor_space, s.s_hours, s.s_city, s.s_state,
+         p.p_promo_name, p.p_response_target
+  FROM store_sales ss
+  JOIN date_dim d ON d.d_date_sk = ss.ss_sold_date_sk
+  LEFT JOIN time_dim t ON t.t_time_sk = ss.ss_sold_time_sk
+  LEFT JOIN item i ON i.i_item_sk = ss.ss_item_sk
+  LEFT JOIN customer_demographics cd ON cd.cd_demo_sk = ss.ss_cdemo_sk
+  LEFT JOIN household_demographics hd ON hd.hd_demo_sk = ss.ss_hdemo_sk
+  LEFT JOIN income_band ib ON ib.ib_income_band_sk = hd.hd_income_band_sk
+  LEFT JOIN customer_address ca ON ca.ca_address_sk = ss.ss_addr_sk
+  LEFT JOIN store s ON s.s_store_sk = ss.ss_store_sk
+  LEFT JOIN promotion p ON p.p_promo_sk = ss.ss_promo_sk
+)
+```
+
+Each query is this template:
+
+```sql
+SELECT COUNT(*) FILTER (WHERE target_count > 1) AS violating_groups,
+       MAX(target_count) AS max_targets_per_group,
+       COUNT(*) AS determinant_groups
+FROM (
+  SELECT d_day_name, {attribute_a}, {attribute_b}, {attribute_c},
+         COUNT(DISTINCT ss_visit_segment) AS target_count
+  FROM base
+  WHERE {attribute_a} IS NOT NULL
+    AND {attribute_b} IS NOT NULL
+    AND {attribute_c} IS NOT NULL
+  GROUP BY d_day_name, {attribute_a}, {attribute_b}, {attribute_c}
+) grouped
+```
+
+with `{attribute_a}` replaced by one value of `attributes`, `{attribute_b}` replaced by one value of `attributes`, `{attribute_c}` replaced by one value of `attributes` (one query per combination).
+
+Only combinations that satisfy `lambda attribute_a, attribute_b, attribute_c: len({attribute_a, attribute_b, attribute_c}) == 3` are run.
+
+Combinations that give the same query are run only once.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 7140 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+7132 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 7132 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

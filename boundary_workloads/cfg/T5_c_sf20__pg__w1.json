@@ -1,0 +1,23 @@
+{
+ "wid": "T5_c_sf20__pg__w1",
+ "engine": "pg",
+ "jobs": 5,
+ "worker": "w5",
+ "vm": "parallel-worker-5-trend-diagnosis",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T5_c_sf20__pg__w1",
+ "wdir": "/home/ruiying021120/bw/data/T5_c_sf20__pg__w1",
+ "pg_options": "-c work_mem=192MB -c max_parallel_workers_per_gather=2",
+ "pg_prefix": "trend_diagnosis_a_cn",
+ "env": {
+  "PGHOST": "localhost",
+  "PGPORT": "5433",
+  "PGUSER": "duckloop",
+  "PGPASSFILE": "/home/ruiying021120/pg_cache/.pgpass_duckloop",
+  "DUCKLOOP_PG_SMALL": "trend_diagnosis_a_cn_sf20_s1,trend_diagnosis_a_cn_sf20_s2,trend_diagnosis_a_cn_sf20_s3,trend_diagnosis_a_cn_sf20_s4,trend_diagnosis_a_cn_sf20_s5",
+  "DUCKLOOP_PG_LARGE": "trend_diagnosis_a_cn_sf20_l1,trend_diagnosis_a_cn_sf20_l2,trend_diagnosis_a_cn_sf20_l3,trend_diagnosis_a_cn_sf20_l4,trend_diagnosis_a_cn_sf20_l5",
+  "DUCKLOOP_PG_FULL": "trend_diagnosis_a_cn_sf20_full",
+  "DUCKLOOP_PG_SIDECAR_DIR": "/home/ruiying021120/pg_cache/trend_diagnosis_a_c/sf20",
+  "DUCKLOOP_PG_SUBSAMPLE": "500000,1000000",
+  "DUCKLOOP_ROW_CAP": 100
+ }
+}

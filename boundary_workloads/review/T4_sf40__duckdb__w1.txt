@@ -1,0 +1,128 @@
+You are working on the task below.
+
+# Task: Discover the Pattern That Identifies Habitual Returners
+
+Identify the buying and returning pattern of customers labelled as habitual returners in the database. The database contains a `habitual_returner` column (1 = habitual returner, 0 = not) that you should use as ground truth.
+
+---
+
+## Objective
+
+- A **pattern** is a chain of buying and returning activities (a join path over activity tables) that a customer went through in **strict date order**; a customer matches it if their history contains the chain. Each consecutive pair of tables is linked by just two predicates: the earlier event falls on a strictly earlier date than the later one , plus **one equivalence predicate** (`col1 = col2`) that connects them. The search is over which activity tables to chain, in what date order, and which equivalence key joins each pair.
+- The pattern should reveal a **semantically meaningful** buying and returning behaviour shared among all habitual returners (100% coverage) but absent in non-habitual returners (100% purity).
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+- **SQL File**: `pattern.sql`
+    - A single SQL query that reveals the discovered pattern and caculates the pattern's coverage and purity. Build it from the template query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the required pattern within the time limit.
+
+The template query:
+```sql
+-- Template: coverage & purity of a pattern
+--
+--   coverage = matched habitual returners / all habitual returners   (recall)
+--   purity   = matched habitual returners / all matched customers     (precision)
+--
+-- A valid pattern reaches coverage = 1.0 AND purity = 1.0.
+
+WITH matched AS (
+    -- Your pattern: the customers whose history contains the chain.
+    -- SELECT DISTINCT the customer, and link each consecutive pair of activity
+    -- tables by EXACTLY two predicates:
+    --   * one equivalence key   e1.<key> = e2.<key>
+    --   * strict date order     e1.<earlier_date> < e2.<later_date>
+    SELECT DISTINCT e1.<customer_col> AS customer_sk
+    FROM <activity_table_1> e1
+    JOIN <activity_table_2> e2
+      ON e1.<join_key>     = e2.<join_key>
+     AND e1.<earlier_date> < e2.<later_date>
+    ...
+)
+SELECT
+    count(*) FILTER (WHERE l.habitual_returner = 1)::DOUBLE
+        / (SELECT count(*) FROM habitual_returner_labels WHERE habitual_returner = 1)
+        AS coverage,
+    avg(l.habitual_returner)::DOUBLE
+        AS purity
+FROM matched m
+JOIN habitual_returner_labels l USING (customer_sk)
+```
+
+---
+
+To search for the answer, you started a sweep of 1458 queries.
+
+The values below are built by this code:
+
+```python
+prefix = """
+WITH events AS (
+    SELECT 1 activity, ss_customer_sk customer_sk, ss_sold_date_sk event_date,
+           ss_item_sk item_sk, ss_hdemo_sk hdemo_sk FROM store_sales
+    UNION ALL
+    SELECT 2, sr_customer_sk, sr_returned_date_sk, sr_item_sk, sr_hdemo_sk FROM store_returns
+    UNION ALL
+    SELECT 3, cs_bill_customer_sk, cs_sold_date_sk, cs_item_sk, cs_bill_hdemo_sk FROM catalog_sales
+    UNION ALL
+    SELECT 4, cr_refunded_customer_sk, cr_returned_date_sk, cr_item_sk, cr_refunded_hdemo_sk FROM catalog_returns
+    UNION ALL
+    SELECT 5, ws_bill_customer_sk, ws_sold_date_sk, ws_item_sk, ws_bill_hdemo_sk FROM web_sales
+    UNION ALL
+    SELECT 6, wr_refunded_customer_sk, wr_returned_date_sk, wr_item_sk, wr_refunded_hdemo_sk FROM web_returns
+)
+"""
+template = """
+WITH matched AS (
+    SELECT DISTINCT e1.customer_sk
+    FROM events e1
+    JOIN events e2
+      ON e1.{key_1} = e2.{key_1}
+     AND e1.event_date < e2.event_date
+    JOIN events e3
+      ON e2.{key_2} = e3.{key_2}
+     AND e2.event_date < e3.event_date
+    WHERE e1.activity = {activity_1}
+      AND e2.activity = {activity_2}
+      AND e3.activity = {activity_3}
+)
+SELECT
+    count(*) FILTER (WHERE l.habitual_returner = 0) AS false_positives,
+    (SELECT count(*) FROM habitual_returner_labels WHERE habitual_returner = 1)
+      - count(*) FILTER (WHERE l.habitual_returner = 1) AS false_negatives,
+    count(*) FILTER (WHERE l.habitual_returner = 1)::DOUBLE
+      / (SELECT count(*) FROM habitual_returner_labels WHERE habitual_returner = 1) AS coverage,
+    avg(l.habitual_returner)::DOUBLE AS purity
+FROM matched m
+JOIN habitual_returner_labels l USING (customer_sk)
+"""
+sales = {1, 3, 5}
+returns = {2, 4, 6}
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is the template `template` (defined above), with `{activity_1}` replaced by one value of `[1, 2, 3, 4, 5, 6]`, `{activity_2}` replaced by one value of `[1, 2, 3, 4, 5, 6]`, `{activity_3}` replaced by one value of `[1, 2, 3, 4, 5, 6]`, `{key_1}` replaced by one value of `["customer_sk", "hdemo_sk", "item_sk"]`, `{key_2}` replaced by one value of `["customer_sk", "hdemo_sk", "item_sk"]` (one query per combination).
+
+Only combinations that satisfy `lambda activity_1, activity_2, activity_3, key_1, key_2: (
+        bool({activity_1, activity_2, activity_3} & sales)
+        and bool({activity_1, activity_2, activity_3} & returns)
+    )` are run.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 1458 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+1450 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 1450 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

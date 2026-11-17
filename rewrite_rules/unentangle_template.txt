@@ -1,0 +1,311 @@
+================================================================================
+UNENTANGLE TEMPLATE -- FIXED FRAMEWORK
+(companion to untangle_template.py; DuckDB unoptimized-plan MQO pull-up)
+================================================================================
+
+GOAL
+----
+Given a duckloop sweep -- a template string with placeholders {h} and, per hole,
+a list of candidate substitution strings -- partition it into ATOMIC TEMPLATES
+such that: every instantiated query produced from one atomic template has the
+SAME unoptimized logical plan SHAPE (= operator type + children types, recursively).
+Then within each atomic template the holes are ATOMIC (each contributes a fixed
+op-structure), so the sweep can be pulled up / prefix-materialized per group.
+
+
+================================================================================
+PART 1. ATOM
+================================================================================
+An atom = (atom_sig, values):
+  - atom_sig : a symbol classifying what this piece contributes to the op-tree.
+  - values   : the concrete substrings that instantiate this piece across candidates
+               (empty/constant for some atom_sigs; see "constant vs varying").
+
+--------------------------------------------------------------------------------
+1.1  atom_sig CATALOG (the FIXED, complete set)
+--------------------------------------------------------------------------------
+CLOSED vocabulary:
+
+  (A) Operator / clause keywords  -- the 25 in STRUCT_KW (uppercased):
+        SELECT FROM JOIN WHERE GROUP HAVING UNION EXCEPT INTERSECT
+        WITH ORDER LIMIT QUALIFY WINDOW USING ON CROSS NATURAL LATERAL
+        OVER DISTINCT VALUES TABLE PIVOT UNPIVOT
+
+  (B) Delimiters (subquery + relation structure):
+        (            -- start of a recursed subquery
+        )            -- end   of a recursed subquery
+        ,            -- comma between relations in a FROM list
+
+  (C) Relation atoms:
+        T            -- a base-table / non-expandable relation reference   (code token: "ID")
+        T:<name>     -- a view / table-macro / table-function reference     (code token: "REL:<name>")
+                        (<name> lowercased; OPEN-ended: one per catalog name)
+
+  (D) Expression atoms:
+        EXPR         -- a maximal scalar run (no aggregate/window call)
+        AGG_EXPR     -- a scalar run that contains an aggregate OR window call
+
+  (E) Bare-callee atom (hole is JUST a function name; the call "()" is in the template):
+        FN:aggregate | FN:window | FN:macro | FN:table_macro
+
+  (F) *** FIX -- subquery-TYPE atoms (see Part 5, gap #1) ***
+        SUBQ:scalar  -- a scalar subquery in an expression position:  x = (SELECT ...)
+        SUBQ:exists  -- EXISTS (SELECT ...)
+        SUBQ:in      -- x IN (SELECT ...)
+        SUBQ:any_all -- x = ANY/ALL (SELECT ...)
+      These are REQUIRED to distinguish subquery kinds that otherwise collide.
+      Same class (operator-inducing keyword not in STRUCT_KW): TABLESAMPLE (-> SAMPLE op).
+
+--------------------------------------------------------------------------------
+1.2  the |COR suffix (correlation)
+--------------------------------------------------------------------------------
+A value is CORRELATED if it references an OUTER relation (a relation bound by an
+enclosing query block), because a correlated subquery decorrelates into
+DELIM_JOIN / DELIM_GET -> a different op-tree.
+
+  - |COR may attach ONLY to the scalar-run atoms  EXPR  and  AGG_EXPR
+    (they are the atoms that can hold an outward column reference).
+    (Edge: a LATERAL table function T:<name>(outer.col) can also be correlated.)
+  - |COR NEVER attaches to STRUCT_KW / T / T:<name> / delimiters.
+  - The condition is CORRELATION-CONSISTENCY, not emptiness: a |COR atom MAY vary
+    freely as long as ALL its values are correlated (to the same scope). Even the
+    NUMBER of correlated columns may vary -- the decorrelated tree shape is the same.
+    [verified: 1-col, 2-col correlated EXISTS-predicates all give
+       ...DELIM_JOIN[GET, ...[CROSS_PRODUCT[GET,DELIM_GET]]] ]
+
+--------------------------------------------------------------------------------
+1.3  CONSTANT atoms vs VARYING atoms
+--------------------------------------------------------------------------------
+CONSTANT (values must NOT vary -- the atom_sig fully fixes the text; varying them
+          would change the plan shape):
+    - every STRUCT_KW atom              (a keyword is its own literal)
+    - every T:<name> atom               (a different view/macro name expands differently)
+    - every delimiter  ( ) ,
+    - every SUBQ:<kind> marker          (a different subquery kind => different plan)
+
+VARYING (values may differ across candidates WITHOUT changing the plan shape):
+    - T        (base-table names differ; all become a GET leaf)
+    - EXPR     (any scalar run; all live inside the same operator's expression list)
+    - AGG_EXPR (any aggregate/window run; all induce the same AGGREGATE/WINDOW node)
+    - FN:<cat> (any callee name of the same category)
+    - EXPR|COR / AGG_EXPR|COR   (any correlated scalar run, correlation-consistent)
+
+  CORRECTION vs an earlier draft: |COR was wrongly listed as "always constant".
+  It is a VARYING atom (EXPR/AGG_EXPR only) subject to correlation-consistency.
+
+
+================================================================================
+PART 2. ATOMIC HOLE
+================================================================================
+An atomic hole = an ORDERED list of atoms [a_1, a_2, ..., a_k].
+
+  - Its SIGNATURE = the concatenation of the atom_sigs (in order).
+    In code this is the string produced by hole_signature():
+        EPS                              (a single neutral EXPR atom -- whole hole is scalar)
+      | FN:<cat>                         (a single bare-callee atom)
+      | SKEL:<a_1 a_2 ... a_k>           (space-joined atom_sigs)
+    optionally with a trailing  |COR.
+
+  - INVARIANT (definition of "atomic"): all instantiations of an atomic hole
+    agree on EVERY structure-determining axis -- operators, aggregation, windowing,
+    expansion (view/macro/table-fn), subquery-type, and correlation. Equivalently:
+    they share one signature. The CONSTANT atoms are identical across instantiations;
+    the VARYING atoms may differ but only in ways that do not change the op-tree.
+
+
+================================================================================
+PART 3. ARBITRARY HOLE  ->  SET OF ATOMIC HOLES   (Algorithm A)
+================================================================================
+An arbitrary hole (a set of instantiated strings) need NOT be atomic: its strings
+may fall into several signatures. It decomposes into a SET of atomic holes:
+
+    hole  ==  { atomic hole : signature s | s occurs among the strings }
+
+Algorithm A takes the hole's instantiated strings and returns that set, each
+atomic hole carrying its atoms (atom_sig + the aligned per-string values).
+The exact A is in PART 6 (matches the implementation).
+
+
+================================================================================
+PART 4. TEMPLATE  ->  SET OF ATOMIC TEMPLATES
+================================================================================
+A template is itself an arbitrary hole (its instantiations are the full queries).
+  - We COULD run Algorithm A on the full instantiated query strings directly.
+  - OPTIMIZATION (what the code does): run A on EACH PLACEHOLDER independently
+    (one hole's signature depends only on its own value, the template-level scope,
+    and the fixed catalog -- never on other holes), then take the CARTESIAN PRODUCT
+    of the per-placeholder atomic holes. This costs sum(hole sizes) instead of
+    product(hole sizes).
+
+    template  ==  { atomic template }
+    #atomic templates  =  product over holes of ( #distinct per-hole signatures )
+
+An atomic template = the template with each placeholder replaced by its atomic
+hole's frame (structural literals + {atomic sub-hole} placeholders), plus the
+per-sub-hole value lists.
+
+
+================================================================================
+PART 5. SOUNDNESS  (does one atomic template => one plan shape?)
+================================================================================
+THEOREM (target): if two instantiated queries come from the same atomic template
+(= identical signature on every hole), they have the same unoptimized op-tree
+shape (operator type + children types).
+
+Holds because the signature pins every axis that determines the shape:
+    operators/clauses  -> STRUCT_KW skeleton
+    aggregation        -> EXPR vs AGG_EXPR
+    windowing          -> OVER keyword (in STRUCT_KW) separates window from aggregate
+    expansion          -> T (base) vs T:<name> (view/macro/table-fn)
+    subquery presence  -> ( ) recursion
+    subquery TYPE      -> SUBQ:<kind>        [FIX -- gap #1]
+    correlation        -> |COR
+
+GAPS / RESIDUALS (evidence-checked against read_unopt_plan):
+
+ gap #1 -- subquery TYPE  [MUST FIX; not yet implemented]
+    scalar `x=(subq)`, EXISTS, IN currently ALL collapse to
+        EXPR ( SELECT AGG_EXPR FROM ID )
+    but produce DIFFERENT unopt plans:
+        scalar : FILTER[CROSS_PRODUCT[GET, ...AGGREGATE(first,count)+single-row-check CASE...]]
+        EXISTS : FILTER[CROSS_PRODUCT[GET, ...AGGREGATE(count)->LIMIT...]]
+        IN     : FILTER[COMPARISON_JOIN(MARK)[GET, PROJECTION[GET]]]   (mark join, no cross product)
+    => unsound merge until SUBQ:<kind> atoms are emitted. Same class: TABLESAMPLE.
+
+ residual #2 -- bare correlated column via a DERIVED-TABLE / CTE alias
+    _is_correlated resolves bare columns through BASE-table catalogs only; a bare
+    column that binds to an outer derived-table/CTE column may be missed. Qualified
+    refs and base-table bare cols are sound.
+
+NON-gaps (verified same shape, so safely merged):
+    aggregate vs window .................. OVER distinguishes (AGG_EXPR vs AGG_EXPR OVER EXPR)
+    GROUP BY vs ROLLUP vs GROUPING SETS .. all PROJECTION[AGGREGATE[GET]] (a grouping attribute)
+    UNION vs UNION ALL ................... `ALL` folds to an EXPR token -> already different sigs
+    INNER vs LEFT/RIGHT/FULL JOIN ........ all COMPARISON_JOIN[.,.] (join type is an attribute,
+                                           not "operator type + children")
+
+VERDICT:
+    - As implemented today: NO (subquery-type collision, gap #1).
+    - After adding SUBQ:<kind> (and with complete correlation detection): YES.
+    Over-splitting is always safe (sound); only UNSOUND-MERGE breaks the theorem,
+    and gap #1 is the one known unsound-merge.
+
+
+================================================================================
+PART 6. ALGORITHM A  (EXACTLY as implemented in untangle_template.py)
+================================================================================
+Entry point: untangle(template, func_cat, expandable, reserved, table_columns,
+                       mode="atomic", **holes)
+holes = { hole_name : [candidate substring, ...] }.  `mode="atomic"` is the
+lockstep path described here (there are also "minimal" and "none" modes).
+
+STEP 0 -- scopes (template-level, candidate-independent)
+    scopes = analyze_template(template)
+    For each placeholder h, scopes[h] = (local_aliases, outer_aliases,
+                                         local_tables, outer_tables), i.e. the FROM
+    aliases/tables local to h's own query block vs. those of enclosing blocks.
+
+STEP 1 -- per hole, ONE walk per value -> (signature key, pieces)   [_atomize]
+    for hole h, scope = scopes.get(h):
+      for each value v in holes[h]:
+        (1a) key = hole_signature(v, func_cat, expandable, reserved,
+                                  skeleton_fn=None, scope, table_columns):
+               cor = "|COR" if (scope is not None and
+                                _is_correlated(v, scope, table_columns)) else ""
+               toks = _tokens(v)
+               if len(toks)==1 and toks[0] is an identifier and _name_of(it) in func_cat:
+                     return "FN:" + func_cat[name] + cor           # bare-callee
+               if is_structure_neutral(v, func_cat, expandable):
+                     return "EPS" + cor                            # pure scalar
+               return "SKEL:" + op_skeleton(v, func_cat, expandable, reserved) + cor
+        (1b) otoks = _otokens(v)          # [(char_start,char_end,stripped_text,type)], contiguous
+             ctx = "REL" if otoks[0].text.upper() in _REL_KW else "EXPR"
+                   _REL_KW = {FROM, JOIN, CROSS, NATURAL, LATERAL, ASOF, POSITIONAL}
+             segs = _segments(otoks, 0, len, ctx)   # see STEP 1c
+             pieces = []
+             for seg in segs:
+               KW  a         -> pieces += ("LIT", source text of token a incl. trailing ws)
+               SLOT (a,b)    -> raw = source[otoks[a].start : otoks[b-1].end]
+                                pieces += ("SLOT", raw.strip(), trailing_ws_of(raw))
+        (1c) _segments partitions the tokens into KW anchors + SLOT runs, mirroring
+             op_skeleton's walk EXACTLY (so equal signature => identical segment shape):
+               "(" : match to its ")".
+                     if interior's first token.upper() in {SELECT,WITH,VALUES,FROM,TABLE}:
+                          -> flush run; KW "("; recurse interior in ctx EXPR; KW ")"
+                     else (scalar paren): part of the current SLOT run.
+               keyword in STRUCT_KW : flush run; KW anchor;
+                                      ctx <- REL if keyword in _REL_KW else EXPR.
+               ctx==REL and token=="," : flush run; KW anchor.
+               anything else : extend the current SLOT run.
+               (at end: flush the trailing run.)
+        (1d) group by key:
+             slot_vals = [ p.value_text for p in pieces if p is SLOT ]
+             bucket = buckets[key]           # first value in a bucket fixes its `pieces`
+             append slot_vals[i] to bucket.slots[i]   for each slot i
+      per_hole_atomic[h] = buckets           # { key : {pieces: <member0 pieces>, slots: [[...],...]} }
+
+STEP 2 -- cartesian product over holes -> atomic templates
+    hole_names = sorted(per_hole_atomic)
+    per        = [ sorted(per_hole_atomic[h].items()) for h in hole_names ]
+    for combo in itertools.product(*per):          # one bucket chosen per hole
+      tmpl = template ; item = {"signatures": {}}
+      for (h, (key, data)) in zip(hole_names, combo):
+        (frag, names) = _atomic_template(h, data.pieces):
+             nslot = #SLOT pieces
+             walk member-0 pieces: LIT -> emit its text;
+                                   SLOT-> name = h if nslot==1 else f"{h}_{i}";
+                                          emit "{name}" + slot.trailing_ws
+             frag = "".join(...).strip()
+        tmpl = tmpl.replace("{h}", frag)
+        item["signatures"][h] = key
+        for (name, vals) in zip(names, data.slots): item[name] = vals
+      item["template"] = tmpl
+      out.append(item)
+    return out
+
+OUTPUT: a list of atomic templates, each a dict
+    { "template":   <template with each placeholder replaced by its frame,
+                     containing {sub-hole} placeholders>,
+      "signatures": { orig_hole : signature, ... },
+      <sub_hole>:   [aligned value list], ... }
+
+  Round-trip: substituting item[sub_hole][i] back into item["template"]
+  reproduces candidate i of that atomic template (member 0 exactly; others up to
+  whitespace/case in the shared frame). [verified 393/393 on 52.py]
+
+SUPPORTING PREDICATES (as implemented)
+    is_structure_neutral(v): True unless v contains a STRUCT_KW keyword, OR an
+        identifier whose _name_of is in `expandable` (view/table-macro/table-fn),
+        OR an identifier immediately followed by "(" whose name is in func_cat
+        (aggregate/window/macro). Otherwise v is a pure scalar -> True.
+    op_skeleton(v) = " ".join(_skel(...)); atoms emitted are exactly:
+        EXPR, AGG_EXPR, "(", ")", ",", "ID", "REL:<name>", and STRUCT_KW keywords.
+    _is_correlated(v, scope, table_columns): a QUALIFIED ref alias.col with alias in
+        outer_aliases -> correlated; a BARE col resolving (via table_columns) to an
+        outer_table but not a local_table -> correlated. (See residual #2.)
+
+--------------------------------------------------------------------------------
+6.1  CORRESPONDENCE: framework atom_sig  <->  code token
+--------------------------------------------------------------------------------
+    STRUCT_KW keyword   <->  uppercased keyword in op_skeleton / KW anchor
+    (  )  ,             <->  KW anchors / op_skeleton "(" ")" ","
+    T                   <->  "ID"
+    T:<name>            <->  "REL:<name>"
+    EXPR / AGG_EXPR     <->  "EXPR" / "AGG_EXPR"
+    FN:<cat>            <->  hole_signature FN branch (whole-hole single identifier only)
+    |COR               <->  trailing "|COR"
+    EPS                 <->  whole hole neutral (decomposes to ONE EXPR SLOT)
+    SUBQ:<kind>        <->  *** NOT EMITTED YET (gap #1) ***  currently folded into EXPR
+    TABLESAMPLE        <->  *** NOT EMITTED (same class) ***  currently dropped in REL ctx
+
+--------------------------------------------------------------------------------
+6.2  IMPLEMENTATION STATUS
+--------------------------------------------------------------------------------
+    IMPLEMENTED : Steps 0-2 above; atom_sigs (A)-(E); |COR on EXPR/AGG_EXPR;
+                  per-placeholder clustering + cartesian product; round-trip.
+    NOT YET     : atom_sig (F) SUBQ:<kind> and TABLESAMPLE (gaps #1) -> until added,
+                  the subquery-type unsound-merge in Part 5 can occur.
+    Algorithm A as described in PART 6 matches the current code exactly, INCLUDING
+    this gap (i.e., PART 6 is the real implementation; PART 1 (F) & PART 5 gap #1
+    are the specified fix on top of it).
+================================================================================

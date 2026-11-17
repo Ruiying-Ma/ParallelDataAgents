@@ -1,0 +1,23 @@
+# trend_subgroup.sql (ground-truth subgroup trend) on the full trend_diagnosis_v2 DB,
+# regenerated 2026-10-11 for the v2 trend / modify_db.sql (locally, DuckDB 1.5.2).
+
+===== GROUND TRUTH  sf1 =====
+status: ok   elapsed: 1.1s   rows: 5
+year1 | year2 | avg_wholesale_price_year1 | avg_wholesale_price_year2 | n_product_stores
+1998 | 1999 | 50.568807550351195 | 50.567719062627134 | 39206
+1999 | 2000 | 50.648838826776164 | 50.608707237062326 | 26321
+2000 | 2001 | 50.36295279075843 | 50.36235218993992 | 26461
+2001 | 2002 | 50.25614933783754 | 62.95138016643248 | 26098
+2002 | 2003 | 58.32439452289259 | 51.052794180573386 | 980
+
+===== GROUND TRUTH  sf10 =====
+status: ok   elapsed: 6.8s   rows: 5
+year1 | year2 | avg_wholesale_price_year1 | avg_wholesale_price_year2 | n_product_stores
+1998 | 1999 | 50.441552093387166 | 50.40620382374161 | 239785
+1999 | 2000 | 50.43298893538988 | 50.46187400857268 | 161842
+2000 | 2001 | 50.490454021644005 | 50.43058528935216 | 159058
+2001 | 2002 | 50.58742472718962 | 63.12778075187111 | 160738
+2002 | 2003 | 58.26234173771086 | 50.29569200072556 | 4342
+
+===== GROUND TRUTH  sf100 =====
+status: NOT YET GENERATED (no v2 sf100 database built yet)

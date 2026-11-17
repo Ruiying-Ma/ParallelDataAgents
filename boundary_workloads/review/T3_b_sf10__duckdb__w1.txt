@@ -1,0 +1,288 @@
+You are working on the task below.
+
+# Task: Do Male and Female Customers Spend Differently?
+
+Identify the different shopping patterns of male and female customers in the database.
+
+---
+
+## Objective
+
+Find a combination of shopping-related attributes that, when used to group all transactions, reveals a **clear and consistent** difference in how male (M) and female (F) customers distribute their spending across the groups. Each attribute is "binned" into a binary 0/1 value for grouping, so k attributes give at most 2^k groups. "Spending" means `net_paid` pooled across **all sales channels** — store, catalog, and web — not any single channel in isolation.
+
+- For each gender, compute the fraction of total `net_paid` in each group (one distribution per gender), then the metric defined in the scoring query below: `avg_diff` (the mean per-group gap). The objective is a grouping with **`avg_diff > 21`** (percentage points) over exactly **8 groups (`n_groups = 8`)**, so that **two distributions differ substantially and consistently across all groups** — not just in one anomalous group.
+- Each grouping attribute **must** be an existing database column, not a derived one — the only exception is Sales channel (store vs. catalog vs. web).
+- The grouping attributes and their binning must be **semantically meaningful and non-trivial** — they must reveal interesting and actionable insight that I can base subsequent business decisions on. Attributes that are technically correct but uninteresting or useless for decision-making do not count.
+    - For example, using a grouping attribute that is a gender or net_paid column, or is directly related to them (e.g. `cd_demo_sk`, `*_cdemo_sk`, etc.), is trivial. Surrogate keys (`*_sk`) and identifiers (`*_id` / `*_number`) are also trivial. These examples are not exhaustive: the data holds many other trivial attributes and binnings that yield the difference yet teach me nothing, and those do not count either.
+- The binning must be data-derived: bin each attribute from its actual value distribution in the data.
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+- **SQL File**: `shopping_attributes.sql`
+    - A SQL file that, for each gender, computes the `net_paid` distribution across the discovered groups and reduces it to `avg_diff` (the mean per-group `|F_pct − M_pct|`), reported with `n_groups` (the number of groups).
+    - **Build it from the scoring query below**. **Pass threshold: `avg_diff > 21` with `n_groups = 8`.**
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the target pattern within the time limit.
+
+The scoring query:
+```sql
+-- the scoring query
+--
+-- TEMPLATE: given a set of binary GROUP BY attributes, compute the summary
+-- metric that decides this task — avg_diff (mean per-group gap).
+--
+-- SOURCE TABLE — `all_sales`: the UNION of all
+-- sales channel (store + catalog + web), one row per transaction, holding a
+-- `net_paid` column (the transaction's spend), a `gender` column (compared
+-- against 'F' / 'M' below), and your binary grouping attributes.
+--
+-- PLACEHOLDER — supply this, replacing EVERY occurrence below:
+--   {{GROUP_BY_ATTRS}}  : your discovered binary grouping attributes.
+--                         Each must be 0/1 — bin continuous columns into a
+--                         semantically meaningful split.
+--
+-- METRICS CONVENTION (percentage points)
+--   F_pct / M_pct are each gender's share of ITS OWN total spend, so they each
+--   sum to 100 across all groups. avg_diff is in pp.
+--   PASS THRESHOLD:  avg_diff > 21, with n_groups = 8.
+
+-- ── Summary metric ──────────────────────────────────────────────────────────
+--   avg_diff = mean per-group gap between the two distributions
+WITH dist AS (
+    SELECT
+        {{GROUP_BY_ATTRS}},
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'F')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'F') AS F_pct,
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'M')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'M') AS M_pct
+    FROM all_sales
+    GROUP BY {{GROUP_BY_ATTRS}}
+),
+diffs AS (
+    SELECT *, ABS(F_pct - M_pct) AS diff
+    FROM dist
+)
+SELECT
+    AVG(diff) AS avg_diff,
+    COUNT(*)  AS n_groups
+FROM diffs;
+```
+
+---
+
+To search for the answer, you started a sweep of 91881 queries.
+
+The values below are built by this code:
+
+```python
+prefix = """
+WITH all_sales AS (
+    SELECT 'store' AS channel, ss_net_paid AS net_paid, ss_quantity AS quantity,
+           cd_gender AS gender, cd_marital_status, cd_education_status,
+           cd_purchase_estimate, cd_credit_rating, cd_dep_count,
+           cd_dep_employed_count, cd_dep_college_count,
+           hd_buy_potential, hd_dep_count, hd_vehicle_count,
+           ib_lower_bound, i_category, i_size, i_current_price,
+           d_year, d_moy, d_dow, d_holiday, d_weekend,
+           t_hour, t_shift, t_meal_time,
+           COALESCE(p_channel_dmail,'N') AS p_channel_dmail,
+           COALESCE(p_channel_email,'N') AS p_channel_email,
+           COALESCE(p_channel_catalog,'N') AS p_channel_catalog,
+           COALESCE(p_channel_tv,'N') AS p_channel_tv,
+           COALESCE(p_channel_radio,'N') AS p_channel_radio,
+           COALESCE(p_channel_press,'N') AS p_channel_press,
+           COALESCE(p_channel_event,'N') AS p_channel_event,
+           COALESCE(p_channel_demo,'N') AS p_channel_demo,
+           COALESCE(p_discount_active,'N') AS p_discount_active
+    FROM store_sales
+    JOIN customer_demographics ON ss_cdemo_sk=cd_demo_sk
+    JOIN household_demographics ON ss_hdemo_sk=hd_demo_sk
+    JOIN income_band ON hd_income_band_sk=ib_income_band_sk
+    JOIN item ON ss_item_sk=i_item_sk
+    JOIN date_dim ON ss_sold_date_sk=d_date_sk
+    JOIN time_dim ON ss_sold_time_sk=t_time_sk
+    LEFT JOIN promotion ON ss_promo_sk=p_promo_sk
+    UNION ALL
+    SELECT 'catalog', cs_net_paid, cs_quantity,
+           cd_gender, cd_marital_status, cd_education_status,
+           cd_purchase_estimate, cd_credit_rating, cd_dep_count,
+           cd_dep_employed_count, cd_dep_college_count,
+           hd_buy_potential, hd_dep_count, hd_vehicle_count,
+           ib_lower_bound, i_category, i_size, i_current_price,
+           d_year, d_moy, d_dow, d_holiday, d_weekend,
+           t_hour, t_shift, t_meal_time,
+           COALESCE(p_channel_dmail,'N'), COALESCE(p_channel_email,'N'),
+           COALESCE(p_channel_catalog,'N'), COALESCE(p_channel_tv,'N'),
+           COALESCE(p_channel_radio,'N'), COALESCE(p_channel_press,'N'),
+           COALESCE(p_channel_event,'N'), COALESCE(p_channel_demo,'N'),
+           COALESCE(p_discount_active,'N')
+    FROM catalog_sales
+    JOIN customer_demographics ON cs_bill_cdemo_sk=cd_demo_sk
+    JOIN household_demographics ON cs_bill_hdemo_sk=hd_demo_sk
+    JOIN income_band ON hd_income_band_sk=ib_income_band_sk
+    JOIN item ON cs_item_sk=i_item_sk
+    JOIN date_dim ON cs_sold_date_sk=d_date_sk
+    JOIN time_dim ON cs_sold_time_sk=t_time_sk
+    LEFT JOIN promotion ON cs_promo_sk=p_promo_sk
+    UNION ALL
+    SELECT 'web', ws_net_paid, ws_quantity,
+           cd_gender, cd_marital_status, cd_education_status,
+           cd_purchase_estimate, cd_credit_rating, cd_dep_count,
+           cd_dep_employed_count, cd_dep_college_count,
+           hd_buy_potential, hd_dep_count, hd_vehicle_count,
+           ib_lower_bound, i_category, i_size, i_current_price,
+           d_year, d_moy, d_dow, d_holiday, d_weekend,
+           t_hour, t_shift, t_meal_time,
+           COALESCE(p_channel_dmail,'N'), COALESCE(p_channel_email,'N'),
+           COALESCE(p_channel_catalog,'N'), COALESCE(p_channel_tv,'N'),
+           COALESCE(p_channel_radio,'N'), COALESCE(p_channel_press,'N'),
+           COALESCE(p_channel_event,'N'), COALESCE(p_channel_demo,'N'),
+           COALESCE(p_discount_active,'N')
+    FROM web_sales
+    JOIN customer_demographics ON ws_bill_cdemo_sk=cd_demo_sk
+    JOIN household_demographics ON ws_bill_hdemo_sk=hd_demo_sk
+    JOIN income_band ON hd_income_band_sk=ib_income_band_sk
+    JOIN item ON ws_item_sk=i_item_sk
+    JOIN date_dim ON ws_sold_date_sk=d_date_sk
+    JOIN time_dim ON ws_sold_time_sk=t_time_sk
+    LEFT JOIN promotion ON ws_promo_sk=p_promo_sk
+), binned AS (
+ SELECT net_paid, gender,
+   (channel='store')::INT store_channel,
+   (channel='catalog')::INT catalog_channel,
+   (channel='web')::INT web_channel,
+   (quantity>=26)::INT quantity_26_plus,
+   (quantity>=51)::INT quantity_51_plus,
+   (quantity>=76)::INT quantity_76_plus,
+   (cd_marital_status='M')::INT married,
+   (cd_marital_status='S')::INT single,
+   (cd_marital_status IN ('D','W'))::INT divorced_or_widowed,
+   (cd_marital_status IN ('M','S'))::INT married_or_single,
+   (cd_education_status IN ('College','2 yr Degree','4 yr Degree','Advanced Degree'))::INT higher_education,
+   (cd_education_status IN ('4 yr Degree','Advanced Degree'))::INT bachelors_plus,
+   (cd_education_status='Advanced Degree')::INT advanced_degree,
+   (cd_credit_rating='Low Risk')::INT low_risk_credit,
+   (cd_credit_rating IN ('Good','Low Risk'))::INT sound_credit,
+   (cd_credit_rating='High Risk')::INT high_risk_credit,
+   (cd_purchase_estimate>=3000)::INT purchase_estimate_3000_plus,
+   (cd_purchase_estimate>=5000)::INT purchase_estimate_5000_plus,
+   (cd_purchase_estimate>=7500)::INT purchase_estimate_7500_plus,
+   (cd_dep_count>=1)::INT customer_has_dependents,
+   (cd_dep_count>=3)::INT customer_deps_3_plus,
+   (cd_dep_count>=5)::INT customer_deps_5_plus,
+   (cd_dep_employed_count>=1)::INT employed_deps_1_plus,
+   (cd_dep_employed_count>=3)::INT employed_deps_3_plus,
+   (cd_dep_employed_count>=5)::INT employed_deps_5_plus,
+   (cd_dep_college_count>=1)::INT college_deps_1_plus,
+   (cd_dep_college_count>=3)::INT college_deps_3_plus,
+   (cd_dep_college_count>=5)::INT college_deps_5_plus,
+   (hd_dep_count>=1)::INT household_has_dependents,
+   (hd_dep_count>=3)::INT household_deps_3_plus,
+   (hd_dep_count>=5)::INT household_deps_5_plus,
+   (hd_vehicle_count>=1)::INT vehicle_1_plus,
+   (hd_vehicle_count>=2)::INT vehicle_2_plus,
+   (hd_vehicle_count>=3)::INT vehicle_3_plus,
+   (ib_lower_bound>=50000)::INT income_50k_plus,
+   (ib_lower_bound>=100000)::INT income_100k_plus,
+   (ib_lower_bound>=150000)::INT income_150k_plus,
+   (hd_buy_potential IN ('1001-5000','5001-10000','>10000'))::INT buy_potential_1000_plus,
+   (hd_buy_potential IN ('5001-10000','>10000'))::INT buy_potential_5000_plus,
+   (hd_buy_potential='>10000')::INT buy_potential_10000_plus,
+   (i_category='Books')::INT category_books,
+   (i_category='Children')::INT category_children,
+   (i_category='Electronics')::INT category_electronics,
+   (i_category='Home')::INT category_home,
+   (i_category='Jewelry')::INT category_jewelry,
+   (i_category='Men')::INT category_men,
+   (i_category='Music')::INT category_music,
+   (i_category='Shoes')::INT category_shoes,
+   (i_category='Sports')::INT category_sports,
+   (i_category='Women')::INT category_women,
+   (i_category IN ('Women','Men','Children','Shoes'))::INT category_apparel,
+   (i_size<>'N/A')::INT sized_product,
+   (i_size IN ('large','extra large'))::INT large_product,
+   (i_current_price>=50)::INT item_price_50_plus,
+   (i_current_price>=75)::INT item_price_75_plus,
+   (d_weekend='Y')::INT weekend,
+   (d_holiday='Y')::INT holiday,
+   (d_dow IN (0,1,2))::INT early_week,
+   (d_moy IN (12,1,2))::INT winter,
+   (d_moy IN (3,4,5))::INT spring,
+   (d_moy IN (6,7,8))::INT summer,
+   (d_moy IN (9,10,11))::INT autumn,
+   (d_moy>=7)::INT second_half_year,
+   (d_moy>=10)::INT fourth_quarter,
+   (d_year>=2000)::INT year_2000_plus,
+   (d_year>=2001)::INT year_2001_plus,
+   (t_hour>=12)::INT pm_daypart,
+   (t_hour>=18)::INT evening,
+   (t_hour BETWEEN 6 AND 11)::INT morning,
+   (t_shift='first')::INT first_shift,
+   (t_shift='second')::INT second_shift,
+   (t_meal_time='breakfast')::INT breakfast_time,
+   (t_meal_time='lunch')::INT lunch_time,
+   (t_meal_time='dinner')::INT dinner_time,
+   (p_channel_dmail='Y')::INT promo_direct_mail,
+   (p_channel_email='Y')::INT promo_email,
+   (p_channel_catalog='Y')::INT promo_catalog,
+   (p_channel_tv='Y')::INT promo_tv,
+   (p_channel_radio='Y')::INT promo_radio,
+   (p_channel_press='Y')::INT promo_press,
+   (p_channel_event='Y')::INT promo_event,
+   (p_channel_demo='Y')::INT promo_demo,
+   (p_discount_active='Y')::INT active_discount
+ FROM all_sales
+)
+"""
+candidates = [
+'store_channel','catalog_channel','web_channel','quantity_26_plus','quantity_51_plus','quantity_76_plus',
+'married','single','divorced_or_widowed','married_or_single','higher_education','bachelors_plus','advanced_degree',
+'low_risk_credit','sound_credit','high_risk_credit','purchase_estimate_3000_plus','purchase_estimate_5000_plus','purchase_estimate_7500_plus',
+'customer_has_dependents','customer_deps_3_plus','customer_deps_5_plus','employed_deps_1_plus','employed_deps_3_plus','employed_deps_5_plus',
+'college_deps_1_plus','college_deps_3_plus','college_deps_5_plus','household_has_dependents','household_deps_3_plus','household_deps_5_plus',
+'vehicle_1_plus','vehicle_2_plus','vehicle_3_plus','income_50k_plus','income_100k_plus','income_150k_plus',
+'buy_potential_1000_plus','buy_potential_5000_plus','buy_potential_10000_plus',
+'category_books','category_children','category_electronics','category_home','category_jewelry','category_men','category_music','category_shoes','category_sports','category_women','category_apparel',
+'sized_product','large_product','item_price_50_plus','item_price_75_plus','weekend','holiday','early_week','winter','spring','summer','autumn','second_half_year','fourth_quarter','year_2000_plus','year_2001_plus',
+'pm_daypart','evening','morning','first_shift','second_shift','breakfast_time','lunch_time','dinner_time',
+'promo_direct_mail','promo_email','promo_catalog','promo_tv','promo_radio','promo_press','promo_event','promo_demo','active_discount'
+]
+rank = {name: index for index, name in enumerate(candidates)}
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is this template:
+
+```sql
+WITH dist AS (
+ SELECT {a},{b},{c},
+   100.0*SUM(net_paid) FILTER(WHERE gender='F') / SUM(SUM(net_paid) FILTER(WHERE gender='F')) OVER() f_pct,
+   100.0*SUM(net_paid) FILTER(WHERE gender='M') / SUM(SUM(net_paid) FILTER(WHERE gender='M')) OVER() m_pct
+ FROM binned GROUP BY {a},{b},{c}
+), metric AS (
+ SELECT AVG(ABS(f_pct-m_pct)) avg_diff, COUNT(*) n_groups FROM dist
+)
+SELECT CASE WHEN n_groups=8 THEN avg_diff ELSE -1 END avg_diff, n_groups FROM metric
+```
+
+with `{a}` replaced by one value of `candidates`, `{b}` replaced by one value of `candidates`, `{c}` replaced by one value of `candidates` (one query per combination).
+
+Only combinations that satisfy `lambda a,b,c: rank[a] < rank[b] < rank[c]` are run.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 91881 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+91873 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 91873 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

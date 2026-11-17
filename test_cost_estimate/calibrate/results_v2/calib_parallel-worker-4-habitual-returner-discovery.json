@@ -1,0 +1,61 @@
+{
+  "db": "/home/ruiying021120/calib_scratch.duckdb",
+  "cold_cache": true,
+  "config": {
+    "threads": 1,
+    "rows": 4000000,
+    "build_rows": 8192,
+    "repeats": 3,
+    "spill_mb": 150,
+    "io_memory_limit": "64MB",
+    "spilled_bytes": 44695552.0,
+    "io_rowbytes": 32
+  },
+  "absolute_seconds": {
+    "c_scan": 1.324532749999999e-09,
+    "c_mem": 2.692099999999998e-10,
+    "c_copy": 3.090453824999996e-08,
+    "c_update": 6.830405000000006e-10,
+    "c_hash": 1.2290816250000024e-08,
+    "c_finalize": 3.090453824999996e-08,
+    "c_cmp": 1.1881090683338648e-09,
+    "c_move": 0.0,
+    "c_lookup": 3.4509273999999976e-08,
+    "c_gather": 3.090453824999996e-08,
+    "c_part": 1.2290816250000024e-08,
+    "c_merge": 1.1881090683338648e-09,
+    "c_ie": 7.96518690528282e-12,
+    "c_io_per_byte": 1.0903493439347162e-08
+  },
+  "ratios_to_min": {
+    "c_scan": 4.92007261988782,
+    "c_mem": 1.0,
+    "c_copy": 114.7971407079974,
+    "c_update": 2.5372032985401773,
+    "c_hash": 45.65512518108552,
+    "c_finalize": 114.7971407079974,
+    "c_cmp": 4.41331699540829,
+    "c_move": 0.0,
+    "c_lookup": 128.18719215482338,
+    "c_gather": 114.7971407079974,
+    "c_part": 45.65512518108552,
+    "c_merge": 4.41331699540829,
+    "c_ie": 0.029587262379862655
+  },
+  "c_io": {
+    "per_byte": 1.0903493439347162e-08,
+    "per_tuple_equiv": 3.489117900591092e-07,
+    "ratio_tuple_equiv_to_min": 1296.0580589840997
+  },
+  "min_constant": {
+    "name": "c_mem",
+    "seconds": 2.692099999999998e-10
+  },
+  "notes": [
+    "c_lookup = full per-probe-row cost (hash+lookup); model probe term = card_R*c_lookup",
+    "c_gather approximated by c_copy; c_finalize/c_part use proxies if noisy",
+    "c_merge = LINEAR merge/emit (piecewise-merge/asof), proxied by c_cmp+c_move",
+    "c_ie = QUADRATIC IE_JOIN bitmap term (per candidate pair, ~c_merge/64); model term = card_L*card_R*c_ie -- divided by Nm*Nm, not a linear count",
+    "c_io per-byte; ratio uses a 32B tuple"
+  ]
+}

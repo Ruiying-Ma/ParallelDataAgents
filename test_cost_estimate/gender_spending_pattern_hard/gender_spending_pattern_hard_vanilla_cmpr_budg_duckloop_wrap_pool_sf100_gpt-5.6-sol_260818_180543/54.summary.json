@@ -1,0 +1,6 @@
+{
+  "calls": [],
+  "missing_full": null,
+  "note": "no events file",
+  "error": "IOException('IO Error: Could not set lock on file \"/tmp/ce/gender_spending_pattern_hard/work/.sample/db.sample.duckdb\": Conflicting lock is held in /home/ruiying021120/miniconda3/envs/paragent/bin/python3.12 (PID 4896) by user ruiying021120. See also https://duckdb.org/docs/stable/connect/concurrency')"
+}

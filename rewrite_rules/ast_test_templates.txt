@@ -1,0 +1,508 @@
+AST-rewrite output for every robustness-test template (rewrite_rules/test_ast_rewrite.py).
+For each: the original con.loop template, then per cluster the PREFIX(es) and the LOOP query
+(candidate 0 shown; the loop is per-candidate). Prefix projects the minimum columns needed.
+
+===============================================================================================
+TEST  select-item-expr
+===============================================================================================
+# hole in a SELECT item
+placeholders: ['e']
+
+--- ORIGINAL TEMPLATE ---
+SELECT id, ({e})::DOUBLE AS v FROM sales
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT id, CAST((qty * price) AS DOUBLE) AS v FROM sales
+
+===============================================================================================
+TEST  where-conjunct
+===============================================================================================
+# invariant conj + varying conj (rule 1)
+placeholders: ['p']
+
+--- ORIGINAL TEMPLATE ---
+SELECT id FROM sales WHERE region = 'east' AND ({p})
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (5 cols)
+SELECT channel, id, price, qty, region FROM sales WHERE (region = 'east')
+
+[LOOP query, candidate 0]
+SELECT id FROM _pfx0 WHERE (qty > 5)
+
+===============================================================================================
+TEST  where-whole
+===============================================================================================
+# whole WHERE varies -> no prefix
+placeholders: ['p']
+
+--- ORIGINAL TEMPLATE ---
+SELECT id FROM sales WHERE {p}
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT id FROM sales WHERE (qty > 5)
+
+===============================================================================================
+TEST  group-by-key
+===============================================================================================
+# hole is the GROUP key
+placeholders: ['g']
+
+--- ORIGINAL TEMPLATE ---
+SELECT {g} AS k, count(*) AS n FROM sales GROUP BY {g}
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT region AS k, count_star() AS n FROM sales GROUP BY region
+
+===============================================================================================
+TEST  having-pred
+===============================================================================================
+# hole in HAVING
+placeholders: ['h']
+
+--- ORIGINAL TEMPLATE ---
+SELECT region, sum(qty) AS s FROM sales GROUP BY region HAVING {h}
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (3 cols) [agg-hoist]
+SELECT region AS __grp0, sum(qty) AS __agg0, count_star() AS __agg1 FROM sales GROUP BY region
+
+[LOOP query, candidate 0]
+SELECT __grp0 AS region, __agg0 AS s FROM _pfx0 WHERE (__agg0 > 100)
+
+===============================================================================================
+TEST  order-by
+===============================================================================================
+# hole in ORDER BY
+placeholders: ['o']
+
+--- ORIGINAL TEMPLATE ---
+SELECT id FROM sales ORDER BY {o} LIMIT 5
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT id FROM sales ORDER BY qty LIMIT 5
+
+===============================================================================================
+TEST  agg-fn
+===============================================================================================
+# hole is the aggregate function name
+placeholders: ['f']
+
+--- ORIGINAL TEMPLATE ---
+SELECT {f}(qty) AS a FROM sales
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x4)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT sum(qty) AS a FROM sales
+
+===============================================================================================
+TEST  in-list
+===============================================================================================
+# hole is an IN-list
+placeholders: ['vals']
+
+--- ORIGINAL TEMPLATE ---
+SELECT id FROM sales WHERE channel IN ({vals})
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT id FROM sales WHERE (channel IN ('web'))
+
+===============================================================================================
+TEST  case-expr
+===============================================================================================
+# hole inside a CASE
+placeholders: ['c']
+
+--- ORIGINAL TEMPLATE ---
+SELECT id, CASE WHEN {c} THEN 1 ELSE 0 END AS f FROM sales
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT id, CASE  WHEN ((qty > 5)) THEN (1) ELSE 0 END AS f FROM sales
+
+===============================================================================================
+TEST  spj-join-select
+===============================================================================================
+# hole in SELECT over an invariant join
+placeholders: ['e']
+
+--- ORIGINAL TEMPLATE ---
+SELECT s.id, ({e})::DOUBLE AS v FROM sales s JOIN items i ON i.item_id=s.item_id
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (4 cols)
+SELECT i."cost" AS "i.cost", s.id AS "s.id", s.price AS "s.price", s.qty AS "s.qty" FROM sales AS s INNER JOIN items AS i ON ((i.item_id = s.item_id))
+
+[LOOP query, candidate 0]
+SELECT "s.id", CAST(("s.price" - "i.cost") AS DOUBLE) AS v FROM _pfx0
+
+===============================================================================================
+TEST  nested-from-agg
+===============================================================================================
+# invariant join, hole in inner SELECT+GROUP (48-like)
+placeholders: ['g']
+
+--- ORIGINAL TEMPLATE ---
+SELECT count(*) AS n FROM (SELECT s.region, {g} AS k, count(*) AS c FROM sales s JOIN customers c ON c.cust_id=s.cust_id GROUP BY s.region, {g}) q
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (4 cols)
+SELECT c.city AS "c.city", c.gender AS "c.gender", s.channel AS "s.channel", s.region AS "s.region" FROM sales AS s INNER JOIN customers AS c ON ((c.cust_id = s.cust_id))
+
+[LOOP query, candidate 0]
+SELECT count_star() AS n FROM (SELECT "s.region", "c.gender" AS k, count_star() AS c FROM _pfx0 GROUP BY "s.region", "c.gender") AS q
+
+===============================================================================================
+TEST  cte-downstream
+===============================================================================================
+# invariant base CTE + hole in consumer (26-like)
+placeholders: ['e']
+
+--- ORIGINAL TEMPLATE ---
+WITH base AS (SELECT s.id, s.qty, s.price, c.gender, i.category FROM sales s JOIN customers c ON c.cust_id=s.cust_id JOIN items i ON i.item_id=s.item_id) SELECT count(*) AS n FROM (SELECT gender, ({e})::DOUBLE AS m FROM base WHERE qty>0) x GROUP BY gender
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (3 cols)
+WITH base AS (SELECT s.id, s.qty, s.price, c.gender, i.category FROM sales AS s INNER JOIN customers AS c ON ((c.cust_id = s.cust_id)) INNER JOIN items AS i ON ((i.item_id = s.item_id)))SELECT gender, price, qty FROM base WHERE (qty > 0)
+
+[LOOP query, candidate 0]
+SELECT count_star() AS n FROM (SELECT gender, CAST((price * qty) AS DOUBLE) AS m FROM _pfx0) AS x GROUP BY gender
+
+===============================================================================================
+TEST  cte-chain
+===============================================================================================
+# chained CTEs, hole in the second
+placeholders: ['e']
+
+--- ORIGINAL TEMPLATE ---
+WITH a AS (SELECT * FROM sales WHERE qty>0), b AS (SELECT region, ({e})::DOUBLE AS v FROM a) SELECT region, sum(v) AS s FROM b GROUP BY region
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (3 cols)
+WITH a AS (SELECT * FROM sales WHERE (qty > 0))SELECT price, qty, region FROM a
+
+[LOOP query, candidate 0]
+WITH b AS (SELECT region, CAST((price * qty) AS DOUBLE) AS v FROM _pfx0)SELECT region, sum(v) AS s FROM b GROUP BY region
+
+===============================================================================================
+TEST  scalar-subquery-select
+===============================================================================================
+# hole beside a scalar subquery
+placeholders: ['e']
+
+--- ORIGINAL TEMPLATE ---
+SELECT s.id, ({e})::DOUBLE AS v, (SELECT avg(price) FROM sales) AS gp FROM sales s
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT s.id, CAST((s.qty * s.price) AS DOUBLE) AS v, (SELECT avg(price) FROM sales) AS gp FROM sales AS s
+
+===============================================================================================
+TEST  correlated-subquery
+===============================================================================================
+# correlated subquery + varying conjunct
+placeholders: ['p']
+
+--- ORIGINAL TEMPLATE ---
+SELECT s.id FROM sales s WHERE s.price > (SELECT avg(price) FROM sales x WHERE x.region=s.region) AND ({p})
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (6 cols)
+SELECT price, s.channel AS "s.channel", s.id AS "s.id", s.price AS "s.price", s.qty AS "s.qty", s.region AS "s.region" FROM sales AS s WHERE (s.price > (SELECT avg(price) FROM sales AS x WHERE (x.region = s.region)))
+
+[LOOP query, candidate 0]
+SELECT "s.id" FROM _pfx0 WHERE ("s.qty" > 3)
+
+===============================================================================================
+TEST  window-partition
+===============================================================================================
+# hole in window PARTITION BY
+placeholders: ['g']
+
+--- ORIGINAL TEMPLATE ---
+SELECT id, row_number() OVER (PARTITION BY {g} ORDER BY price) AS rn FROM sales
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT id, row_number() OVER (PARTITION BY region ORDER BY price) AS rn FROM sales
+
+===============================================================================================
+TEST  union-both-branches
+===============================================================================================
+# same hole in both UNION branches
+placeholders: ['e']
+
+--- ORIGINAL TEMPLATE ---
+SELECT k, sum(v) AS s FROM ((SELECT region AS k, ({e})::DOUBLE AS v FROM sales) UNION ALL (SELECT region AS k, ({e})::DOUBLE AS v FROM sales)) u GROUP BY k
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT k, sum(v) AS s FROM ((SELECT region AS k, CAST((price * qty) AS DOUBLE) AS v FROM sales) UNION ALL (SELECT region AS k, CAST((price * qty) AS DOUBLE) AS v FROM sales)) AS u GROUP BY k
+
+===============================================================================================
+TEST  self-join
+===============================================================================================
+# self-join, hole in WHERE
+placeholders: ['p']
+
+--- ORIGINAL TEMPLATE ---
+SELECT count(*) AS n FROM sales a JOIN sales b ON a.item_id=b.item_id AND a.id<b.id WHERE {p}
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (4 cols)
+SELECT a.qty AS "a.qty", a.region AS "a.region", b.qty AS "b.qty", b.region AS "b.region" FROM sales AS a INNER JOIN sales AS b ON (((a.item_id = b.item_id) AND (a.id < b.id)))
+
+[LOOP query, candidate 0]
+SELECT count_star() AS n FROM _pfx0 WHERE ("a.region" = "b.region")
+
+===============================================================================================
+TEST  distinct
+===============================================================================================
+# DISTINCT, hole is the projected/target column
+placeholders: ['g']
+
+--- ORIGINAL TEMPLATE ---
+SELECT DISTINCT {g} AS k FROM sales WHERE qty > 0
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (3 cols)
+SELECT channel, qty, region FROM sales WHERE (qty > 0)
+
+[LOOP query, candidate 0]
+SELECT DISTINCT region AS k FROM _pfx0
+
+===============================================================================================
+TEST  query-placeholder-single
+===============================================================================================
+# the placeholder IS a whole subquery (32-like)
+placeholders: ['query']
+
+--- ORIGINAL TEMPLATE ---
+SELECT count(*) AS n, avg(x) AS ax FROM ({query}) q WHERE x IS NOT NULL
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT count_star() AS n, avg(x) AS ax FROM (SELECT price AS x FROM sales) AS q WHERE (x IS NOT NULL)
+
+===============================================================================================
+TEST  query-placeholder-templatized
+===============================================================================================
+# {query} instances are themselves templatized; different joins -> may split clusters (52-like)
+placeholders: ['query']
+
+--- ORIGINAL TEMPLATE ---
+WITH g AS ({query}) SELECT count(*) AS n FROM g
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+WITH g AS (SELECT s.region AS a, s.channel AS b, count_star() AS c FROM sales AS s INNER JOIN customers AS cu ON ((cu.cust_id = s.cust_id)) GROUP BY s.region, s.channel)SELECT count_star() AS n FROM g
+
+===============================================================================================
+TEST  two-holes-groupby
+===============================================================================================
+# two placeholders (60-like)
+placeholders: ['a', 'b']
+
+--- ORIGINAL TEMPLATE ---
+SELECT {a} AS x, {b} AS y, count(*) AS n FROM sales GROUP BY {a}, {b}
+
+2 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT region AS x, sold_year AS y, count_star() AS n FROM sales GROUP BY region, sold_year
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 1  (x1)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT channel AS x, channel AS y, count_star() AS n FROM sales GROUP BY channel
+
+===============================================================================================
+TEST  from-table-varies
+===============================================================================================
+# hole is the FROM table -> different schemas
+placeholders: ['tbl']
+
+--- ORIGINAL TEMPLATE ---
+SELECT count(*) AS n FROM {tbl}
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x3)   0 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+  (no prefix -- nothing invariant; loop == original query)
+
+[LOOP query, candidate 0]
+SELECT count_star() AS n FROM sales
+
+===============================================================================================
+TEST  everything-invariant-filter
+===============================================================================================
+# two invariant conjuncts hoist to prefix, one varies
+placeholders: ['p']
+
+--- ORIGINAL TEMPLATE ---
+SELECT count(*) AS n FROM sales WHERE region='east' AND price>0 AND ({p})
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x2)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (3 cols)
+SELECT price, qty, region FROM sales WHERE ((region = 'east') AND (price > 0))
+
+[LOOP query, candidate 0]
+SELECT count_star() AS n FROM _pfx0 WHERE (qty > 5)
+
+===============================================================================================
+TEST  reads-different-cols
+===============================================================================================
+# candidates read different cols -> prefix union
+placeholders: ['e']
+
+--- ORIGINAL TEMPLATE ---
+WITH base AS (SELECT region, qty, price, sold_year FROM sales) SELECT count(*) AS n FROM (SELECT ({e})::DOUBLE AS v FROM base) x
+
+1 cluster(s):
+
+-----------------------------------------------------------------------------------------------
+CLUSTER 0  (x4)   1 prefix cut(s)
+-----------------------------------------------------------------------------------------------
+
+[PREFIX _pfx0]  (3 cols)
+WITH base AS (SELECT region, qty, price, sold_year FROM sales)SELECT price, qty, sold_year FROM base
+
+[LOOP query, candidate 0]
+SELECT count_star() AS n FROM (SELECT CAST(qty AS DOUBLE) AS v FROM _pfx0) AS x

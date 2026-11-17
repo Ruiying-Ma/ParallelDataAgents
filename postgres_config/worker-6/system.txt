@@ -1,0 +1,8 @@
+PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+Ubuntu 24.04.4 LTS
+4
+Mem:              31           2          25           0           3          29
+/dev/sdb        393G  2.6G  391G   1% /mnt/pg
+UUID=4d50d44e-97e8-431c-8031-eaa3444894ac /mnt/pg ext4 discard,defaults,noatime,nofail 0 2
+pgadmin|t
+duckloop|f

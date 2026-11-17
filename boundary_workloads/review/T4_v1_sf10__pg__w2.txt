@@ -1,0 +1,146 @@
+You are working on the task below.
+
+# Task: Discover the Pattern That Identifies Habitual Returners
+
+Identify the buying and returning pattern of customers labelled as habitual returners in the database. The database contains a `habitual_returner` column (1 = habitual returner, 0 = not) that you should use as ground truth.
+
+---
+
+## Objective
+
+- A **pattern** is a chain of buying and returning activities (a join path over activity tables) that a customer went through in **strict date order**; a customer matches it if their history contains the chain. Each consecutive pair of tables is linked by just two predicates: the earlier event falls on a strictly earlier date than the later one , plus **one equivalence predicate** (`col1 = col2`) that connects them. In addition, **exactly one** consecutive pair of the chain must occur **within 10 days**: the later event's date is at most 10 days after the earlier one's (`later_date_sk - earlier_date_sk <= 10`; one `date_sk` per day). The search is over which activity tables to chain, in what date order, which equivalence key joins each pair, and which pair carries the 10-day window.
+- The pattern should reveal a **semantically meaningful** buying and returning behaviour shared among all habitual returners (100% coverage) but absent in non-habitual returners (100% purity).
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+- **SQL File**: `pattern.sql`
+    - A single SQL query that reveals the discovered pattern and caculates the pattern's coverage and purity. Build it from the template query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the required pattern within the time limit.
+
+The template query:
+```sql
+-- Template: coverage & purity of a pattern
+--
+--   coverage = matched habitual returners / all habitual returners   (recall)
+--   purity   = matched habitual returners / all matched customers     (precision)
+--
+-- A valid pattern reaches coverage >= 0.99 AND purity = 1.0.
+
+WITH matched AS (
+    -- Your pattern: the customers whose history contains the chain.
+    -- SELECT DISTINCT the customer, and link each consecutive pair of activity
+    -- tables by EXACTLY two predicates:
+    --   * one equivalence key   e1.<key> = e2.<key>
+    --   * strict date order     e1.<earlier_date> < e2.<later_date>
+    -- and on EXACTLY ONE consecutive pair, also the 10-day window:
+    --   * e2.<later_date> - e1.<earlier_date> <= 10
+    SELECT DISTINCT e1.<customer_col> AS customer_sk
+    FROM <activity_table_1> e1
+    JOIN <activity_table_2> e2
+      ON e1.<join_key>     = e2.<join_key>
+     AND e1.<earlier_date> < e2.<later_date>
+     AND e2.<later_date> - e1.<earlier_date> <= 10   -- on exactly ONE pair of the chain
+    ...
+)
+SELECT
+    count(*) FILTER (WHERE l.habitual_returner = 1)::DOUBLE
+        / (SELECT count(*) FROM habitual_returner_labels WHERE habitual_returner = 1)
+        AS coverage,
+    avg(l.habitual_returner)::DOUBLE
+        AS purity
+FROM matched m
+JOIN habitual_returner_labels l USING (customer_sk)
+```
+
+---
+
+To search for the answer, you started a sweep of 5760 queries.
+
+The values below are built by this code:
+
+```python
+kinds = ["SS", "SR", "CS", "CR_REFUND", "CR_RETURN", "WS", "WR_REFUND", "WR_RETURN"]
+direct_pairs = [("SS", "SR"), ("CS", "CR_REFUND"), ("CS", "CR_RETURN"), ("WS", "WR_REFUND"), ("WS", "WR_RETURN")]
+keys = ["customer_sk", "item_sk", "transaction_sk", "cdemo_sk", "hdemo_sk", "addr_sk"]
+triplets = sorted(set(
+    [(other, sale, ret) for sale, ret in direct_pairs for other in kinds]
+    + [(sale, ret, other) for sale, ret in direct_pairs for other in kinds]
+))
+specs = [
+    " AND ".join([
+        f"e1.kind = '{first}'",
+        f"e2.kind = '{second}'",
+        f"e3.kind = '{third}'",
+        f"e1.{key1} = e2.{key1}",
+        f"e2.{key2} = e3.{key2}",
+        f"{window_pair}",
+    ])
+    for first, second, third in triplets
+    for key1 in keys
+    for key2 in keys
+    for window_pair in ["e2.date_sk - e1.date_sk <= 10", "e3.date_sk - e2.date_sk <= 10"]
+]
+prefix = """
+WITH events AS MATERIALIZED (
+    SELECT 'SS' AS kind, ss_customer_sk AS customer_sk, ss_sold_date_sk AS date_sk,
+           ss_item_sk AS item_sk, ss_ticket_number AS transaction_sk,
+           ss_cdemo_sk AS cdemo_sk, ss_hdemo_sk AS hdemo_sk, ss_addr_sk AS addr_sk
+    FROM store_sales
+    UNION ALL SELECT 'SR', sr_customer_sk, sr_returned_date_sk, sr_item_sk, sr_ticket_number,
+           sr_cdemo_sk, sr_hdemo_sk, sr_addr_sk FROM store_returns
+    UNION ALL SELECT 'CS', cs_bill_customer_sk, cs_sold_date_sk, cs_item_sk, cs_order_number,
+           cs_bill_cdemo_sk, cs_bill_hdemo_sk, cs_bill_addr_sk FROM catalog_sales
+    UNION ALL SELECT 'CR_REFUND', cr_refunded_customer_sk, cr_returned_date_sk, cr_item_sk, cr_order_number,
+           cr_refunded_cdemo_sk, cr_refunded_hdemo_sk, cr_refunded_addr_sk FROM catalog_returns
+    UNION ALL SELECT 'CR_RETURN', cr_returning_customer_sk, cr_returned_date_sk, cr_item_sk, cr_order_number,
+           cr_returning_cdemo_sk, cr_returning_hdemo_sk, cr_returning_addr_sk FROM catalog_returns
+    UNION ALL SELECT 'WS', ws_bill_customer_sk, ws_sold_date_sk, ws_item_sk, ws_order_number,
+           ws_bill_cdemo_sk, ws_bill_hdemo_sk, ws_bill_addr_sk FROM web_sales
+    UNION ALL SELECT 'WR_REFUND', wr_refunded_customer_sk, wr_returned_date_sk, wr_item_sk, wr_order_number,
+           wr_refunded_cdemo_sk, wr_refunded_hdemo_sk, wr_refunded_addr_sk FROM web_returns
+    UNION ALL SELECT 'WR_RETURN', wr_returning_customer_sk, wr_returned_date_sk, wr_item_sk, wr_order_number,
+           wr_returning_cdemo_sk, wr_returning_hdemo_sk, wr_returning_addr_sk FROM web_returns
+)
+"""
+template = """
+SELECT
+    count(*) FILTER (WHERE l.habitual_returner = 1)::double precision
+        / NULLIF((SELECT count(*) FROM habitual_returner_labels WHERE habitual_returner = 1), 0) AS coverage,
+    avg(l.habitual_returner)::double precision AS purity,
+    (count(*) FILTER (WHERE l.habitual_returner = 1)::double precision
+        / NULLIF((SELECT count(*) FROM habitual_returner_labels WHERE habitual_returner = 1), 0))
+        * coalesce(avg(l.habitual_returner)::double precision, 0) AS score,
+    count(*) AS matched_customers
+FROM (
+    SELECT DISTINCT e1.customer_sk
+    FROM events e1
+    JOIN events e2 ON e1.date_sk < e2.date_sk
+    JOIN events e3 ON e2.date_sk < e3.date_sk
+    WHERE {spec}
+      AND e1.customer_sk IS NOT NULL
+) matched
+JOIN habitual_returner_labels l USING (customer_sk)
+"""
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is the template `template` (defined above), with `{spec}` replaced by one value of `specs`.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 5760 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+5752 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 5752 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

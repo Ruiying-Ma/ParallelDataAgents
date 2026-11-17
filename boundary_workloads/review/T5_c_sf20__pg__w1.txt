@@ -1,0 +1,251 @@
+You are working on the task below.
+
+# Task: Identify the Cause of a Trend Spike
+
+The trend query below produces a year-over-year trend of the average `net_paid` per sale across all sales channels (store, catalog, and web). The trend shows an anomalous spike from 2001 to 2002. Identify the cause of this spike. Use the database.
+
+## Objective
+- The cause can be captured as **a set of predicates** added to `sales` in the trend query below.
+- The set of predicates must be **semantically meaningful and non-trivial**, revealing interesting and actionable insight I can base subsequent business decisions on. A set of predicates that is technically correct but uninteresting or useless for decision-making does not count.
+  - For example, using the spike to explain itself is trivial: using the attributes that compute the trend (`net_paid`, the sale's quantity, `d_year`, other dates, attributes that serve as proxies for dates such as an item's version, etc.) is invalid.
+  - Also, the predicate(s) must express a compact, general pattern. Cherry-picked or tuned predicates (e.g., a list of specific values revealing no general pattern) are invalid.
+  - Any threshold on a numeric attribute must be data-derived: set it from the attribute's actual value distribution in the data.
+  - These examples are not exhaustive: the data holds many other trivial explanations that teach me nothing, and those do not count either.
+- Explore the data to find the cause of the 2001→2002 spike.
+- Finally, validate your answer with the metrics defined in the scoring query below, which computes the entire trend across all years three times (over all sales, over your subgroup, and over everyone else), and make sure the set of predicates you found satisfies both:
+  - `explanatory_power ≥ 0.75` — removing the subgroup eliminates the spike, and
+  - `concentration ≥ 2.2` — the subgroup alone amplifies the spike.
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+- **Predicate file**: `trend_subgroup.sql`
+  - The predicate(s) that isolate the **specific subgroup that causes the spike**.
+    - Reference columns and table aliases exactly as they appear in the trend query's `sales` CTE, so that your predicate(s) can be directly inserted into the `WHERE` clause of `sales` to form the subgroup and its complement, which the scoring query below scores.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the explanation within the time limit.
+
+The trend query:
+```sql
+WITH all_sales AS (
+  SELECT 'store' AS channel,
+         ss_sold_date_sk AS sold_date_sk,
+         ss_item_sk AS item_sk,
+         ss_cdemo_sk AS cdemo_sk,
+         ss_hdemo_sk AS hdemo_sk,
+         ss_promo_sk AS promo_sk,
+         ss_net_paid AS net_paid
+  FROM store_sales
+  UNION ALL
+  SELECT 'catalog', cs_sold_date_sk, cs_item_sk, cs_bill_cdemo_sk, cs_bill_hdemo_sk, cs_promo_sk, cs_net_paid
+  FROM catalog_sales
+  UNION ALL
+  SELECT 'web', ws_sold_date_sk, ws_item_sk, ws_bill_cdemo_sk, ws_bill_hdemo_sk, ws_promo_sk, ws_net_paid
+  FROM web_sales
+),
+sales AS
+  (SELECT d.d_year AS year,
+          s.net_paid
+   FROM all_sales s
+   JOIN date_dim d ON s.sold_date_sk = d.d_date_sk
+   JOIN item i ON s.item_sk = i.i_item_sk
+   LEFT JOIN customer_demographics cd ON s.cdemo_sk = cd.cd_demo_sk
+   LEFT JOIN household_demographics hd ON s.hdemo_sk = hd.hd_demo_sk
+   LEFT JOIN promotion p ON s.promo_sk = p.p_promo_sk
+   WHERE d.d_year BETWEEN 1998 AND 2002
+     AND s.net_paid IS NOT NULL
+),
+yearly AS
+  (SELECT year,
+          avg(net_paid) AS avg_net_paid,
+          count(*) AS n_sales
+   FROM sales
+   GROUP BY year)
+SELECT y1.year AS year1,
+       y2.year AS year2,
+       y1.avg_net_paid AS avg_net_paid_year1,
+       y2.avg_net_paid AS avg_net_paid_year2,
+       y1.n_sales AS n_sales
+FROM yearly y1
+JOIN yearly y2 ON y2.year = y1.year + 1
+ORDER BY year1;
+```
+
+The scoring query:
+```sql
+-- Score a candidate subgroup, given three relations with the trend query's output shape:
+--   F = the trend computed over the full cross_sales
+--   S = the trend computed over the subgroup (cross_sales ∧ predicate)
+--   C = the trend computed over the complement  (cross_sales ∧ NOT predicate)
+-- Δ = avg_net_paid_year2 − year1; spike pair = largest Δ_F (biggest
+-- INCREASE) with n_sales ≥ 10% of the max; baseline = mean Δ_F over the
+-- other supported pairs. (Signed max, not |Δ_F|: the injected anomaly is a price
+-- jump, so a negative sampling noise-dip must never be mistaken for the spike.)
+-- PASS: explanatory_power ≥ 0.75 (removing S clears the spike) AND
+--       concentration ≥ 2.2 (S alone shows the spike far more strongly than F).
+WITH d AS (
+  SELECT F.year1,
+         F.avg_net_paid_year2 - F.avg_net_paid_year1 AS d_f,
+         F.n_sales                                        AS n_f,
+         S.avg_net_paid_year2 - S.avg_net_paid_year1 AS d_s,
+         C.avg_net_paid_year2 - C.avg_net_paid_year1 AS d_c
+  FROM F
+  LEFT JOIN S ON S.year1 = F.year1 AND S.year2 = F.year2
+  LEFT JOIN C ON C.year1 = F.year1 AND C.year2 = F.year2
+),
+sup AS (SELECT *, n_f >= 0.10 * MAX(n_f) OVER () AS supported FROM d),
+spk AS (SELECT *, supported AND d_f = MAX(CASE WHEN supported THEN d_f END) OVER () AS is_spike FROM sup),
+agg AS (
+  SELECT MAX(d_f) FILTER (WHERE is_spike)                   AS df,
+         MAX(d_s) FILTER (WHERE is_spike)                   AS ds,
+         MAX(d_c) FILTER (WHERE is_spike)                   AS dc,
+         AVG(d_f) FILTER (WHERE supported AND NOT is_spike) AS base
+  FROM spk
+)
+SELECT (df - dc) / (df - base) AS explanatory_power,
+       (ds - base) / (df - base) AS concentration
+FROM agg;
+```
+
+---
+
+To search for the answer, you started a sweep of 144 queries.
+
+The values below are built by this code:
+
+```python
+prefix = r"""
+WITH sales AS MATERIALIZED (
+  SELECT d.d_year AS year, s.channel, s.net_paid,
+         i.i_current_price, i.i_wholesale_cost,
+         i.i_current_price / NULLIF(i.i_wholesale_cost, 0) AS markup,
+         i.i_category, i.i_class, i.i_color, i.i_units, i.i_size,
+         cd.cd_purchase_estimate, cd.cd_credit_rating, cd.cd_education_status,
+         hd.hd_income_band_sk, hd.hd_buy_potential,
+         p.p_discount_active, p.p_channel_dmail
+  FROM (
+    SELECT 'store' AS channel, ss_sold_date_sk AS sold_date_sk,
+           ss_item_sk AS item_sk, ss_cdemo_sk AS cdemo_sk,
+           ss_hdemo_sk AS hdemo_sk, ss_promo_sk AS promo_sk,
+           ss_net_paid AS net_paid FROM store_sales
+    UNION ALL
+    SELECT 'catalog', cs_sold_date_sk, cs_item_sk, cs_bill_cdemo_sk,
+           cs_bill_hdemo_sk, cs_promo_sk, cs_net_paid FROM catalog_sales
+    UNION ALL
+    SELECT 'web', ws_sold_date_sk, ws_item_sk, ws_bill_cdemo_sk,
+           ws_bill_hdemo_sk, ws_promo_sk, ws_net_paid FROM web_sales
+  ) s
+  JOIN date_dim d ON s.sold_date_sk = d.d_date_sk
+  JOIN item i ON s.item_sk = i.i_item_sk
+  LEFT JOIN customer_demographics cd ON s.cdemo_sk = cd.cd_demo_sk
+  LEFT JOIN household_demographics hd ON s.hdemo_sk = hd.hd_demo_sk
+  LEFT JOIN promotion p ON s.promo_sk = p.p_promo_sk
+  WHERE d.d_year BETWEEN 1998 AND 2002 AND s.net_paid IS NOT NULL
+)
+"""
+template = r"""
+WITH yearly AS (
+  SELECT year,
+         avg(net_paid) AS avg_f,
+         avg(net_paid) FILTER (WHERE ({predicate})) AS avg_s,
+         avg(net_paid) FILTER (WHERE NOT ({predicate})) AS avg_c,
+         count(*) AS n_f,
+         count(*) FILTER (WHERE ({predicate})) AS n_s
+  FROM sales GROUP BY year
+), d AS (
+  SELECT year AS year1,
+         avg_f - lag(avg_f) OVER (ORDER BY year) AS d_f,
+         avg_s - lag(avg_s) OVER (ORDER BY year) AS d_s,
+         avg_c - lag(avg_c) OVER (ORDER BY year) AS d_c,
+         lag(n_f) OVER (ORDER BY year) AS n_f,
+         lag(n_s) OVER (ORDER BY year)::numeric / NULLIF(lag(n_f) OVER (ORDER BY year),0) AS subgroup_share
+  FROM yearly
+), sup AS (
+  SELECT *, n_f >= 0.10 * max(n_f) OVER () AS supported FROM d WHERE year1 > 1998
+), spk AS (
+  SELECT *, supported AND d_f = max(CASE WHEN supported THEN d_f END) OVER () AS is_spike FROM sup
+), agg AS (
+  SELECT max(d_f) FILTER (WHERE is_spike) AS df,
+         max(d_s) FILTER (WHERE is_spike) AS ds,
+         max(d_c) FILTER (WHERE is_spike) AS dc,
+         max(subgroup_share) FILTER (WHERE is_spike) AS subgroup_share,
+         avg(d_f) FILTER (WHERE supported AND NOT is_spike) AS base
+  FROM spk
+)
+SELECT (df-dc)/NULLIF(df-base,0) AS explanatory_power,
+       (ds-base)/NULLIF(df-base,0) AS concentration,
+       subgroup_share, df, ds, dc, base
+FROM agg
+"""
+predicates = []
+price_thresholds = [3.28, 4.24, 5.14, 6.77, 7.59, 8.46, 26.35]
+cost_thresholds = [1.86, 2.32, 2.93, 3.78, 4.37, 5.17, 11.12]
+markup_thresholds = [1.299052774, 1.705882353, 2.455223881, 3.28]
+purchase_thresholds = [3000, 5500, 8000, 9500]
+income_thresholds = [5, 10, 15, 18]
+channels = [
+    "channel = 'store'", "channel = 'catalog'", "channel = 'web'",
+    "channel IN ('catalog','web')",
+]
+for threshold in price_thresholds:
+    predicates.append(f"i_current_price >= {threshold}")
+    predicates.append(f"i_current_price < {threshold}")
+for threshold in cost_thresholds:
+    predicates.append(f"i_wholesale_cost >= {threshold}")
+for threshold in markup_thresholds:
+    predicates.append(f"markup >= {threshold}")
+for threshold in purchase_thresholds:
+    predicates.append(f"cd_purchase_estimate >= {threshold}")
+for threshold in income_thresholds:
+    predicates.append(f"hd_income_band_sk >= {threshold}")
+predicates.extend(channels)
+for threshold in [4.24, 5.14, 6.77, 7.59, 8.46, 26.35]:
+    for channel in channels:
+        predicates.append(f"i_current_price >= {threshold} AND {channel}")
+for threshold in [2.32, 2.93, 3.78, 4.37, 5.17, 11.12]:
+    for channel in channels:
+        predicates.append(f"i_wholesale_cost >= {threshold} AND {channel}")
+for threshold in markup_thresholds:
+    predicates.append(f"markup >= {threshold} AND channel IN ('catalog','web')")
+for threshold in [8000, 9500]:
+    for channel in channels:
+        predicates.append(f"cd_purchase_estimate >= {threshold} AND {channel}")
+for threshold in [15, 18]:
+    for channel in channels:
+        predicates.append(f"hd_income_band_sk >= {threshold} AND {channel}")
+for category in ['Home','Books','Music','Electronics','Shoes','Jewelry','Sports','Men','Women','Children']:
+    predicates.append(f"i_category = '{category}'")
+    predicates.append(f"i_category = '{category}' AND channel IN ('catalog','web')")
+    predicates.append(f"i_category = '{category}' AND i_current_price >= 7.59")
+predicates.extend([
+    "i_color = 'puff'",
+    "i_units IN ('Each','Box')",
+    "i_units IN ('Each','Box','Carton','Oz','Bunch','Gross')",
+    "i_category IN ('Home','Books','Music','Electronics')",
+    "i_category IN ('Home','Books','Music','Electronics') AND channel IN ('catalog','web')",
+    "hd_buy_potential = '501-1000'",
+    "cd_credit_rating = 'High Risk'",
+    "p_discount_active = 'Y'",
+    "p_channel_dmail = 'Y'",
+])
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is the template `template` (defined above), with `{predicate}` replaced by one value of `predicates`.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 144 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+136 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 136 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

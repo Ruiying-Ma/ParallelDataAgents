@@ -1,0 +1,115 @@
+{
+    "error": false,
+    "statements": [
+        {
+            "node": {
+                "type": "SELECT_NODE",
+                "select_list": [
+                    {
+                        "class": "FUNCTION",
+                        "type": "FUNCTION",
+                        "function_name": "sum",
+                        "children": [
+                            {
+                                "class": "COLUMN_REF",
+                                "type": "COLUMN_REF",
+                                "column_names": [
+                                    "x"
+                                ]
+                            }
+                        ],
+                        "filter": {
+                            "class": "COMPARISON",
+                            "type": "COMPARE_EQUAL",
+                            "left": {
+                                "class": "COLUMN_REF",
+                                "type": "COLUMN_REF",
+                                "column_names": [
+                                    "g"
+                                ]
+                            },
+                            "right": {
+                                "class": "CONSTANT",
+                                "type": "VALUE_CONSTANT",
+                                "value": {
+                                    "type": {
+                                        "id": "VARCHAR",
+                                        "type_info": null
+                                    },
+                                    "is_null": false,
+                                    "value": "F"
+                                }
+                            }
+                        }
+                    }
+                ],
+                "from_table": {
+                    "type": "JOIN",
+                    "left": {
+                        "type": "BASE_TABLE",
+                        "table_name": "t1"
+                    },
+                    "right": {
+                        "type": "BASE_TABLE",
+                        "table_name": "t2"
+                    },
+                    "condition": {
+                        "class": "COMPARISON",
+                        "type": "COMPARE_EQUAL",
+                        "left": {
+                            "class": "COLUMN_REF",
+                            "type": "COLUMN_REF",
+                            "column_names": [
+                                "t1",
+                                "k"
+                            ]
+                        },
+                        "right": {
+                            "class": "COLUMN_REF",
+                            "type": "COLUMN_REF",
+                            "column_names": [
+                                "t2",
+                                "k"
+                            ]
+                        }
+                    },
+                    "join_type": "INNER",
+                    "duplicate_eliminated_columns": []
+                },
+                "where_clause": {
+                    "class": "COMPARISON",
+                    "type": "COMPARE_GREATERTHAN",
+                    "left": {
+                        "class": "COLUMN_REF",
+                        "type": "COLUMN_REF",
+                        "column_names": [
+                            "t1",
+                            "a"
+                        ]
+                    },
+                    "right": {
+                        "class": "CONSTANT",
+                        "type": "VALUE_CONSTANT",
+                        "value": {
+                            "type": {
+                                "id": "INTEGER",
+                                "type_info": null
+                            },
+                            "is_null": false,
+                            "value": 5
+                        }
+                    }
+                },
+                "group_sets": [
+                    [
+                        0
+                    ]
+                ],
+                "aggregate_handling": "STANDARD_HANDLING",
+                "having": null,
+                "qualify": null
+            },
+            "named_param_map": []
+        }
+    ]
+}

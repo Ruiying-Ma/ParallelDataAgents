@@ -1,0 +1,23 @@
+{
+ "wid": "T3_c_sf40__pg__w1",
+ "engine": "pg",
+ "jobs": 5,
+ "worker": "w1",
+ "vm": "parallel-worker-1-correlated-pairs",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T3_c_sf40__pg__w1",
+ "wdir": "/home/ruiying021120/bw/data/T3_c_sf40__pg__w1",
+ "pg_options": "-c work_mem=128MB -c max_parallel_workers_per_gather=2",
+ "pg_prefix": "gender_spending_pattern_c",
+ "env": {
+  "PGHOST": "localhost",
+  "PGPORT": "5433",
+  "PGUSER": "duckloop",
+  "PGPASSFILE": "/home/ruiying021120/pg_cache/.pgpass_duckloop",
+  "DUCKLOOP_PG_SMALL": "gender_spending_pattern_c_sf40_s1,gender_spending_pattern_c_sf40_s2,gender_spending_pattern_c_sf40_s3,gender_spending_pattern_c_sf40_s4,gender_spending_pattern_c_sf40_s5",
+  "DUCKLOOP_PG_LARGE": "gender_spending_pattern_c_sf40_l1,gender_spending_pattern_c_sf40_l2,gender_spending_pattern_c_sf40_l3,gender_spending_pattern_c_sf40_l4,gender_spending_pattern_c_sf40_l5",
+  "DUCKLOOP_PG_FULL": "gender_spending_pattern_c_sf40_full",
+  "DUCKLOOP_PG_SIDECAR_DIR": "/home/ruiying021120/pg_cache/gender_spending_pattern_c/sf40",
+  "DUCKLOOP_PG_SUBSAMPLE": "10000,100000",
+  "DUCKLOOP_ROW_CAP": 50
+ }
+}

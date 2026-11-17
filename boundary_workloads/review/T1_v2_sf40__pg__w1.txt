@@ -1,0 +1,129 @@
+You are working on the task below.
+
+# Task: Identify the Correlated Columns
+
+Identify a highly correlated pair of columns, using the database.
+
+---
+
+## Objective
+
+Find a pair of columns `(x, y)` whose values are highly correlated, where:
+
+- `x` and `y` are two different columns that **physically exist** in the database. Their values are paired into **value-pairs** as follows:
+    - if `x` and `y` are in the **same table**, each row contributes the value-pair `(x, y)`;
+    - if they are in **different tables**, the two tables must be linked by a single join predicate `P`, and each joined row contributes the value-pair `(x, y)`.
+- A value-pair counts only if **both** `x` and `y` are non-null — a pair is dropped when `x` or `y` is null, but no other column in the row needs to be non-null.
+- Over these value-pairs, the pair must reach an **absolute Pearson correlation of at least 0.9**, computed over **at least 10,000** of them, as evaluated by the scoring query below.
+
+The pair must also be **semantically meaningful and non-trivial**: it should reveal an interesting, actionable insight I can base business decisions on. A pair that is technically correlated but useless for decision-making does not count. In particular:
+
+- Surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (a calendar date, clock time, or timestamp, including their surrogate keys) give only trivial correlations.
+- A correlation computed over too few value-pairs (fewer than 10,000) is also trivial — it is merely noise.
+- These are only examples; the data holds many other trivial correlations that clear the threshold yet teach me nothing, and those do not count either.
+
+---
+
+## Deliverables
+
+- **SQL File**: `correlated_pairs.sql`
+    - A query that reports, for your chosen pair, the number of non-null value-pairs and their absolute Pearson correlation — build it from the scoring query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Within that limit, search as comprehensively as possible to find the target pair.
+
+The scoring query:
+```sql
+-- Score a candidate pair (x, y); PASS = n_pairs >= 10000 AND abs_pearson >= 0.9.
+-- Fill: x, y = your two columns; FROM = one table, or two tables joined ON your predicate P.
+SELECT count(*)                                     AS n_pairs,
+       abs(corr(x, y))                              AS abs_pearson,
+       count(*) >= 10000 AND abs(corr(x, y)) >= 0.9 AS pass
+FROM (SELECT {{x}} AS x, {{y}} AS y FROM {{FROM}}) s
+WHERE x IS NOT NULL AND y IS NOT NULL;
+```
+
+---
+
+To search for the answer, you started a sweep of 1990 queries.
+
+The values below are built by this code:
+
+```python
+import itertools
+facts = {
+    "mail_order": {
+        "keys": {"item": "mor_item_sk", "customer": "mor_bill_customer_sk", "profile": "mor_bill_cdemo_sk", "household": "mor_bill_hdemo_sk", "address": "mor_bill_addr_sk"},
+        "measures": ["mor_quantity", "mor_wholesale_cost", "mor_sales_price", "mor_coupon_amt"],
+    },
+    "online_order": {
+        "keys": {"item": "onl_item_sk", "customer": "onl_bill_customer_sk", "profile": "onl_bill_cdemo_sk", "household": "onl_bill_hdemo_sk", "address": "onl_bill_addr_sk"},
+        "measures": ["onl_quantity", "onl_wholesale_cost", "onl_sales_price", "onl_coupon_amt"],
+    },
+    "pos_transaction": {
+        "keys": {"item": "ptx_item_sk", "customer": "ptx_customer_sk", "profile": "ptx_cdemo_sk", "household": "ptx_hdemo_sk", "address": "ptx_addr_sk"},
+        "measures": ["ptx_quantity", "ptx_wholesale_cost", "ptx_sales_price", "ptx_coupon_amt", "ptx_extended_warranty_months"],
+    },
+    "mail_return": {
+        "keys": {"item": "mrt_item_sk", "customer": "mrt_refunded_customer_sk", "profile": "mrt_refunded_cdemo_sk", "household": "mrt_refunded_hdemo_sk", "address": "mrt_refunded_addr_sk"},
+        "measures": ["mrt_return_quantity", "mrt_fee", "mrt_return_ship_cost", "mrt_refunded_cash", "mrt_reversed_charge", "mrt_store_credit"],
+    },
+    "online_return": {
+        "keys": {"item": "ort_item_sk", "customer": "ort_refunded_customer_sk", "profile": "ort_refunded_cdemo_sk", "household": "ort_refunded_hdemo_sk", "address": "ort_refunded_addr_sk"},
+        "measures": ["ort_return_quantity", "ort_fee", "ort_return_ship_cost", "ort_refunded_cash", "ort_reversed_charge", "ort_account_credit"],
+    },
+    "pos_return": {
+        "keys": {"item": "prt_item_sk", "customer": "prt_customer_sk", "profile": "prt_cdemo_sk", "household": "prt_hdemo_sk", "address": "prt_addr_sk"},
+        "measures": ["prt_return_quantity", "prt_fee", "prt_return_ship_cost", "prt_refunded_cash", "prt_reversed_charge", "prt_store_credit"],
+    },
+}
+specs = []
+for left_name, right_name in itertools.combinations(facts, 2):
+    left = facts[left_name]
+    right = facts[right_name]
+    for domain in left["keys"].keys() & right["keys"].keys():
+        for x in left["measures"]:
+            for y in right["measures"]:
+                label = f"{left_name}_{right_name}_{domain}_{x}_{y}"
+                sql = (
+                    f"SELECT '{label}'::text AS label, "
+                    f"{x}::double precision AS x, {y}::double precision AS y "
+                    f"FROM {left_name} JOIN {right_name} "
+                    f"ON {left['keys'][domain]} = {right['keys'][domain]}"
+                )
+                specs.append(sql)
+```
+
+Every query starts with this shared part:
+
+```sql
+WITH dummy AS (SELECT 1)
+```
+
+Each query is this template:
+
+```sql
+SELECT min(label) AS label,
+       count(*) AS n_pairs,
+       CASE WHEN count(*) >= 10
+            THEN coalesce(abs(corr(x, y)), 0)
+            ELSE 0
+       END AS abs_pearson
+FROM ({pair_sql}) pairs
+WHERE x IS NOT NULL AND y IS NOT NULL
+```
+
+with `{pair_sql}` replaced by one value of `specs`.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 1990 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+1982 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 1982 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

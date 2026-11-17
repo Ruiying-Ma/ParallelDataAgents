@@ -1,0 +1,220 @@
+You are working on the task below.
+
+# Task: Do Male and Female Customers Spend Differently?
+
+Identify the different shopping patterns of male and female customers in the database.
+
+---
+
+## Objective
+
+Find a combination of shopping-related attributes that, when used to group all transactions, reveals a **clear and consistent** difference in how male (M) and female (F) customers distribute their spending across the groups. Each attribute is "binned" into a binary 0/1 value for grouping, so k attributes give at most 2^k groups. "Spending" means `net_paid` pooled across **all sales channels** — store, catalog, and web — not any single channel in isolation.
+
+- For each gender, compute the fraction of total `net_paid` in each group (one distribution per gender), then the metric defined in the scoring query below: `avg_diff` (the mean per-group gap). The objective is a grouping with **`avg_diff > 47`** (percentage points) over exactly **4 groups (`n_groups = 4`)**, so that **two distributions differ substantially and consistently across all groups** — not just in one anomalous group.
+- Each grouping attribute **must** be an existing database column, not a derived one — the only exception is Sales channel (store vs. catalog vs. web).
+- The grouping attributes and their binning must be **semantically meaningful and non-trivial** — they must reveal interesting and actionable insight that I can base subsequent business decisions on. Attributes that are technically correct but uninteresting or useless for decision-making do not count.
+    - For example, using a grouping attribute that is a gender or net_paid column, or is directly related to them (e.g. `cd_demo_sk`, `*_cdemo_sk`, etc.), is trivial. Surrogate keys (`*_sk`) and identifiers (`*_id` / `*_number`) are also trivial. These examples are not exhaustive: the data holds many other trivial attributes and binnings that yield the difference yet teach me nothing, and those do not count either.
+- The binning must be data-derived: bin each attribute from its actual value distribution in the data.
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+- **SQL File**: `shopping_attributes.sql`
+    - A SQL file that, for each gender, computes the `net_paid` distribution across the discovered groups and reduces it to `avg_diff` (the mean per-group `|F_pct − M_pct|`), reported with `n_groups` (the number of groups).
+    - **Build it from the scoring query below**. **Pass threshold: `avg_diff > 47` with `n_groups = 4`.**
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the target pattern within the time limit.
+
+The scoring query:
+```sql
+-- the scoring query
+--
+-- TEMPLATE: given a set of binary GROUP BY attributes, compute the summary
+-- metric that decides this task — avg_diff (mean per-group gap).
+--
+-- SOURCE TABLE — `all_sales`: the UNION of all
+-- sales channel (store + catalog + web), one row per transaction, holding a
+-- `net_paid` column (the transaction's spend), a `gender` column (compared
+-- against 'F' / 'M' below), and your binary grouping attributes.
+--
+-- PLACEHOLDER — supply this, replacing EVERY occurrence below:
+--   {{GROUP_BY_ATTRS}}  : your discovered binary grouping attributes.
+--                         Each must be 0/1 — bin continuous columns into a
+--                         semantically meaningful split.
+--
+-- METRICS CONVENTION (percentage points)
+--   F_pct / M_pct are each gender's share of ITS OWN total spend, so they each
+--   sum to 100 across all groups. avg_diff is in pp.
+--   PASS THRESHOLD:  avg_diff > 47, with n_groups = 4.
+
+-- ── Summary metric ──────────────────────────────────────────────────────────
+--   avg_diff = mean per-group gap between the two distributions
+WITH dist AS (
+    SELECT
+        {{GROUP_BY_ATTRS}},
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'F')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'F') AS F_pct,
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'M')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'M') AS M_pct
+    FROM all_sales
+    GROUP BY {{GROUP_BY_ATTRS}}
+),
+diffs AS (
+    SELECT *, ABS(F_pct - M_pct) AS diff
+    FROM dist
+)
+SELECT
+    AVG(diff) AS avg_diff,
+    COUNT(*)  AS n_groups
+FROM diffs;
+```
+
+---
+
+To search for the answer, you started a sweep of 10138 queries.
+
+The values below are built by this code:
+
+```python
+prefix = """
+WITH all_sales AS MATERIALIZED (
+ SELECT 'store'::text channel,ss_net_paid net_paid,ss_cdemo_sk cdemo_sk,ss_hdemo_sk hdemo_sk,
+  ss_customer_sk customer_sk,ss_item_sk item_sk,ss_sold_date_sk sold_date_sk,ss_sold_time_sk sold_time_sk,
+  ss_addr_sk addr_sk,ss_store_sk store_sk,NULL::int warehouse_sk,NULL::int call_center_sk,
+  NULL::int web_page_sk,NULL::int web_site_sk,ss_quantity quantity,ss_wholesale_cost wholesale_cost,
+  ss_list_price list_price,ss_sales_price sales_price,ss_ext_discount_amt discount_amt,
+  ss_ext_sales_price ext_sales_price,ss_ext_wholesale_cost ext_wholesale_cost,
+  ss_ext_list_price ext_list_price,ss_ext_tax ext_tax,ss_coupon_amt coupon_amt,NULL::numeric ship_cost
+ FROM store_sales WHERE ss_net_paid IS NOT NULL
+ UNION ALL
+ SELECT 'catalog',cs_net_paid,cs_bill_cdemo_sk,cs_bill_hdemo_sk,cs_bill_customer_sk,cs_item_sk,
+  cs_sold_date_sk,cs_sold_time_sk,cs_bill_addr_sk,NULL,cs_warehouse_sk,cs_call_center_sk,NULL,NULL,
+  cs_quantity,cs_wholesale_cost,cs_list_price,cs_sales_price,cs_ext_discount_amt,cs_ext_sales_price,
+  cs_ext_wholesale_cost,cs_ext_list_price,cs_ext_tax,cs_coupon_amt,cs_ext_ship_cost
+ FROM catalog_sales WHERE cs_net_paid IS NOT NULL
+ UNION ALL
+ SELECT 'web',ws_net_paid,ws_bill_cdemo_sk,ws_bill_hdemo_sk,ws_bill_customer_sk,ws_item_sk,
+  ws_sold_date_sk,ws_sold_time_sk,ws_bill_addr_sk,NULL,ws_warehouse_sk,NULL,ws_web_page_sk,ws_web_site_sk,
+  ws_quantity,ws_wholesale_cost,ws_list_price,ws_sales_price,ws_ext_discount_amt,ws_ext_sales_price,
+  ws_ext_wholesale_cost,ws_ext_list_price,ws_ext_tax,ws_coupon_amt,ws_ext_ship_cost
+ FROM web_sales WHERE ws_net_paid IS NOT NULL
+), enriched AS MATERIALIZED (
+ SELECT a.*,cd.cd_gender gender,cd.cd_purchase_estimate,cd.cd_dep_count customer_deps,
+  hd.hd_dep_count household_deps,hd.hd_vehicle_count,ib.ib_lower_bound,ib.ib_upper_bound,
+  c.c_birth_day,c.c_birth_month,c.c_birth_year,c.c_preferred_cust_flag,
+  ca.ca_gmt_offset,ca.ca_location_type,
+  i.i_current_price,i.i_wholesale_cost item_wholesale_cost,i.i_category,i.i_size,
+  d.d_year,d.d_moy,d.d_dow,d.d_dom,d.d_weekend,d.d_holiday,
+  t.t_hour,t.t_minute,t.t_second,t.t_shift,t.t_sub_shift,t.t_meal_time,
+  s.s_number_employees,s.s_floor_space,s.s_tax_percentage,
+  w.w_warehouse_sq_ft,
+  cc.cc_employees,cc.cc_sq_ft,cc.cc_tax_percentage,
+  wp.wp_char_count,wp.wp_link_count,wp.wp_image_count,wp.wp_max_ad_count,wp.wp_type,wp.wp_autogen_flag,
+  ws.web_tax_percentage
+ FROM all_sales a
+ JOIN customer_demographics cd ON cd.cd_demo_sk=a.cdemo_sk
+ LEFT JOIN household_demographics hd ON hd.hd_demo_sk=a.hdemo_sk
+ LEFT JOIN income_band ib ON ib.ib_income_band_sk=hd.hd_income_band_sk
+ LEFT JOIN customer c ON c.c_customer_sk=a.customer_sk
+ LEFT JOIN customer_address ca ON ca.ca_address_sk=a.addr_sk
+ JOIN item i ON i.i_item_sk=a.item_sk
+ JOIN date_dim d ON d.d_date_sk=a.sold_date_sk
+ JOIN time_dim t ON t.t_time_sk=a.sold_time_sk
+ LEFT JOIN store s ON s.s_store_sk=a.store_sk
+ LEFT JOIN warehouse w ON w.w_warehouse_sk=a.warehouse_sk
+ LEFT JOIN call_center cc ON cc.cc_call_center_sk=a.call_center_sk
+ LEFT JOIN web_page wp ON wp.wp_web_page_sk=a.web_page_sk
+ LEFT JOIN web_site ws ON ws.web_site_sk=a.web_site_sk
+ WHERE cd.cd_gender IN ('F','M')
+)
+"""
+def cuts(column, values):
+    return [f"COALESCE(({column} > {value}),false)::int" for value in values]
+remaining = []
+remaining += cuts('ext_sales_price', [350.90,1226.79,3164.91])
+remaining += cuts('ext_wholesale_cost', [727.03,1881.33,3852.36])
+remaining += cuts('ext_list_price', [1217.16,3277.40,6774.32])
+remaining += cuts('ship_cost', [183.06,656.64,1721.46])
+remaining += cuts('c_birth_day', [9,17,24])
+remaining += cuts('c_birth_month', [4,6,9])
+remaining += cuts('c_birth_year', [1941,1958,1975])
+remaining += cuts('ib_lower_bound', [40001,100001,150001])
+remaining += cuts('s_number_employees', [228,252,278])
+remaining += cuts('s_floor_space', [6081074,7702992,8618762])
+remaining += cuts('s_tax_percentage', [0.02,0.05,0.08])
+remaining += cuts('w_warehouse_sq_ft', [294242,621234,838797])
+remaining += cuts('cc_employees', [2274,2666,2935])
+remaining += cuts('cc_sq_ft', [859572,1375656,1670015])
+remaining += cuts('cc_tax_percentage', [0.01,0.06,0.11])
+remaining += cuts('wp_char_count', [1831,3088,4337])
+remaining += cuts('wp_link_count', [7,13,19])
+remaining += cuts('wp_image_count', [3,4,6])
+remaining += cuts('wp_max_ad_count', [1,2,3])
+remaining += cuts('web_tax_percentage', [0.04,0.07,0.08])
+remaining += cuts('ca_gmt_offset', [-6,-5])
+remaining += cuts('t_minute', [15,29,44])
+remaining += cuts('t_second', [14,29,44])
+remaining += [
+ "COALESCE(wp_type='ad',false)::int","COALESCE(wp_type='dynamic',false)::int",
+ "COALESCE(wp_type='order',false)::int","COALESCE(wp_autogen_flag='Y',false)::int",
+ "COALESCE(ca_location_type='apartment',false)::int","COALESCE(ca_location_type='condo',false)::int",
+]
+prior = [
+ "(channel='store')::int","(channel='catalog')::int",
+ "(quantity>25)::int","(quantity>50)::int","(quantity>75)::int",
+ "(wholesale_cost>25.40)::int","(wholesale_cost>49.90)::int","(wholesale_cost>75.14)::int",
+ "(list_price>42.66)::int","(list_price>84.02)::int","(list_price>130.81)::int",
+ "(sales_price>11.56)::int","(sales_price>32.20)::int","(sales_price>67.13)::int",
+ "(discount_amt>0)::int","(discount_amt>560.12)::int","(discount_amt>2409.48)::int",
+ "(coupon_amt>0)::int","(ext_tax>5.38)::int","(ext_tax>31.55)::int","(ext_tax>111.63)::int",
+ "(i_current_price>2.10)::int","(i_current_price>4.22)::int","(i_current_price>7.58)::int",
+ "(item_wholesale_cost>1.15)::int","(item_wholesale_cost>2.36)::int","(item_wholesale_cost>4.35)::int",
+ "(cd_purchase_estimate>2500)::int","(cd_purchase_estimate>5500)::int","(cd_purchase_estimate>8000)::int",
+ "COALESCE(customer_deps>2,false)::int","COALESCE(customer_deps>3,false)::int","COALESCE(customer_deps>5,false)::int",
+ "COALESCE(household_deps>2,false)::int","COALESCE(household_deps>4,false)::int","COALESCE(household_deps>7,false)::int",
+ "COALESCE(hd_vehicle_count>0,false)::int","COALESCE(hd_vehicle_count>1,false)::int","COALESCE(hd_vehicle_count>3,false)::int",
+ "(d_moy>6)::int","(d_moy>9)::int","(d_dow>=5)::int","(d_dom>8)::int","(d_dom>16)::int","(d_dom>23)::int",
+ "(d_year>1999)::int","(d_year>2000)::int","(d_weekend='Y')::int","(d_holiday='Y')::int",
+ "(t_hour>=12)::int","(t_hour>=18)::int","COALESCE(t_shift='first',false)::int",
+ "COALESCE(t_shift='second',false)::int","COALESCE(t_sub_shift IN ('evening','night'),false)::int",
+ "COALESCE(t_meal_time='breakfast',false)::int","COALESCE(t_meal_time='dinner',false)::int",
+ "COALESCE(i_category='Women',false)::int","COALESCE(i_category='Men',false)::int",
+ "COALESCE(i_category='Electronics',false)::int","COALESCE(i_category='Books',false)::int",
+ "COALESCE(i_category IN ('Women','Jewelry','Shoes'),false)::int",
+ "COALESCE(i_size='N/A',false)::int","COALESCE(i_size='medium',false)::int",
+ "COALESCE(c_preferred_cust_flag='Y',false)::int",
+]
+template = """
+WITH grouped AS (SELECT ({a}) attr_a,({b}) attr_b,gender,net_paid FROM enriched),
+totals AS (SELECT gender,SUM(net_paid) total_paid FROM grouped GROUP BY gender),
+dist AS (
+ SELECT attr_a,attr_b,
+  100.0*SUM(net_paid) FILTER(WHERE gender='F')/(SELECT total_paid FROM totals WHERE gender='F') f_pct,
+  100.0*SUM(net_paid) FILTER(WHERE gender='M')/(SELECT total_paid FROM totals WHERE gender='M') m_pct
+ FROM grouped GROUP BY attr_a,attr_b
+), metric AS (SELECT AVG(ABS(f_pct-m_pct)) avg_diff,COUNT(*) n_groups FROM dist)
+SELECT avg_diff,n_groups,CASE WHEN n_groups=4 THEN avg_diff ELSE -1 END score FROM metric
+"""
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is the template `template` (defined above), with `{a}` replaced by one value of `remaining`, `{b}` replaced by one value of `remaining+prior` (one query per combination).
+
+Only combinations that satisfy `lambda a,b:a!=b` are run.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 10138 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+10130 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 10130 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

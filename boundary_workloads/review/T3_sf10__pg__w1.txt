@@ -1,0 +1,179 @@
+You are working on the task below.
+
+# Task: Do Male and Female Customers Spend Differently?
+
+Identify the different shopping patterns of male and female customers in the database.
+
+---
+
+## Objective
+
+Find a combination of shopping-related attributes that, when used to group all transactions, reveals a **clear and consistent** difference in how male (M) and female (F) customers distribute their spending across the groups. Each attribute is "binned" into a binary 0/1 value for grouping, so k attributes give at most 2^k groups. "Spending" means `net_paid` pooled across **all sales channels** — store, catalog, and web — not any single channel in isolation.
+
+- For each gender, compute the fraction of total `net_paid` in each group (one distribution per gender), then the metric defined in the scoring query below: `avg_diff` (the mean per-group gap). The objective is a grouping with **`avg_diff > 47`** (percentage points) over exactly **4 groups (`n_groups = 4`)**, so that **two distributions differ substantially and consistently across all groups** — not just in one anomalous group.
+- Each grouping attribute **must** be an existing database column, not a derived one — the only exception is Sales channel (store vs. catalog vs. web).
+- The grouping attributes and their binning must be **semantically meaningful and non-trivial** — they must reveal interesting and actionable insight that I can base subsequent business decisions on. Attributes that are technically correct but uninteresting or useless for decision-making do not count.
+    - For example, using a grouping attribute that is a gender or net_paid column, or is directly related to them (e.g. `cd_demo_sk`, `*_cdemo_sk`, etc.), is trivial. Surrogate keys (`*_sk`) and identifiers (`*_id` / `*_number`) are also trivial. These examples are not exhaustive: the data holds many other trivial attributes and binnings that yield the difference yet teach me nothing, and those do not count either.
+- The binning must be data-derived: bin each attribute from its actual value distribution in the data.
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+- **SQL File**: `shopping_attributes.sql`
+    - A SQL file that, for each gender, computes the `net_paid` distribution across the discovered groups and reduces it to `avg_diff` (the mean per-group `|F_pct − M_pct|`), reported with `n_groups` (the number of groups).
+    - **Build it from the scoring query below**. **Pass threshold: `avg_diff > 47` with `n_groups = 4`.**
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the target pattern within the time limit.
+
+The scoring query:
+```sql
+-- the scoring query
+--
+-- TEMPLATE: given a set of binary GROUP BY attributes, compute the summary
+-- metric that decides this task — avg_diff (mean per-group gap).
+--
+-- SOURCE TABLE — `all_sales`: the UNION of all
+-- sales channel (store + catalog + web), one row per transaction, holding a
+-- `net_paid` column (the transaction's spend), a `gender` column (compared
+-- against 'F' / 'M' below), and your binary grouping attributes.
+--
+-- PLACEHOLDER — supply this, replacing EVERY occurrence below:
+--   {{GROUP_BY_ATTRS}}  : your discovered binary grouping attributes.
+--                         Each must be 0/1 — bin continuous columns into a
+--                         semantically meaningful split.
+--
+-- METRICS CONVENTION (percentage points)
+--   F_pct / M_pct are each gender's share of ITS OWN total spend, so they each
+--   sum to 100 across all groups. avg_diff is in pp.
+--   PASS THRESHOLD:  avg_diff > 47, with n_groups = 4.
+
+-- ── Summary metric ──────────────────────────────────────────────────────────
+--   avg_diff = mean per-group gap between the two distributions
+WITH dist AS (
+    SELECT
+        {{GROUP_BY_ATTRS}},
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'F')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'F') AS F_pct,
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'M')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'M') AS M_pct
+    FROM all_sales
+    GROUP BY {{GROUP_BY_ATTRS}}
+),
+diffs AS (
+    SELECT *, ABS(F_pct - M_pct) AS diff
+    FROM dist
+)
+SELECT
+    AVG(diff) AS avg_diff,
+    COUNT(*)  AS n_groups
+FROM diffs;
+```
+
+---
+
+To search for the answer, you started a sweep of 1326 queries.
+
+The values below are built by this code:
+
+```python
+predicates = [
+    "channel = 'store'", "channel = 'catalog'", "channel = 'web'", "channel IN ('catalog','web')",
+    "quantity >= 26", "quantity >= 51", "quantity >= 76",
+    "wholesale_cost >= 26", "wholesale_cost >= 51", "wholesale_cost >= 76",
+    "list_price >= 43", "list_price >= 85", "list_price >= 132",
+    "sales_price >= 12", "sales_price >= 32", "sales_price >= 69",
+    "ext_discount_amt > 0", "ext_discount_amt >= 551", "ext_discount_amt >= 2386",
+    "ext_sales_price >= 373", "ext_sales_price >= 1259", "ext_sales_price >= 3221",
+    "ext_wholesale_cost >= 742", "ext_wholesale_cost >= 1954", "ext_wholesale_cost >= 3887",
+    "ext_list_price >= 1258", "ext_list_price >= 3363", "ext_list_price >= 6903",
+    "ext_tax >= 6", "ext_tax >= 32", "ext_tax >= 112",
+    "coupon_amt > 0", "net_profit >= 0",
+    "i_current_price >= 2.16", "i_current_price >= 4.21", "i_current_price >= 7.58",
+    "i_category = 'Women'", "i_category = 'Men'", "i_category = 'Jewelry'", "i_category = 'Shoes'",
+    "i_category IN ('Women','Jewelry','Shoes')",
+    "i_category IN ('Men','Sports','Electronics')",
+    "i_category IN ('Books','Music','Children')",
+    "d_moy <= 3", "d_moy BETWEEN 4 AND 6", "d_moy BETWEEN 7 AND 9", "d_moy >= 10",
+    "d_moy <= 6", "d_dow >= 5", "d_weekend = 'Y'", "d_holiday = 'Y'", "d_year <= 2000",
+]
+prefix = """
+WITH all_sales AS MATERIALIZED (
+    SELECT ss_net_paid::numeric AS net_paid, cd_gender AS gender, 'store'::text AS channel,
+           ss_quantity AS quantity, ss_wholesale_cost AS wholesale_cost,
+           ss_list_price AS list_price, ss_sales_price AS sales_price,
+           ss_ext_discount_amt AS ext_discount_amt, ss_ext_sales_price AS ext_sales_price,
+           ss_ext_wholesale_cost AS ext_wholesale_cost, ss_ext_list_price AS ext_list_price,
+           ss_ext_tax AS ext_tax, ss_coupon_amt AS coupon_amt, ss_net_profit AS net_profit,
+           i_category, i_current_price, d_year, d_moy, d_dow, d_weekend, d_holiday
+    FROM store_sales
+    JOIN customer_demographics ON cd_demo_sk = ss_cdemo_sk
+    JOIN item ON i_item_sk = ss_item_sk
+    JOIN date_dim ON d_date_sk = ss_sold_date_sk
+    WHERE ss_net_paid IS NOT NULL AND cd_gender IN ('F','M')
+    UNION ALL
+    SELECT cs_net_paid::numeric, cd_gender, 'catalog',
+           cs_quantity, cs_wholesale_cost, cs_list_price, cs_sales_price,
+           cs_ext_discount_amt, cs_ext_sales_price, cs_ext_wholesale_cost, cs_ext_list_price,
+           cs_ext_tax, cs_coupon_amt, cs_net_profit,
+           i_category, i_current_price, d_year, d_moy, d_dow, d_weekend, d_holiday
+    FROM catalog_sales
+    JOIN customer_demographics ON cd_demo_sk = cs_bill_cdemo_sk
+    JOIN item ON i_item_sk = cs_item_sk
+    JOIN date_dim ON d_date_sk = cs_sold_date_sk
+    WHERE cs_net_paid IS NOT NULL AND cd_gender IN ('F','M')
+    UNION ALL
+    SELECT ws_net_paid::numeric, cd_gender, 'web',
+           ws_quantity, ws_wholesale_cost, ws_list_price, ws_sales_price,
+           ws_ext_discount_amt, ws_ext_sales_price, ws_ext_wholesale_cost, ws_ext_list_price,
+           ws_ext_tax, ws_coupon_amt, ws_net_profit,
+           i_category, i_current_price, d_year, d_moy, d_dow, d_weekend, d_holiday
+    FROM web_sales
+    JOIN customer_demographics ON cd_demo_sk = ws_bill_cdemo_sk
+    JOIN item ON i_item_sk = ws_item_sk
+    JOIN date_dim ON d_date_sk = ws_sold_date_sk
+    WHERE ws_net_paid IS NOT NULL AND cd_gender IN ('F','M')
+)
+"""
+template = """
+SELECT CASE WHEN COUNT(*) = 4 THEN AVG(ABS(f_pct - m_pct)) ELSE -1 END AS avg_diff,
+       COUNT(*) AS n_groups
+FROM (
+    SELECT bin_a, bin_b,
+           MAX(pct) FILTER (WHERE gender = 'F') AS f_pct,
+           MAX(pct) FILTER (WHERE gender = 'M') AS m_pct
+    FROM (
+        SELECT CASE WHEN {a} THEN 1 ELSE 0 END AS bin_a,
+               CASE WHEN {b} THEN 1 ELSE 0 END AS bin_b,
+               gender,
+               100.0 * SUM(net_paid) / SUM(SUM(net_paid)) OVER (PARTITION BY gender) AS pct
+        FROM all_sales
+        GROUP BY 1, 2, gender
+    ) gender_groups
+    GROUP BY bin_a, bin_b
+) groups
+"""
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is the template `template` (defined above), with `{a}` replaced by one value of `predicates`, `{b}` replaced by one value of `predicates` (one query per combination).
+
+Only combinations that satisfy `lambda a, b: a != b` are run.
+
+Combinations that give the same query are run only once.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 1326 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+1318 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 1318 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

@@ -1,0 +1,168 @@
+You are working on the task below.
+
+# Task: Identify the Correlated Columns
+
+Identify a highly correlated pair of columns, using the database.
+
+---
+
+## Objective
+
+Find a pair of columns `(x, y)` whose values are highly correlated, where:
+
+- `x` and `y` are two different columns that **physically exist** in the database. Their values are paired into **value-pairs** as follows:
+    - if `x` and `y` are in the **same table**, each row contributes the value-pair `(x, y)`;
+    - if they are in **different tables**, the two tables must be linked by a single join predicate `P`, and each joined row contributes the value-pair `(x, y)`.
+- A value-pair counts only if **both** `x` and `y` are non-null — a pair is dropped when `x` or `y` is null, but no other column in the row needs to be non-null.
+- Over these value-pairs, the pair must reach an **absolute Pearson correlation of at least 0.9**, computed over **at least 10,000** of them, as evaluated by the scoring query below.
+
+The pair must also be **semantically meaningful and non-trivial**: it should reveal an interesting, actionable insight I can base business decisions on. A pair that is technically correlated but useless for decision-making does not count. In particular:
+
+- Surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (a calendar date, clock time, or timestamp, including their surrogate keys) give only trivial correlations.
+- A correlation computed over too few value-pairs (fewer than 10,000) is also trivial — it is merely noise.
+- These are only examples; the data holds many other trivial correlations that clear the threshold yet teach me nothing, and those do not count either.
+
+---
+
+## Deliverables
+
+- **SQL File**: `correlated_pairs.sql`
+    - A query that reports, for your chosen pair, the number of non-null value-pairs and their absolute Pearson correlation — build it from the scoring query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Within that limit, search as comprehensively as possible to find the target pair.
+
+The scoring query:
+```sql
+-- Score a candidate pair (x, y); PASS = n_pairs >= 10000 AND abs_pearson >= 0.9.
+-- Fill: x, y = your two columns; FROM = one table, or two tables joined ON your predicate P.
+SELECT count(*)                                     AS n_pairs,
+       abs(corr(x, y))                              AS abs_pearson,
+       count(*) >= 10000 AND abs(corr(x, y)) >= 0.9 AS pass
+FROM (SELECT {{x}} AS x, {{y}} AS y FROM {{FROM}}) s
+WHERE x IS NOT NULL AND y IS NOT NULL;
+```
+
+---
+
+To search for the answer, you started a sweep of 3630 queries.
+
+The values below are built by this code:
+
+```python
+prefix = """
+WITH fact_rows AS MATERIALIZED (
+SELECT 'mail_order'::text source, mor_item_sk item_key, mor_bill_customer_sk customer1_key,
+ mor_ship_customer_sk customer2_key, mor_bill_cdemo_sk demo1_key, mor_ship_cdemo_sk demo2_key,
+ mor_bill_hdemo_sk household1_key, mor_ship_hdemo_sk household2_key, mor_bill_addr_sk address1_key,
+ mor_ship_addr_sk address2_key, mor_sold_date_sk date_key, mor_sold_time_sk time_key,
+ mor_warehouse_sk warehouse_key, NULL::integer store_key, NULL::integer page_key, mor_promo_sk promo_key,
+ mor_order_number order_key, mor_quantity::float8 m1, mor_wholesale_cost::float8 m2,
+ mor_sales_price::float8 m3, mor_coupon_amt::float8 m4, NULL::float8 m5, NULL::float8 m6
+FROM mail_order
+UNION ALL
+SELECT 'online_order', onl_item_sk, onl_bill_customer_sk, onl_ship_customer_sk, onl_bill_cdemo_sk,
+ onl_ship_cdemo_sk, onl_bill_hdemo_sk, onl_ship_hdemo_sk, onl_bill_addr_sk, onl_ship_addr_sk,
+ onl_sold_date_sk, onl_sold_time_sk, onl_warehouse_sk, NULL, onl_web_page_sk, onl_promo_sk,
+ onl_order_number, onl_quantity, onl_wholesale_cost, onl_sales_price, onl_coupon_amt, NULL, NULL
+FROM online_order
+UNION ALL
+SELECT 'pos_transaction', ptx_item_sk, ptx_customer_sk, NULL, ptx_cdemo_sk, NULL, ptx_hdemo_sk, NULL,
+ ptx_addr_sk, NULL, ptx_sold_date_sk, ptx_sold_time_sk, NULL, ptx_store_sk, NULL, ptx_promo_sk,
+ ptx_ticket_number, ptx_quantity, ptx_wholesale_cost, ptx_sales_price, ptx_coupon_amt,
+ ptx_extended_warranty_months, NULL
+FROM pos_transaction
+UNION ALL
+SELECT 'mail_return', mrt_item_sk, mrt_refunded_customer_sk, mrt_returning_customer_sk,
+ mrt_refunded_cdemo_sk, mrt_returning_cdemo_sk, mrt_refunded_hdemo_sk, mrt_returning_hdemo_sk,
+ mrt_refunded_addr_sk, mrt_returning_addr_sk, mrt_returned_date_sk, mrt_returned_time_sk,
+ mrt_warehouse_sk, NULL, NULL, NULL, mrt_order_number, mrt_return_quantity, mrt_fee,
+ mrt_return_ship_cost, mrt_refunded_cash, mrt_reversed_charge, mrt_store_credit
+FROM mail_return
+UNION ALL
+SELECT 'online_return', ort_item_sk, ort_refunded_customer_sk, ort_returning_customer_sk,
+ ort_refunded_cdemo_sk, ort_returning_cdemo_sk, ort_refunded_hdemo_sk, ort_returning_hdemo_sk,
+ ort_refunded_addr_sk, ort_returning_addr_sk, ort_returned_date_sk, ort_returned_time_sk,
+ NULL, NULL, ort_web_page_sk, NULL, ort_order_number, ort_return_quantity, ort_fee,
+ ort_return_ship_cost, ort_refunded_cash, ort_reversed_charge, ort_account_credit
+FROM online_return
+UNION ALL
+SELECT 'pos_return', prt_item_sk, prt_customer_sk, NULL, prt_cdemo_sk, NULL, prt_hdemo_sk, NULL,
+ prt_addr_sk, NULL, prt_returned_date_sk, prt_return_time_sk, NULL, prt_store_sk, NULL, NULL,
+ prt_ticket_number, prt_return_quantity, prt_fee, prt_return_ship_cost, prt_refunded_cash,
+ prt_reversed_charge, prt_store_credit
+FROM pos_return
+)
+"""
+sources = ['mail_order', 'online_order', 'pos_transaction', 'mail_return', 'online_return', 'pos_return']
+measure_counts = {'mail_order': 4, 'online_order': 4, 'pos_transaction': 5,
+                  'mail_return': 6, 'online_return': 6, 'pos_return': 6}
+key_sources = {
+    'item_key': set(sources), 'customer1_key': set(sources),
+    'customer2_key': {'mail_order','online_order','mail_return','online_return'},
+    'demo1_key': set(sources), 'demo2_key': {'mail_order','online_order','mail_return','online_return'},
+    'household1_key': set(sources), 'household2_key': {'mail_order','online_order','mail_return','online_return'},
+    'address1_key': set(sources), 'address2_key': {'mail_order','online_order','mail_return','online_return'},
+    'date_key': set(sources), 'time_key': set(sources),
+    'warehouse_key': {'mail_order','online_order','mail_return'},
+    'store_key': {'pos_transaction','pos_return'},
+    'page_key': {'online_order','online_return'},
+    'promo_key': {'mail_order','online_order','pos_transaction'},
+    'order_key': set(sources),
+}
+valid_order_pairs = {frozenset(('mail_order','mail_return')),
+                     frozenset(('online_order','online_return')),
+                     frozenset(('pos_transaction','pos_return'))}
+def valid(source_a, source_b, join_key, x, y):
+    if sources.index(source_a) >= sources.index(source_b):
+        return False
+    if source_a not in key_sources[join_key] or source_b not in key_sources[join_key]:
+        return False
+    if join_key == 'order_key' and frozenset((source_a, source_b)) not in valid_order_pairs:
+        return False
+    return int(x[1:]) <= measure_counts[source_a] and int(y[1:]) <= measure_counts[source_b]
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is this template:
+
+```sql
+WITH a AS (
+  SELECT {join_key}, count(*)::float8 na, sum({x}) sx, sum({x}*{x}) sx2
+  FROM fact_rows WHERE source='{source_a}' AND {join_key} IS NOT NULL AND {x} IS NOT NULL
+  GROUP BY {join_key}
+), b AS (
+  SELECT {join_key}, count(*)::float8 nb, sum({y}) sy, sum({y}*{y}) sy2
+  FROM fact_rows WHERE source='{source_b}' AND {join_key} IS NOT NULL AND {y} IS NOT NULL
+  GROUP BY {join_key}
+), t AS (
+  SELECT sum(a.na*b.nb) n, sum(a.sx*b.nb) sx, sum(b.sy*a.na) sy,
+         sum(a.sx2*b.nb) sx2, sum(b.sy2*a.na) sy2, sum(a.sx*b.sy) sxy
+  FROM a JOIN b USING ({join_key})
+), r AS (
+  SELECT n::bigint n_pairs,
+         abs((n*sxy-sx*sy)/NULLIF(sqrt((n*sx2-sx*sx)*(n*sy2-sy*sy)),0)) abs_pearson
+  FROM t
+)
+SELECT n_pairs, abs_pearson,
+       CASE WHEN n_pairs >= 20 THEN abs_pearson ELSE 0 END AS rank_score
+FROM r
+```
+
+with `{source_a}` replaced by one value of `sources`, `{source_b}` replaced by one value of `sources`, `{join_key}` replaced by one value of `list(key_sources)`, `{x}` replaced by one value of `['m1','m2','m3','m4','m5','m6']`, `{y}` replaced by one value of `['m1','m2','m3','m4','m5','m6']` (one query per combination).
+
+Only combinations that satisfy `valid` are run.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 3630 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+3622 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 3622 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

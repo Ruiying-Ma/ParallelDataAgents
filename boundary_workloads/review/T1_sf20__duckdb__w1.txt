@@ -1,0 +1,171 @@
+You are working on the task below.
+
+# Task: Identify the Correlated Columns
+
+Identify a highly correlated pair of columns, using the database.
+
+---
+
+## Objective
+
+Find a pair of columns `(x, y)` whose values are highly correlated, where:
+
+- `x` and `y` are two different columns that **physically exist** in the database. Their values are paired into **value-pairs** as follows:
+    - if `x` and `y` are in the **same table**, each row contributes the value-pair `(x, y)`;
+    - if they are in **different tables**, the two tables must be linked by a single join predicate `P`, and each joined row contributes the value-pair `(x, y)`.
+- A value-pair counts only if **both** `x` and `y` are non-null — a pair is dropped when `x` or `y` is null, but no other column in the row needs to be non-null.
+- Over these value-pairs, the pair must reach an **absolute Pearson correlation of at least 0.9**, computed over **at least 10,000** of them, as evaluated by the scoring query below.
+
+The pair must also be **semantically meaningful and non-trivial**: it should reveal an interesting, actionable insight I can base business decisions on. A pair that is technically correlated but useless for decision-making does not count. In particular:
+
+- Surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (a calendar date, clock time, or timestamp, including their surrogate keys) give only trivial correlations.
+- A correlation computed over too few value-pairs (fewer than 10,000) is also trivial — it is merely noise.
+- These are only examples; the data holds many other trivial correlations that clear the threshold yet teach me nothing, and those do not count either.
+
+---
+
+## Deliverables
+
+- **SQL File**: `correlated_pairs.sql`
+    - A query that reports, for your chosen pair, the number of non-null value-pairs and their absolute Pearson correlation — build it from the scoring query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Within that limit, search as comprehensively as possible to find the target pair.
+
+The scoring query:
+```sql
+-- Score a candidate pair (x, y); PASS = n_pairs >= 10000 AND abs_pearson >= 0.9.
+-- Fill: x, y = your two columns; FROM = one table, or two tables joined ON your predicate P.
+SELECT count(*)                                     AS n_pairs,
+       abs(corr(x, y))                              AS abs_pearson,
+       count(*) >= 10000 AND abs(corr(x, y)) >= 0.9 AS pass
+FROM (SELECT {{x}} AS x, {{y}} AS y FROM {{FROM}}) s
+WHERE x IS NOT NULL AND y IS NOT NULL;
+```
+
+---
+
+To search for the answer, you started a sweep of 768 queries.
+
+The values below are built by this code:
+
+```python
+configs = {
+    "pos": {
+        "sales_table": "pos_transaction",
+        "return_table": "pos_return",
+        "sales_prefix": "ptx",
+        "return_prefix": "prt",
+        "credit": "store_credit",
+        "keys": [
+            ("item", "item_sk", "item_sk"),
+            ("customer", "customer_sk", "customer_sk"),
+            ("cdemo", "cdemo_sk", "cdemo_sk"),
+            ("hdemo", "hdemo_sk", "hdemo_sk"),
+            ("address", "addr_sk", "addr_sk"),
+            ("date", "sold_date_sk", "returned_date_sk"),
+            ("time", "sold_time_sk", "return_time_sk"),
+            ("order", "ticket_number", "ticket_number"),
+        ],
+    },
+    "mail": {
+        "sales_table": "mail_order",
+        "return_table": "mail_return",
+        "sales_prefix": "mor",
+        "return_prefix": "mrt",
+        "credit": "store_credit",
+        "keys": [
+            ("item", "item_sk", "item_sk"),
+            ("bill_customer", "bill_customer_sk", "refunded_customer_sk"),
+            ("bill_cdemo", "bill_cdemo_sk", "refunded_cdemo_sk"),
+            ("bill_hdemo", "bill_hdemo_sk", "refunded_hdemo_sk"),
+            ("bill_address", "bill_addr_sk", "refunded_addr_sk"),
+            ("ship_customer", "ship_customer_sk", "returning_customer_sk"),
+            ("ship_cdemo", "ship_cdemo_sk", "returning_cdemo_sk"),
+            ("ship_hdemo", "ship_hdemo_sk", "returning_hdemo_sk"),
+            ("ship_address", "ship_addr_sk", "returning_addr_sk"),
+            ("date", "sold_date_sk", "returned_date_sk"),
+            ("time", "sold_time_sk", "returned_time_sk"),
+            ("order", "order_number", "order_number"),
+        ],
+    },
+    "online": {
+        "sales_table": "online_order",
+        "return_table": "online_return",
+        "sales_prefix": "onl",
+        "return_prefix": "ort",
+        "credit": "account_credit",
+        "keys": [
+            ("item", "item_sk", "item_sk"),
+            ("bill_customer", "bill_customer_sk", "refunded_customer_sk"),
+            ("bill_cdemo", "bill_cdemo_sk", "refunded_cdemo_sk"),
+            ("bill_hdemo", "bill_hdemo_sk", "refunded_hdemo_sk"),
+            ("bill_address", "bill_addr_sk", "refunded_addr_sk"),
+            ("ship_customer", "ship_customer_sk", "returning_customer_sk"),
+            ("ship_cdemo", "ship_cdemo_sk", "returning_cdemo_sk"),
+            ("ship_hdemo", "ship_hdemo_sk", "returning_hdemo_sk"),
+            ("ship_address", "ship_addr_sk", "returning_addr_sk"),
+            ("date", "sold_date_sk", "returned_date_sk"),
+            ("time", "sold_time_sk", "returned_time_sk"),
+            ("order", "order_number", "order_number"),
+        ],
+    },
+}
+selects = []
+join_names = []
+for channel, config in configs.items():
+    sales_prefix = config["sales_prefix"]
+    return_prefix = config["return_prefix"]
+    for key_name, sales_key, return_key in config["keys"]:
+        join_name = f"{channel}_{key_name}"
+        join_names.append(join_name)
+        selects.append(
+            f"""
+            SELECT
+                '{join_name}' AS join_name,
+                s.{sales_prefix}_quantity AS sold_quantity,
+                s.{sales_prefix}_wholesale_cost AS wholesale_cost,
+                s.{sales_prefix}_sales_price AS sales_price,
+                s.{sales_prefix}_coupon_amt AS coupon_amt,
+                r.{return_prefix}_return_quantity AS return_quantity,
+                r.{return_prefix}_fee AS fee,
+                r.{return_prefix}_return_ship_cost AS ship_cost,
+                r.{return_prefix}_refunded_cash AS refunded_cash,
+                r.{return_prefix}_reversed_charge AS reversed_charge,
+                r.{return_prefix}_{config['credit']} AS credit
+            FROM {config['sales_table']} s
+            JOIN {config['return_table']} r
+              ON s.{sales_prefix}_{sales_key} = r.{return_prefix}_{return_key}
+            """
+        )
+prefix = "WITH sales_returns AS (\n" + "\nUNION ALL\n".join(selects) + "\n)"
+```
+
+Every query starts with `prefix` (defined above).
+
+Each query is this template:
+
+```sql
+SELECT
+    count(*) AS n_pairs,
+    abs(corr({sales_measure}, {return_measure})) AS abs_pearson
+FROM sales_returns
+WHERE join_name = '{join_name}'
+  AND {sales_measure} IS NOT NULL
+  AND {return_measure} IS NOT NULL
+```
+
+with `{join_name}` replaced by one value of `join_names`, `{sales_measure}` replaced by one value of `["sold_quantity", "wholesale_cost", "sales_price", "coupon_amt"]`, `{return_measure}` replaced by one value of `["return_quantity", "fee", "ship_cost", "refunded_cash", "reversed_charge", "credit"]` (one query per combination).
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 768 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+760 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 760 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

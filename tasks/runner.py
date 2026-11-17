@@ -1244,6 +1244,12 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
             readme_path = _WRAP_POOL_README_LARGE if two_sample else _WRAP_POOL_README_SMALL
         if not readme_path.is_file():
             readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
+    elif variant == "wrap_pool_pertable" and os.environ.get("DUCKLOOP_README"):
+        # README override (env DUCKLOOP_README = a file name in duckloop_readmes/),
+        # e.g. wrap_pool_large_newprompt_gemini.md. No fallback: a missing file is an error.
+        readme_path = REPO_ROOT / "duckloop_readmes" / os.environ["DUCKLOOP_README"]
+        if not readme_path.is_file():
+            raise FileNotFoundError(f"DUCKLOOP_README: {readme_path} not found")
     elif variant == "wrap_pool_pertable":
         # Prefer the variant's own README; fall back to wrap_pool's, then wrap's.
         readme_path = _WRAP_POOL_PERTABLE_README_LARGE if two_sample else _WRAP_POOL_PERTABLE_README_SMALL

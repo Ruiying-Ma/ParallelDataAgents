@@ -1,0 +1,16 @@
+{
+ "wid": "T1_v2_sf40__duckdb__w1",
+ "engine": "duckdb",
+ "jobs": 5,
+ "worker": "w1",
+ "vm": "parallel-worker-1-correlated-pairs",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T1_v2_sf40__duckdb__w1",
+ "wdir": "/home/ruiying021120/bw/data/T1_v2_sf40__duckdb__w1",
+ "memory_limit": "12GB",
+ "threads": 4,
+ "sample": "/home/ruiying021120/db_cache/correlated_pairs_v2/sf40/db.sample.pertable100k.duckdb",
+ "env": {
+  "DUCKLOOP_SUBSAMPLE": "10000,100000",
+  "DUCKLOOP_ROW_CAP": 100
+ }
+}

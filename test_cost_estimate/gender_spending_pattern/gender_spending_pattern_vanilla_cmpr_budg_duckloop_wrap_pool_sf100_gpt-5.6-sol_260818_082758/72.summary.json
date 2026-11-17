@@ -1,0 +1,25 @@
+{
+  "calls": [
+    {
+      "loop_id": "21d0d3b4390d",
+      "type": "execute",
+      "passes": [
+        {
+          "kind": "sample",
+          "dur_s": 0.21137192699995921
+        },
+        {
+          "kind": "large",
+          "dur_s": 1.8241855929999247
+        },
+        {
+          "kind": "full",
+          "dur_s": 186.24290854499998
+        }
+      ],
+      "missing_full": false
+    }
+  ],
+  "missing_full": false,
+  "error": null
+}

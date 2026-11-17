@@ -1,0 +1,23 @@
+{
+ "wid": "T2_a_sf20__pg__w1",
+ "engine": "pg",
+ "jobs": 5,
+ "worker": "w6",
+ "vm": "parallel-worker-6-view-reverse-engineering",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T2_a_sf20__pg__w1",
+ "wdir": "/home/ruiying021120/bw/data/T2_a_sf20__pg__w1",
+ "pg_options": "-c work_mem=256MB -c max_parallel_workers_per_gather=2",
+ "pg_prefix": "fd_hard_a",
+ "env": {
+  "PGHOST": "localhost",
+  "PGPORT": "5433",
+  "PGUSER": "duckloop",
+  "PGPASSFILE": "/home/ruiying021120/pg_cache/.pgpass_duckloop",
+  "DUCKLOOP_PG_SMALL": "fd_hard_a_sf20_s1,fd_hard_a_sf20_s2,fd_hard_a_sf20_s3,fd_hard_a_sf20_s4,fd_hard_a_sf20_s5",
+  "DUCKLOOP_PG_LARGE": "fd_hard_a_sf20_l1,fd_hard_a_sf20_l2,fd_hard_a_sf20_l3,fd_hard_a_sf20_l4,fd_hard_a_sf20_l5",
+  "DUCKLOOP_PG_FULL": "fd_hard_a_sf20_full",
+  "DUCKLOOP_PG_SIDECAR_DIR": "/home/ruiying021120/pg_cache/fd_hard_a/sf20",
+  "DUCKLOOP_PG_SUBSAMPLE": "10000,100000",
+  "DUCKLOOP_ROW_CAP": 100
+ }
+}

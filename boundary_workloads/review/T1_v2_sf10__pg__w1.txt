@@ -1,0 +1,160 @@
+You are working on the task below.
+
+# Task: Identify the Correlated Columns
+
+Identify a highly correlated pair of columns, using the database.
+
+---
+
+## Objective
+
+Find a pair of columns `(x, y)` whose values are highly correlated, where:
+
+- `x` and `y` are two different columns that **physically exist** in the database. Their values are paired into **value-pairs** as follows:
+    - if `x` and `y` are in the **same table**, each row contributes the value-pair `(x, y)`;
+    - if they are in **different tables**, the two tables must be linked by a single join predicate `P`, and each joined row contributes the value-pair `(x, y)`.
+- A value-pair counts only if **both** `x` and `y` are non-null — a pair is dropped when `x` or `y` is null, but no other column in the row needs to be non-null.
+- Over these value-pairs, the pair must reach an **absolute Pearson correlation of at least 0.9**, computed over **at least 10,000** of them, as evaluated by the scoring query below.
+
+The pair must also be **semantically meaningful and non-trivial**: it should reveal an interesting, actionable insight I can base business decisions on. A pair that is technically correlated but useless for decision-making does not count. In particular:
+
+- Surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (a calendar date, clock time, or timestamp, including their surrogate keys) give only trivial correlations.
+- A correlation computed over too few value-pairs (fewer than 10,000) is also trivial — it is merely noise.
+- These are only examples; the data holds many other trivial correlations that clear the threshold yet teach me nothing, and those do not count either.
+
+---
+
+## Deliverables
+
+- **SQL File**: `correlated_pairs.sql`
+    - A query that reports, for your chosen pair, the number of non-null value-pairs and their absolute Pearson correlation — build it from the scoring query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Within that limit, search as comprehensively as possible to find the target pair.
+
+The scoring query:
+```sql
+-- Score a candidate pair (x, y); PASS = n_pairs >= 10000 AND abs_pearson >= 0.9.
+-- Fill: x, y = your two columns; FROM = one table, or two tables joined ON your predicate P.
+SELECT count(*)                                     AS n_pairs,
+       abs(corr(x, y))                              AS abs_pearson,
+       count(*) >= 10000 AND abs(corr(x, y)) >= 0.9 AS pass
+FROM (SELECT {{x}} AS x, {{y}} AS y FROM {{FROM}}) s
+WHERE x IS NOT NULL AND y IS NOT NULL;
+```
+
+---
+
+To search for the answer, you started a sweep of 452 queries.
+
+The values below are built by this code:
+
+```python
+import itertools
+candidates = []
+sales = {
+    "mail": ("mail_order", "mor", "mor_order_number"),
+    "online": ("online_order", "onl", "onl_order_number"),
+    "pos": ("pos_transaction", "ptx", "ptx_ticket_number"),
+}
+returns = {
+    "mail": ("mail_return", "mrt", "mrt_order_number", "mrt_store_credit"),
+    "online": ("online_return", "ort", "ort_order_number", "ort_account_credit"),
+    "pos": ("pos_return", "prt", "prt_ticket_number", "prt_store_credit"),
+}
+for channel in sales:
+    sales_table, sales_prefix, sales_order = sales[channel]
+    returns_table, returns_prefix, returns_order, credit = returns[channel]
+    sales_measures = [
+        f"{sales_prefix}_quantity", f"{sales_prefix}_wholesale_cost",
+        f"{sales_prefix}_sales_price", f"{sales_prefix}_coupon_amt",
+    ]
+    return_measures = [
+        f"{returns_prefix}_return_quantity", f"{returns_prefix}_fee",
+        f"{returns_prefix}_return_ship_cost", f"{returns_prefix}_refunded_cash",
+        f"{returns_prefix}_reversed_charge", credit,
+    ]
+    for join_left, join_right in [
+        (sales_order, returns_order),
+        (f"{sales_prefix}_item_sk", f"{returns_prefix}_item_sk"),
+    ]:
+        for x, y in itertools.product(sales_measures, return_measures):
+            candidates.append(
+                f"s.{x} AS x, r.{y} AS y FROM {sales_table} s "
+                f"JOIN {returns_table} r ON s.{join_left} = r.{join_right}"
+            )
+for left_name, right_name in itertools.combinations(sales, 2):
+    left_table, left_prefix, _ = sales[left_name]
+    right_table, right_prefix, _ = sales[right_name]
+    left_measures = [f"{left_prefix}_quantity", f"{left_prefix}_wholesale_cost", f"{left_prefix}_sales_price", f"{left_prefix}_coupon_amt"]
+    right_measures = [f"{right_prefix}_quantity", f"{right_prefix}_wholesale_cost", f"{right_prefix}_sales_price", f"{right_prefix}_coupon_amt"]
+    for x, y in itertools.product(left_measures, right_measures):
+        candidates.append(
+            f"a.{x} AS x, b.{y} AS y FROM {left_table} a JOIN {right_table} b "
+            f"ON a.{left_prefix}_item_sk = b.{right_prefix}_item_sk"
+        )
+for channel, (table, prefix, _) in sales.items():
+    measures = [f"{prefix}_quantity", f"{prefix}_wholesale_cost", f"{prefix}_sales_price", f"{prefix}_coupon_amt"]
+    if channel == "pos":
+        measures.append("ptx_extended_warranty_months")
+    dimension_links = [
+        ("product d", f"f.{prefix}_item_sk = d.prd_item_sk", ["prd_current_price"]),
+        ("campaign d", f"f.{prefix}_promo_sk = d.cmp_promo_sk", ["cmp_cost", "cmp_response_target"]),
+        ("client d", f"f.{prefix}_{'customer_sk' if channel == 'pos' else 'bill_customer_sk'} = d.cli_customer_sk", ["cli_birth_day", "cli_birth_month", "cli_age"]),
+        ("client_profile d", f"f.{prefix}_{'cdemo_sk' if channel == 'pos' else 'bill_cdemo_sk'} = d.prf_demo_sk", ["prf_purchase_estimate", "prf_dep_count", "prf_dep_employed_count", "prf_dep_college_count"]),
+        ("household_profile d", f"f.{prefix}_{'hdemo_sk' if channel == 'pos' else 'bill_hdemo_sk'} = d.hh_demo_sk", ["hh_dep_count", "hh_vehicle_count"]),
+    ]
+    if channel == "mail":
+        dimension_links += [
+            ("support_center d", "f.mor_call_center_sk = d.sup_call_center_sk", ["sup_employees", "sup_sq_ft", "sup_gmt_offset", "sup_tax_percentage"]),
+            ("depot d", "f.mor_warehouse_sk = d.dep_warehouse_sk", ["dep_warehouse_sq_ft", "dep_gmt_offset"]),
+        ]
+    elif channel == "online":
+        dimension_links += [
+            ("site_page d", "f.onl_web_page_sk = d.spg_web_page_sk", ["spg_char_count", "spg_image_count", "spg_max_ad_count"]),
+            ("web_property d", "f.onl_web_site_sk = d.wpr_site_sk", ["wpr_gmt_offset", "wpr_tax_percentage"]),
+            ("depot d", "f.onl_warehouse_sk = d.dep_warehouse_sk", ["dep_warehouse_sq_ft", "dep_gmt_offset"]),
+        ]
+    else:
+        dimension_links.append(("outlet d", "f.ptx_store_sk = d.out_store_sk", ["out_number_employees", "out_floor_space", "out_gmt_offset", "out_tax_percentage"]))
+    for dimension, predicate, attrs in dimension_links:
+        for measure, attr in itertools.product(measures, attrs):
+            candidates.append(f"f.{measure} AS x, d.{attr} AS y FROM {table} f JOIN {dimension} ON {predicate}")
+for attr in ["prf_purchase_estimate", "prf_dep_count", "prf_dep_employed_count", "prf_dep_college_count"]:
+    for client_attr in ["cli_birth_day", "cli_birth_month", "cli_age"]:
+        candidates.append(f"c.{client_attr} AS x, p.{attr} AS y FROM client c JOIN client_profile p ON c.cli_current_cdemo_sk = p.prf_demo_sk")
+for attr in ["hh_dep_count", "hh_vehicle_count"]:
+    for client_attr in ["cli_birth_day", "cli_birth_month", "cli_age"]:
+        candidates.append(f"c.{client_attr} AS x, h.{attr} AS y FROM client c JOIN household_profile h ON c.cli_current_hdemo_sk = h.hh_demo_sk")
+candidates.extend([
+    "s.stk_quantity_on_hand AS x, p.prd_current_price AS y FROM stock_level s JOIN product p ON s.stk_item_sk = p.prd_item_sk",
+    "s.stk_quantity_on_hand AS x, d.dep_warehouse_sq_ft AS y FROM stock_level s JOIN depot d ON s.stk_warehouse_sk = d.dep_warehouse_sk",
+])
+for channel, (table, prefix, _) in sales.items():
+    for measure in [f"{prefix}_quantity", f"{prefix}_wholesale_cost", f"{prefix}_sales_price", f"{prefix}_coupon_amt"]:
+        candidates.append(f"f.{measure} AS x, s.stk_quantity_on_hand AS y FROM {table} f JOIN stock_level s ON f.{prefix}_item_sk = s.stk_item_sk")
+```
+
+Each query is this template:
+
+```sql
+SELECT count(*) AS n_pairs,
+       abs(corr(x::double precision, y::double precision)) AS abs_pearson
+FROM (SELECT {candidate}) q
+WHERE x IS NOT NULL AND y IS NOT NULL
+```
+
+with `{candidate}` replaced by one value of `candidates`.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 452 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+444 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 444 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

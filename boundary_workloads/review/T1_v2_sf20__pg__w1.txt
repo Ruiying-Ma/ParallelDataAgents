@@ -1,0 +1,164 @@
+You are working on the task below.
+
+# Task: Identify the Correlated Columns
+
+Identify a highly correlated pair of columns, using the database.
+
+---
+
+## Objective
+
+Find a pair of columns `(x, y)` whose values are highly correlated, where:
+
+- `x` and `y` are two different columns that **physically exist** in the database. Their values are paired into **value-pairs** as follows:
+    - if `x` and `y` are in the **same table**, each row contributes the value-pair `(x, y)`;
+    - if they are in **different tables**, the two tables must be linked by a single join predicate `P`, and each joined row contributes the value-pair `(x, y)`.
+- A value-pair counts only if **both** `x` and `y` are non-null — a pair is dropped when `x` or `y` is null, but no other column in the row needs to be non-null.
+- Over these value-pairs, the pair must reach an **absolute Pearson correlation of at least 0.9**, computed over **at least 10,000** of them, as evaluated by the scoring query below.
+
+The pair must also be **semantically meaningful and non-trivial**: it should reveal an interesting, actionable insight I can base business decisions on. A pair that is technically correlated but useless for decision-making does not count. In particular:
+
+- Surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (a calendar date, clock time, or timestamp, including their surrogate keys) give only trivial correlations.
+- A correlation computed over too few value-pairs (fewer than 10,000) is also trivial — it is merely noise.
+- These are only examples; the data holds many other trivial correlations that clear the threshold yet teach me nothing, and those do not count either.
+
+---
+
+## Deliverables
+
+- **SQL File**: `correlated_pairs.sql`
+    - A query that reports, for your chosen pair, the number of non-null value-pairs and their absolute Pearson correlation — build it from the scoring query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Within that limit, search as comprehensively as possible to find the target pair.
+
+The scoring query:
+```sql
+-- Score a candidate pair (x, y); PASS = n_pairs >= 10000 AND abs_pearson >= 0.9.
+-- Fill: x, y = your two columns; FROM = one table, or two tables joined ON your predicate P.
+SELECT count(*)                                     AS n_pairs,
+       abs(corr(x, y))                              AS abs_pearson,
+       count(*) >= 10000 AND abs(corr(x, y)) >= 0.9 AS pass
+FROM (SELECT {{x}} AS x, {{y}} AS y FROM {{FROM}}) s
+WHERE x IS NOT NULL AND y IS NOT NULL;
+```
+
+---
+
+To search for the answer, you started a sweep of 625 queries.
+
+The values below are built by this code:
+
+```python
+candidates = []
+def add_pair(label, left_table, left_column, right_table, right_column, predicate):
+    candidates.append(
+        f"SELECT /*{label}*/ l.{left_column}::float8 AS x, r.{right_column}::float8 AS y "
+        f"FROM {left_table} l JOIN {right_table} r ON {predicate}"
+    )
+def add_cross(label, fact_table, measures, dim_table, attributes, predicate):
+    for measure in measures:
+        for attribute in attributes:
+            add_pair(f"{label}:{measure}:{attribute}", fact_table, measure, dim_table, attribute, predicate)
+sales = {
+    "pos_transaction": ["ptx_quantity", "ptx_wholesale_cost", "ptx_sales_price", "ptx_coupon_amt", "ptx_extended_warranty_months"],
+    "mail_order": ["mor_quantity", "mor_wholesale_cost", "mor_sales_price", "mor_coupon_amt"],
+    "online_order": ["onl_quantity", "onl_wholesale_cost", "onl_sales_price", "onl_coupon_amt"],
+}
+returns = {
+    "pos_return": ["prt_return_quantity", "prt_fee", "prt_return_ship_cost", "prt_refunded_cash", "prt_reversed_charge", "prt_store_credit"],
+    "mail_return": ["mrt_return_quantity", "mrt_fee", "mrt_return_ship_cost", "mrt_refunded_cash", "mrt_reversed_charge", "mrt_store_credit"],
+    "online_return": ["ort_return_quantity", "ort_fee", "ort_return_ship_cost", "ort_refunded_cash", "ort_reversed_charge", "ort_account_credit"],
+}
+profile_attrs = ["prf_purchase_estimate", "prf_dep_count", "prf_dep_employed_count", "prf_dep_college_count"]
+household_attrs = ["hh_dep_count", "hh_vehicle_count"]
+location_attrs = ["loc_gmt_offset"]
+product_attrs = ["prd_current_price"]
+add_cross("ptx_product", "pos_transaction", sales["pos_transaction"], "product", product_attrs, "r.prd_item_sk=l.ptx_item_sk")
+add_cross("ptx_client", "pos_transaction", sales["pos_transaction"], "client", ["cli_age"], "r.cli_customer_sk=l.ptx_customer_sk")
+add_cross("ptx_profile", "pos_transaction", sales["pos_transaction"], "client_profile", profile_attrs, "r.prf_demo_sk=l.ptx_cdemo_sk")
+add_cross("ptx_household", "pos_transaction", sales["pos_transaction"], "household_profile", household_attrs, "r.hh_demo_sk=l.ptx_hdemo_sk")
+add_cross("ptx_location", "pos_transaction", sales["pos_transaction"], "client_location", location_attrs, "r.loc_address_sk=l.ptx_addr_sk")
+add_cross("ptx_campaign", "pos_transaction", sales["pos_transaction"], "campaign", ["cmp_cost", "cmp_response_target"], "r.cmp_promo_sk=l.ptx_promo_sk")
+add_cross("ptx_outlet", "pos_transaction", sales["pos_transaction"], "outlet", ["out_number_employees", "out_floor_space", "out_gmt_offset", "out_tax_percentage"], "r.out_store_sk=l.ptx_store_sk")
+add_cross("prt_product", "pos_return", returns["pos_return"], "product", product_attrs, "r.prd_item_sk=l.prt_item_sk")
+add_cross("prt_client", "pos_return", returns["pos_return"], "client", ["cli_age"], "r.cli_customer_sk=l.prt_customer_sk")
+add_cross("prt_profile", "pos_return", returns["pos_return"], "client_profile", profile_attrs, "r.prf_demo_sk=l.prt_cdemo_sk")
+add_cross("prt_household", "pos_return", returns["pos_return"], "household_profile", household_attrs, "r.hh_demo_sk=l.prt_hdemo_sk")
+add_cross("prt_location", "pos_return", returns["pos_return"], "client_location", location_attrs, "r.loc_address_sk=l.prt_addr_sk")
+add_cross("prt_outlet", "pos_return", returns["pos_return"], "outlet", ["out_number_employees", "out_floor_space", "out_gmt_offset", "out_tax_percentage"], "r.out_store_sk=l.prt_store_sk")
+for role, customer_key, profile_key, household_key, address_key in [
+    ("bill", "mor_bill_customer_sk", "mor_bill_cdemo_sk", "mor_bill_hdemo_sk", "mor_bill_addr_sk"),
+    ("ship", "mor_ship_customer_sk", "mor_ship_cdemo_sk", "mor_ship_hdemo_sk", "mor_ship_addr_sk"),
+]:
+    add_cross(f"mor_{role}_client", "mail_order", sales["mail_order"], "client", ["cli_age"], f"r.cli_customer_sk=l.{customer_key}")
+    add_cross(f"mor_{role}_profile", "mail_order", sales["mail_order"], "client_profile", profile_attrs, f"r.prf_demo_sk=l.{profile_key}")
+    add_cross(f"mor_{role}_household", "mail_order", sales["mail_order"], "household_profile", household_attrs, f"r.hh_demo_sk=l.{household_key}")
+    add_cross(f"mor_{role}_location", "mail_order", sales["mail_order"], "client_location", location_attrs, f"r.loc_address_sk=l.{address_key}")
+add_cross("mor_product", "mail_order", sales["mail_order"], "product", product_attrs, "r.prd_item_sk=l.mor_item_sk")
+add_cross("mor_campaign", "mail_order", sales["mail_order"], "campaign", ["cmp_cost", "cmp_response_target"], "r.cmp_promo_sk=l.mor_promo_sk")
+add_cross("mor_depot", "mail_order", sales["mail_order"], "depot", ["dep_warehouse_sq_ft", "dep_gmt_offset"], "r.dep_warehouse_sk=l.mor_warehouse_sk")
+add_cross("mor_support", "mail_order", sales["mail_order"], "support_center", ["sup_employees", "sup_sq_ft", "sup_gmt_offset", "sup_tax_percentage"], "r.sup_call_center_sk=l.mor_call_center_sk")
+for role, customer_key, profile_key, household_key, address_key in [
+    ("refunded", "mrt_refunded_customer_sk", "mrt_refunded_cdemo_sk", "mrt_refunded_hdemo_sk", "mrt_refunded_addr_sk"),
+    ("returning", "mrt_returning_customer_sk", "mrt_returning_cdemo_sk", "mrt_returning_hdemo_sk", "mrt_returning_addr_sk"),
+]:
+    add_cross(f"mrt_{role}_client", "mail_return", returns["mail_return"], "client", ["cli_age"], f"r.cli_customer_sk=l.{customer_key}")
+    add_cross(f"mrt_{role}_profile", "mail_return", returns["mail_return"], "client_profile", profile_attrs, f"r.prf_demo_sk=l.{profile_key}")
+    add_cross(f"mrt_{role}_household", "mail_return", returns["mail_return"], "household_profile", household_attrs, f"r.hh_demo_sk=l.{household_key}")
+    add_cross(f"mrt_{role}_location", "mail_return", returns["mail_return"], "client_location", location_attrs, f"r.loc_address_sk=l.{address_key}")
+add_cross("mrt_product", "mail_return", returns["mail_return"], "product", product_attrs, "r.prd_item_sk=l.mrt_item_sk")
+add_cross("mrt_depot", "mail_return", returns["mail_return"], "depot", ["dep_warehouse_sq_ft", "dep_gmt_offset"], "r.dep_warehouse_sk=l.mrt_warehouse_sk")
+add_cross("mrt_support", "mail_return", returns["mail_return"], "support_center", ["sup_employees", "sup_sq_ft", "sup_gmt_offset", "sup_tax_percentage"], "r.sup_call_center_sk=l.mrt_call_center_sk")
+for role, customer_key, profile_key, household_key, address_key in [
+    ("bill", "onl_bill_customer_sk", "onl_bill_cdemo_sk", "onl_bill_hdemo_sk", "onl_bill_addr_sk"),
+    ("ship", "onl_ship_customer_sk", "onl_ship_cdemo_sk", "onl_ship_hdemo_sk", "onl_ship_addr_sk"),
+]:
+    add_cross(f"onl_{role}_client", "online_order", sales["online_order"], "client", ["cli_age"], f"r.cli_customer_sk=l.{customer_key}")
+    add_cross(f"onl_{role}_profile", "online_order", sales["online_order"], "client_profile", profile_attrs, f"r.prf_demo_sk=l.{profile_key}")
+    add_cross(f"onl_{role}_household", "online_order", sales["online_order"], "household_profile", household_attrs, f"r.hh_demo_sk=l.{household_key}")
+    add_cross(f"onl_{role}_location", "online_order", sales["online_order"], "client_location", location_attrs, f"r.loc_address_sk=l.{address_key}")
+add_cross("onl_product", "online_order", sales["online_order"], "product", product_attrs, "r.prd_item_sk=l.onl_item_sk")
+add_cross("onl_campaign", "online_order", sales["online_order"], "campaign", ["cmp_cost", "cmp_response_target"], "r.cmp_promo_sk=l.onl_promo_sk")
+add_cross("onl_depot", "online_order", sales["online_order"], "depot", ["dep_warehouse_sq_ft", "dep_gmt_offset"], "r.dep_warehouse_sk=l.onl_warehouse_sk")
+add_cross("onl_page", "online_order", sales["online_order"], "site_page", ["spg_char_count", "spg_image_count", "spg_max_ad_count"], "r.spg_web_page_sk=l.onl_web_page_sk")
+add_cross("onl_site", "online_order", sales["online_order"], "web_property", ["wpr_gmt_offset", "wpr_tax_percentage"], "r.wpr_site_sk=l.onl_web_site_sk")
+for role, customer_key, profile_key, household_key, address_key in [
+    ("refunded", "ort_refunded_customer_sk", "ort_refunded_cdemo_sk", "ort_refunded_hdemo_sk", "ort_refunded_addr_sk"),
+    ("returning", "ort_returning_customer_sk", "ort_returning_cdemo_sk", "ort_returning_hdemo_sk", "ort_returning_addr_sk"),
+]:
+    add_cross(f"ort_{role}_client", "online_return", returns["online_return"], "client", ["cli_age"], f"r.cli_customer_sk=l.{customer_key}")
+    add_cross(f"ort_{role}_profile", "online_return", returns["online_return"], "client_profile", profile_attrs, f"r.prf_demo_sk=l.{profile_key}")
+    add_cross(f"ort_{role}_household", "online_return", returns["online_return"], "household_profile", household_attrs, f"r.hh_demo_sk=l.{household_key}")
+    add_cross(f"ort_{role}_location", "online_return", returns["online_return"], "client_location", location_attrs, f"r.loc_address_sk=l.{address_key}")
+add_cross("ort_product", "online_return", returns["online_return"], "product", product_attrs, "r.prd_item_sk=l.ort_item_sk")
+add_cross("ort_page", "online_return", returns["online_return"], "site_page", ["spg_char_count", "spg_image_count", "spg_max_ad_count"], "r.spg_web_page_sk=l.ort_web_page_sk")
+add_cross("stock_product", "stock_level", ["stk_quantity_on_hand"], "product", product_attrs, "r.prd_item_sk=l.stk_item_sk")
+add_cross("stock_depot", "stock_level", ["stk_quantity_on_hand"], "depot", ["dep_warehouse_sq_ft", "dep_gmt_offset"], "r.dep_warehouse_sk=l.stk_warehouse_sk")
+add_cross("client_profile", "client", ["cli_age"], "client_profile", profile_attrs, "r.prf_demo_sk=l.cli_current_cdemo_sk")
+add_cross("client_household", "client", ["cli_age"], "household_profile", household_attrs, "r.hh_demo_sk=l.cli_current_hdemo_sk")
+add_cross("client_location", "client", ["cli_age"], "client_location", location_attrs, "r.loc_address_sk=l.cli_current_addr_sk")
+```
+
+Each query is this template:
+
+```sql
+SELECT count(*) AS n_pairs, abs(corr(x, y)) AS abs_pearson
+       FROM ({candidate}) candidate_values
+       WHERE x IS NOT NULL AND y IS NOT NULL
+```
+
+with `{candidate}` replaced by one value of `candidates`.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 625 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+617 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 617 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

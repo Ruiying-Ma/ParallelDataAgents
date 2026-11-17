@@ -1,0 +1,64 @@
+untangle_template (f_B) -- per-hole clustering checks on the 8 real con.loop sweeps from results.md
+generated: 2026-09-14 18:56 UTC
+method: fast per-hole cluster_holes/compose_buckets; --crosscheck asserts fast == slow(product) #buckets
+catalogs: extracted read-only from each task's cached sample DB (see per-section 'catalog source')
+==========================================================================================
+
+########################## correlated_pairs (real sf1 sample catalog) ##########################
+catalog source: catalog-json:/tmp/claude-1002/-home-ruiying021120-ParallelAgents/006e2bcf-b2ac-4d3a-b308-d580ad8672f2/scratchpad/catalog_correlated_pairs.json
+
+### correlated_pairs/24.py  (worker worker4)
+    holes=['candidate_sql']  candidates=76  work(sum)=76  -> 1 atomic template(s)
+      hole 'candidate_sql': 1 class(es) -> SKEL:EXPR FROM ID(x76)
+      n=  76  candidate_sql=SKEL:EXPR FROM ID
+      [crosscheck] slow #buckets=1  fast #buckets=1  OK
+
+### correlated_pairs/32.py  (worker worker4)
+    holes=['candidate_sql']  candidates=210  work(sum)=210  -> 1 atomic template(s)
+      hole 'candidate_sql': 1 class(es) -> SKEL:EXPR FROM ID ID JOIN ID ID ON EXPR(x210)
+      n= 210  candidate_sql=SKEL:EXPR FROM ID ID JOIN ID ID ON EXPR
+      [crosscheck] slow #buckets=1  fast #buckets=1  OK
+
+########################## fd_hard (real sf100 small sample catalog) ##########################
+catalog source: catalog-json:/tmp/claude-1002/-home-ruiying021120-ParallelAgents/006e2bcf-b2ac-4d3a-b308-d580ad8672f2/scratchpad/catalog_fd_hard.json
+
+### fd_hard/36.py  (worker worker1)
+    holes=['candidate']  candidates=81  work(sum)=81  -> 1 atomic template(s)
+      hole 'candidate': 1 class(es) -> EPS(x81)
+      n=  81  candidate=EPS
+      [crosscheck] slow #buckets=1  fast #buckets=1  OK
+
+### fd_hard/48.py  (worker worker1)
+    holes=['third']  candidates=72  work(sum)=72  -> 1 atomic template(s)
+      hole 'third': 1 class(es) -> EPS(x72)
+      n=  72  third=EPS
+      [crosscheck] slow #buckets=1  fast #buckets=1  OK
+
+### fd_hard/60.py  (worker worker1)
+    holes=['left_attr', 'right_attr']  candidates<=1521(product; cross-hole filter)  work(sum)=78  -> 1 atomic template(s)
+      hole 'left_attr': 1 class(es) -> EPS(x39)
+      hole 'right_attr': 1 class(es) -> EPS(x39)
+      <=1521  left_attr=EPS  right_attr=EPS
+      [crosscheck] slow #buckets=1  fast #buckets=1  OK
+
+### fd_hard/52.py  (worker worker1)
+    holes=['query']  candidates=393  work(sum)=393  -> 2 atomic template(s)
+      hole 'query': 2 class(es) -> SKEL:SELECT AGG_EXPR FROM ID ID GROUP EXPR(x78), SKEL:SELECT AGG_EXPR FROM ID ID JOIN ID ID ON EXPR GROUP EXPR(x315)
+      n=  78  query=SKEL:SELECT AGG_EXPR FROM ID ID GROUP EXPR
+      n= 315  query=SKEL:SELECT AGG_EXPR FROM ID ID JOIN ID ID ON EXPR GROUP EXPR
+      [crosscheck] slow #buckets=2  fast #buckets=2  OK
+
+########################## gender_spending (real gsp sample catalog) ##########################
+catalog source: catalog-json:/tmp/claude-1002/-home-ruiying021120-ParallelAgents/006e2bcf-b2ac-4d3a-b308-d580ad8672f2/scratchpad/catalog_gsp.json
+
+### gender_spending/26.py  (worker worker5)
+    holes=['candidate']  candidates=67  work(sum)=67  -> 1 atomic template(s)
+      hole 'candidate': 1 class(es) -> EPS(x67)
+      n=  67  candidate=EPS
+      [crosscheck] slow #buckets=1  fast #buckets=1  OK
+
+### gender_spending/26_test.py  (worker worker5)
+    holes=['candidate']  candidates=112  work(sum)=112  -> 1 atomic template(s)
+      hole 'candidate': 1 class(es) -> SKEL:AGG_EXPR(x112)
+      n= 112  candidate=SKEL:AGG_EXPR
+      [crosscheck] slow #buckets=1  fast #buckets=1  OK

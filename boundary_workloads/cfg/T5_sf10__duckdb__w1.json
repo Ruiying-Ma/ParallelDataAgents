@@ -1,0 +1,16 @@
+{
+ "wid": "T5_sf10__duckdb__w1",
+ "engine": "duckdb",
+ "jobs": 5,
+ "worker": "w3",
+ "vm": "parallel-worker-3-gender-spending-pattern-3",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T5_sf10__duckdb__w1",
+ "wdir": "/home/ruiying021120/bw/data/T5_sf10__duckdb__w1",
+ "memory_limit": "20GB",
+ "threads": 8,
+ "sample": "/home/ruiying021120/db_cache/trend_diagnosis_a/sf10/db.sample.duckdb__r1_min5000_max5000",
+ "env": {
+  "DUCKLOOP_SUBSAMPLE": "500000,1000000",
+  "DUCKLOOP_ROW_CAP": 100
+ }
+}

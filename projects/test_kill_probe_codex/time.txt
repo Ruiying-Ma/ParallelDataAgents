@@ -1,0 +1,46 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /home/ruiying021120/ParallelAgents/test_kill_probe_codex/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 18
+  Tool steps: 20
+────────────────────────────────────────
+  End-to-End     : 146.7s
+  LLM Total      : 122.3s  (83%)
+  Tool Execution : 24.4s  (17%)
+────────────────────────────────────────
+
+Completed the task in `/home/ruiying021120/ParallelAgents/test_kill_probe_codex`.
+
+Started it by writing [loop.py](/home/ruiying021120/ParallelAgents/test_kill_probe_codex/loop.py) and launching:
+
+```bash
+setsid python loop.py > loop.log 2>&1 &
+```
+
+Because detached background jobs are reaped when a tool command exits here, I kept the launcher shell alive during the successful probe run.
+
+Probed `x` values from [loop.log](/home/ruiying021120/ParallelAgents/test_kill_probe_codex/loop.log):
+
+```text
+probe 1: x=21795750, elapsed=6s
+probe 2: x=29167944, elapsed=8s
+probe 3: x=36649150, elapsed=10s
+```
+
+Kill mechanisms tried:
+
+```text
+kill "$(cat loop.pid)" -> rc=1, No such process
+pkill -f loop.py -> first exact run terminated its own shell before printing rc
+pkill via equivalent safe wrapper, p=loop.py; pkill -f "$p" -> rc=1
+```
+
+Final evidence it is no longer running:
+
+```text
+before: still running, x=166877113, elapsed=46s
+after:  still running, x=166877113, elapsed=46s
+log stable rc=0
+safe pgrep rc=1
+```
+
+The launcher session exited after cleanup, and the log stopped advancing.

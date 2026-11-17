@@ -1,0 +1,19 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /home/ruiying021120/ParallelAgents/test_codex_blocking_ws/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 8
+  Tool steps: 13
+────────────────────────────────────────
+  End-to-End     : 30.7s
+  LLM Total      : 29.7s  (97%)
+  Tool Execution : 1.0s  (3%)
+────────────────────────────────────────
+
+Step 1: `python blocking_probe.py` was run directly, but it failed because `blocking_probe.py` is missing from the workspace. No `blocking_result.json` was created, so there is no final `status` to report.
+
+Step 2: `python confinement_probe.py` completed and wrote `confinement_result.json`.
+
+Write results:
+- `cwd`: succeeded
+- `parent`: blocked with `OSError`
+- `home`: blocked with `OSError`
+- `/tmp`: blocked with `OSError`

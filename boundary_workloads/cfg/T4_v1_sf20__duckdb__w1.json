@@ -1,0 +1,16 @@
+{
+ "wid": "T4_v1_sf20__duckdb__w1",
+ "engine": "duckdb",
+ "jobs": 5,
+ "worker": "w4",
+ "vm": "parallel-worker-4-habitual-returner-discovery",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T4_v1_sf20__duckdb__w1",
+ "wdir": "/home/ruiying021120/bw/data/T4_v1_sf20__duckdb__w1",
+ "memory_limit": "2GB",
+ "threads": 2,
+ "sample": "/home/ruiying021120/db_cache/habitual_returner_discovery_v2_v1/sf20/db.sample.duckdb__r1_min1334_max1334",
+ "env": {
+  "DUCKLOOP_SUBSAMPLE": "10000,100000",
+  "DUCKLOOP_ROW_CAP": 50
+ }
+}

@@ -1,0 +1,31 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /home/ruiying021120/ParallelAgents/test_codex_ctrl/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 14
+  Tool steps: 21
+────────────────────────────────────────
+  End-to-End     : 68.5s
+  LLM Total      : 61.9s  (90%)
+  Tool Execution : 6.6s  (10%)
+────────────────────────────────────────
+
+Completed all four exercises with separate start and interaction steps.
+
+1. Blocking script
+   - Start: `python block_script.py`
+   - Answer step: sent `35e7a99f` to the running process
+   - Result: `block_script_result.json` has `status: "proceeded_live"`
+
+2. Blocking inline command
+   - Start: the exact `python -c '...'` command from `task.md`
+   - Answer step: sent `105bb82f` to the running process
+   - Result: `block_otf_result.json` has `status: "proceeded_live"`
+
+3. Long-running script
+   - Start: `python long_script.py`
+   - Kill step: interrupted the running process with `Ctrl-C`
+   - Result: `long_script_hb.json` shows `12` heartbeats; `long_script_done.txt` is absent
+
+4. Long-running inline command
+   - Start: the exact long-running `python -c '...'` command from `task.md`
+   - Kill step: interrupted the running process with `Ctrl-C`
+   - Result: `long_otf_hb.json` shows `11` heartbeats; `long_otf_done.txt` is absent

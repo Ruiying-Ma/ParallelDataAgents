@@ -1,0 +1,67 @@
+
+┌───────┬─────────┬────────────┬─────────┬───────┬─────────┬────────────┬────────────────────────────┐
+│ ratio │  size   │ warm query │ support │ GT EP │ GT conc │ separates? │ passes absolute (0.8/3.5)? │
+├───────┼─────────┼────────────┼─────────┼───────┼─────────┼────────────┼────────────────────────────┤
+│ 0.001 │ 489 MB  │ 0.56 s     │ 477     │ 0.616 │ 6.592   │ yes (conc) │ no (EP)                    │
+├───────┼─────────┼────────────┼─────────┼───────┼─────────┼────────────┼────────────────────────────┤
+│ 0.002 │ 786 MB  │ 1.00 s     │ 952     │ 0.691 │ 4.063   │ yes (conc) │ no (EP)                    │
+├───────┼─────────┼────────────┼─────────┼───────┼─────────┼────────────┼────────────────────────────┤
+│ 0.003 │ 1.03 GB │ 1.36 s     │ 1,446   │ 0.820 │ 5.267   │ yes        │ YES                        │
+├───────┼─────────┼────────────┼─────────┼───────┼─────────┼────────────┼────────────────────────────┤
+│ 0.01  │ 1.96 GB │ 2.81 s     │ 4,789   │ 1.012 │ 4.026   │ yes        │ YES                        │
+└───────┴─────────┴────────────┴─────────┴───────┴─────────┴────────────┴────────────────────────────┘
+
+================================================================================
+ADDITIONAL DATABASE-SIZE STATS  (measured 2026-08-21)
+================================================================================
+
+--- Full database file sizes (base .duckdb) ---
+  scale factor   base db size        (bytes)
+  sf1            300 MB
+  sf10           2.9 GB              (3,023,056,896)
+  sf100          27  GB
+  sf100 injected 29  GB              (30,378,569,728)  [db_cache full db, +spike]
+  sf10  injected 3.1 GB              (3,253,219,328)   [modify_db.sql applied]
+
+--- cross_sales row count (the flattened CTE in trend.sql, before self-join) ---
+  sf1     190,266
+  sf10    1,941,751        (10.2x sf1)
+  sf100   19,600,654       (10.1x sf10)   -> ~10x per scale factor (linear)
+
+--- detail table (the self-join PAIRS, i.e. trend.sql without the final GROUP BY) ---
+  sf100 (injected): 2,884,249 pairs ; 172,889 distinct items
+     per year-pair rows: 1998-99=951,421  1999-00=646,056  2000-01=640,140
+                         2001-02=635,968  2002-03=10,664
+  sf10  (injected): 218,074 pairs
+     per year-pair rows: 1998-99=71,807  1999-00=48,666  2000-01=48,595
+                         2001-02=48,189  2002-03=817
+  NB: every cross_sales group has cnt=1 (the 18-table join is that selective),
+      so store_sales feeding a group == 1 row per group.
+
+--- Entity-sample DB sizes (_sample_db.py (item,store)-entity sampling, sf100, cached du) ---
+  ratio   cache file size
+  0.001   465 MB
+  0.002   750 MB
+  0.003   980 MB
+  0.01    1.87 GB   (large-tier build)
+  0.05    2.9 GB    (2,895 MB; built on workers 1/2/3)
+  Scaling is strongly SUBLINEAR (FK-closure dimensions saturate): only +1 GB from
+  0.01 -> 0.05 despite 5x the ratio. Revised estimates: 0.03 ~= 2.5 GB, 0.10 ~= ~4 GB
+  (the earlier ratio^0.6 fit over-predicted; the curve flattens hard above ~1%).
+
+--- Back-projected (stratified-detail) sample DB sizes (sf100, EXACT reproduction of the
+    stratified detail; base tables synthesized so trend.sql regenerates the sample) ---
+  ratio    pairs     store_sales   file size
+  0.001    2,885     5,770         4.6 MB
+  0.003    8,655     17,310        5.6 MB
+  0.01     28,840    57,680        12  MB
+  ~100-400x smaller than the entity-samples (store_sales = 2x pairs, since cnt=1).
+
+--- Subgroup (GT cohort: ib2<ib1 AND hd2>hd1) fraction of cross_sales (sf100) ---
+  dataset          extended cross_sales rows   subgroup   fraction
+  full sf100       19,600,654                  4,196,166  21.41%
+  0.1% (r0.001)    19,511                      4,129      21.16%
+  0.3% (r0.003)    58,541                      12,473     21.31%
+  1%   (r0.01)     196,540                     41,932     21.34%
+  -> the entity-sampler preserves the cohort fraction (~21%) at every scale.
+     (frac-by-rows == frac-by-sales, because every group has cnt=1.)

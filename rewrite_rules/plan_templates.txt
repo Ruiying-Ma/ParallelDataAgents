@@ -1,0 +1,108 @@
+
+=== 52.py ===
+candidates: 393  |  2 clusters  |  catalog=real (/home/ruiying021120/db_cache/fd_hard/sf10/db.duckdb)  |  bind+plan 364 ms, cluster+anti 18 ms  (388 ms total, 4 jobs)
+
+--- cluster 0  (x315) ---
+  PROJECTION
+      Expressions = ["violating_groups", "max_target_count", "determinant_groups"]
+    AGGREGATE
+        Expressions = ["count_star() FILTER (WHERE (target_count > CAST(1 AS BIGINT)))", "max(target_count)", "count_star()"]
+      PROJECTION
+          Expressions = ["a", "b", "target_count"]
+        AGGREGATE
+            Expressions = count(DISTINCT ss_visit_segment)
+            Groups = {query}  ["{…}"]
+          COMPARISON_JOIN
+              Conditions = {query}  (ss_{…}_sk)
+              Join Type = INNER
+            SEQ_SCAN
+                Table = store_sales
+                Type = Sequential Scan
+            SEQ_SCAN
+                Table = {query}  {…}
+                Type = Sequential Scan
+
+--- cluster 1  (x78) ---
+  PROJECTION
+      Expressions = ["violating_groups", "max_target_count", "determinant_groups"]
+    AGGREGATE
+        Expressions = ["count_star() FILTER (WHERE (target_count > CAST(1 AS BIGINT)))", "max(target_count)", "count_star()"]
+      PROJECTION
+          Expressions = ["a", "b", "target_count"]
+        AGGREGATE
+            Expressions = count(DISTINCT ss_visit_segment)
+            Groups = {query}  ["ss_{…}"]
+          SEQ_SCAN
+              Table = store_sales
+              Type = Sequential Scan
+
+=== 60.py ===
+candidates: 741  |  1 clusters  |  catalog=real (/home/ruiying021120/db_cache/fd_hard/sf10/db.duckdb)  |  bind+plan 1211 ms, cluster+anti 129 ms  (1352 ms total, 4 jobs)
+
+--- cluster 0  (x741) ---
+  PROJECTION
+      Expressions = ["violating_groups", "max_targets_per_group", "determinant_groups"]
+    AGGREGATE
+        Expressions = ["count_star() FILTER (WHERE (target_count > CAST(1 AS BIGINT)))", "max(target_count)", "count_star()"]
+      PROJECTION
+          Expressions = ["left_value", "right_value", "target_count"]
+        AGGREGATE
+            Expressions = count(DISTINCT ss_visit_segment)
+            Groups = {left_attr,right_attr}  ["{…}"]
+          COMPARISON_JOIN
+              Conditions = (ss_store_sk = s_store_sk)
+              Join Type = LEFT
+            COMPARISON_JOIN
+                Conditions = (ss_item_sk = i_item_sk)
+                Join Type = LEFT
+              COMPARISON_JOIN
+                  Conditions = (ss_sold_time_sk = t_time_sk)
+                  Join Type = LEFT
+                COMPARISON_JOIN
+                    Conditions = (ss_sold_date_sk = d_date_sk)
+                    Join Type = LEFT
+                  COMPARISON_JOIN
+                      Conditions = (ss_addr_sk = ca_address_sk)
+                      Join Type = LEFT
+                    COMPARISON_JOIN
+                        Conditions = (hd_income_band_sk = ib_income_band_sk)
+                        Join Type = LEFT
+                      COMPARISON_JOIN
+                          Conditions = (ss_hdemo_sk = hd_demo_sk)
+                          Join Type = LEFT
+                        COMPARISON_JOIN
+                            Conditions = (ss_cdemo_sk = cd_demo_sk)
+                            Join Type = LEFT
+                          COMPARISON_JOIN
+                              Conditions = (ss_customer_sk = c_customer_sk)
+                              Join Type = LEFT
+                            SEQ_SCAN
+                                Table = store_sales
+                                Type = Sequential Scan
+                            SEQ_SCAN
+                                Table = customer
+                                Type = Sequential Scan
+                          SEQ_SCAN
+                              Table = customer_demographics
+                              Type = Sequential Scan
+                        SEQ_SCAN
+                            Table = household_demographics
+                            Type = Sequential Scan
+                      SEQ_SCAN
+                          Table = income_band
+                          Type = Sequential Scan
+                    SEQ_SCAN
+                        Table = customer_address
+                        Type = Sequential Scan
+                  SEQ_SCAN
+                      Table = date_dim
+                      Type = Sequential Scan
+                SEQ_SCAN
+                    Table = time_dim
+                    Type = Sequential Scan
+              SEQ_SCAN
+                  Table = item
+                  Type = Sequential Scan
+            SEQ_SCAN
+                Table = store
+                Type = Sequential Scan

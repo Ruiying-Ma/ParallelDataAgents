@@ -1,0 +1,20 @@
+[Unit]
+Description=ParallelAgents on-VM trial queue (one trial per boot; see worker_queue_runner.sh)
+After=network-online.target google-guest-agent.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ruiying021120
+WorkingDirectory=/home/ruiying021120
+ExecStart=/bin/bash /home/ruiying021120/worker_queue_runner.sh
+# a trial is long-running; never restart it automatically
+Restart=no
+TimeoutStartSec=0
+# On an OOM kill, only the killed process dies (the kernel picks the largest, i.e. the agent's
+# runaway script); codex, the trial script and the queue runner keep going, so the agent sees
+# "Killed" and the trial survives (2026-11-09: one agent script used to take down the whole trial).
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

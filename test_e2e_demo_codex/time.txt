@@ -1,0 +1,16 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /tmp/e2e_review/e2e_review_demo_sf1/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 6
+  Tool steps: 6
+────────────────────────────────────────
+  End-to-End     : 21.5s
+  LLM Total      : 20.7s  (96%)
+  Tool Execution : 0.8s  (4%)
+────────────────────────────────────────
+
+Completed the task.
+
+`fib.py` prints the first 15 Fibonacci numbers, using `0` as the first number. I ran it successfully, created `stats.txt`, and showed its contents.
+
+15th Fibonacci number: `377`  
+Sum: `986`

@@ -1,0 +1,6 @@
+{
+  "calls": [],
+  "missing_full": null,
+  "note": "no events file",
+  "error": "ModuleNotFoundError(\"No module named 'activity_meta'\")"
+}

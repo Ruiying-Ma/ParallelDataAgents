@@ -1,0 +1,16 @@
+{
+ "wid": "T5_sf20__duckdb__w3",
+ "engine": "duckdb",
+ "jobs": 5,
+ "worker": "w5",
+ "vm": "parallel-worker-5-trend-diagnosis",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T5_sf20__duckdb__w3",
+ "wdir": "/home/ruiying021120/bw/data/T5_sf20__duckdb__w3",
+ "memory_limit": "8GB",
+ "threads": 4,
+ "sample": "/home/ruiying021120/db_cache/trend_diagnosis_a/sf20/db.sample.duckdb__r1_min688_max688",
+ "env": {
+  "DUCKLOOP_SUBSAMPLE": "500000,1000000",
+  "DUCKLOOP_ROW_CAP": 100
+ }
+}

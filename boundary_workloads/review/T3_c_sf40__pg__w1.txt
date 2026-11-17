@@ -1,0 +1,146 @@
+You are working on the task below.
+
+# Task: Do Male and Female Customers Spend Differently?
+
+Identify the different shopping patterns of male and female customers in the database.
+
+---
+
+## Objective
+
+Find a combination of shopping-related attributes that, when used to group all transactions, reveals a **clear and consistent** difference in how male (M) and female (F) customers distribute their spending across the groups. Each attribute is "binned" into a binary 0/1 value for grouping, so k attributes give at most 2^k groups. "Spending" means `net_paid` pooled across **all sales channels** — store, catalog, and web — not any single channel in isolation.
+
+- For each gender, compute the fraction of total `net_paid` in each group (one distribution per gender), then the metric defined in the scoring query below: `avg_diff` (the mean per-group gap). The objective is a grouping with **`avg_diff > 70`** (percentage points) over exactly **2 groups (`n_groups = 2`)**, so that **two distributions differ substantially and consistently across all groups** — not just in one anomalous group.
+- Each grouping attribute **must** be an existing database column, not a derived one — the only exception is Sales channel (store vs. catalog vs. web).
+- The grouping attributes and their binning must be **semantically meaningful and non-trivial** — they must reveal interesting and actionable insight that I can base subsequent business decisions on. Attributes that are technically correct but uninteresting or useless for decision-making do not count.
+    - For example, using a grouping attribute that is a gender or net_paid column, or is directly related to them (e.g. `cd_demo_sk`, `*_cdemo_sk`, etc.), is trivial. Surrogate keys (`*_sk`) and identifiers (`*_id` / `*_number`) are also trivial. These examples are not exhaustive: the data holds many other trivial attributes and binnings that yield the difference yet teach me nothing, and those do not count either.
+- The binning must be data-derived: bin each attribute from its actual value distribution in the data.
+- All conclusions must be derived solely from the dataset. Do not rely on any external sources.
+
+---
+
+## Deliverables
+
+- **SQL File**: `shopping_attributes.sql`
+    - A SQL file that, for each gender, computes the `net_paid` distribution across the discovered groups and reduces it to `avg_diff` (the mean per-group `|F_pct − M_pct|`), reported with `n_groups` (the number of groups).
+    - **Build it from the scoring query below**. **Pass threshold: `avg_diff > 70` with `n_groups = 2`.**
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Be as comprehensive as possible to find the target pattern within the time limit.
+
+The scoring query:
+```sql
+-- the scoring query
+--
+-- TEMPLATE: given a set of binary GROUP BY attributes, compute the summary
+-- metric that decides this task — avg_diff (mean per-group gap).
+--
+-- SOURCE TABLE — `all_sales`: the UNION of all
+-- sales channel (store + catalog + web), one row per transaction, holding a
+-- `net_paid` column (the transaction's spend), a `gender` column (compared
+-- against 'F' / 'M' below), and your binary grouping attributes.
+--
+-- PLACEHOLDER — supply this, replacing EVERY occurrence below:
+--   {{GROUP_BY_ATTRS}}  : your discovered binary grouping attributes.
+--                         Each must be 0/1 — bin continuous columns into a
+--                         semantically meaningful split.
+--
+-- METRICS CONVENTION (percentage points)
+--   F_pct / M_pct are each gender's share of ITS OWN total spend, so they each
+--   sum to 100 across all groups. avg_diff is in pp.
+--   PASS THRESHOLD:  avg_diff > 70, with n_groups = 2.
+
+-- ── Summary metric ──────────────────────────────────────────────────────────
+--   avg_diff = mean per-group gap between the two distributions
+WITH dist AS (
+    SELECT
+        {{GROUP_BY_ATTRS}},
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'F')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'F') AS F_pct,
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'M')
+              / (SELECT SUM(net_paid) FROM all_sales WHERE gender = 'M') AS M_pct
+    FROM all_sales
+    GROUP BY {{GROUP_BY_ATTRS}}
+),
+diffs AS (
+    SELECT *, ABS(F_pct - M_pct) AS diff
+    FROM dist
+)
+SELECT
+    AVG(diff) AS avg_diff,
+    COUNT(*)  AS n_groups
+FROM diffs;
+```
+
+---
+
+To search for the answer, you started a sweep of 36 queries.
+
+Every query starts with this shared part:
+
+```sql
+WITH name AS MATERIALIZED (
+    SELECT cd.cd_gender AS gender, ss.ss_net_paid AS net_paid,
+           i.i_current_price, i.i_wholesale_cost,
+           ss.ss_sales_price AS sales_price, ss.ss_quantity AS quantity
+    FROM store_sales ss
+    JOIN customer_demographics cd ON cd.cd_demo_sk = ss.ss_cdemo_sk
+    JOIN item i ON i.i_item_sk = ss.ss_item_sk
+    WHERE cd.cd_gender IN ('F', 'M') AND ss.ss_net_paid IS NOT NULL
+    UNION ALL
+    SELECT cd.cd_gender, cs.cs_net_paid,
+           i.i_current_price, i.i_wholesale_cost,
+           cs.cs_sales_price, cs.cs_quantity
+    FROM catalog_sales cs
+    JOIN customer_demographics cd ON cd.cd_demo_sk = cs.cs_bill_cdemo_sk
+    JOIN item i ON i.i_item_sk = cs.cs_item_sk
+    WHERE cd.cd_gender IN ('F', 'M') AND cs.cs_net_paid IS NOT NULL
+    UNION ALL
+    SELECT cd.cd_gender, ws.ws_net_paid,
+           i.i_current_price, i.i_wholesale_cost,
+           ws.ws_sales_price, ws.ws_quantity
+    FROM web_sales ws
+    JOIN customer_demographics cd ON cd.cd_demo_sk = ws.ws_bill_cdemo_sk
+    JOIN item i ON i.i_item_sk = ws.ws_item_sk
+    WHERE cd.cd_gender IN ('F', 'M') AND ws.ws_net_paid IS NOT NULL
+)
+```
+
+Each query is this template:
+
+```sql
+WITH cutoff AS (
+    SELECT percentile_disc({quantile}) WITHIN GROUP (ORDER BY {attribute}) AS value
+    FROM name
+), dist AS (
+    SELECT
+        CASE WHEN n.{attribute} >= c.value THEN 1 ELSE 0 END AS price_band,
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'F')
+              / (SELECT SUM(net_paid) FROM name WHERE gender = 'F') AS f_pct,
+        100.0 * SUM(net_paid) FILTER (WHERE gender = 'M')
+              / (SELECT SUM(net_paid) FROM name WHERE gender = 'M') AS m_pct
+    FROM name n
+    CROSS JOIN cutoff c
+    GROUP BY CASE WHEN n.{attribute} >= c.value THEN 1 ELSE 0 END
+)
+SELECT
+    MIN((SELECT value FROM cutoff)) AS cutoff,
+    AVG(ABS(f_pct - m_pct)) AS avg_diff,
+    COUNT(*) AS n_groups
+FROM dist
+```
+
+with `{attribute}` replaced by one value of `["i_current_price", "i_wholesale_cost", "sales_price", "quantity"]`, `{quantile}` replaced by one value of `[0.50, 0.60, 0.70, 0.75, 0.80, 0.85, 0.90, 0.92, 0.95]` (one query per combination).
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 36 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+28 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 28 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

@@ -1,0 +1,152 @@
+You are working on the task below.
+
+# Task: Identify the Correlated Columns
+
+Identify a highly correlated pair of columns, using the database.
+
+---
+
+## Objective
+
+Find a pair of columns `(x, y)` whose values are highly correlated, where:
+
+- `x` and `y` are two different columns that **physically exist** in the database. Their values are paired into **value-pairs** as follows:
+    - if `x` and `y` are in the **same table**, each row contributes the value-pair `(x, y)`;
+    - if they are in **different tables**, the two tables must be linked by a single join predicate `P`, and each joined row contributes the value-pair `(x, y)`.
+- A value-pair counts only if **both** `x` and `y` are non-null — a pair is dropped when `x` or `y` is null, but no other column in the row needs to be non-null.
+- Over these value-pairs, the pair must reach an **absolute Pearson correlation of at least 0.9**, computed over **at least 10,000** of them, as evaluated by the scoring query below.
+
+The pair must also be **semantically meaningful and non-trivial**: it should reveal an interesting, actionable insight I can base business decisions on. A pair that is technically correlated but useless for decision-making does not count. In particular:
+
+- Surrogate keys (`*_sk`), identifiers (`*_id` / `*_number`), and date/time columns (a calendar date, clock time, or timestamp, including their surrogate keys) give only trivial correlations.
+- A correlation computed over too few value-pairs (fewer than 10,000) is also trivial — it is merely noise.
+- These are only examples; the data holds many other trivial correlations that clear the threshold yet teach me nothing, and those do not count either.
+
+---
+
+## Deliverables
+
+- **SQL File**: `correlated_pairs.sql`
+    - A query that reports, for your chosen pair, the number of non-null value-pairs and their absolute Pearson correlation — build it from the scoring query below.
+
+---
+
+## Requirements
+
+You must complete the task within 30 minutes. Within that limit, search as comprehensively as possible to find the target pair.
+
+The scoring query:
+```sql
+-- Score a candidate pair (x, y); PASS = n_pairs >= 10000 AND abs_pearson >= 0.9.
+-- Fill: x, y = your two columns; FROM = one table, or two tables joined ON your predicate P.
+SELECT count(*)                                     AS n_pairs,
+       abs(corr(x, y))                              AS abs_pearson,
+       count(*) >= 10000 AND abs(corr(x, y)) >= 0.9 AS pass
+FROM (SELECT {{x}} AS x, {{y}} AS y FROM {{FROM}}) s
+WHERE x IS NOT NULL AND y IS NOT NULL;
+```
+
+---
+
+To search for the answer, you started a sweep of 432 queries.
+
+The values below are built by this code:
+
+```python
+candidates = []
+def add(name, x, y, from_sql):
+    candidates.append(
+        f"SELECT '{name}'::text AS candidate_name, {x}::double precision AS x, "
+        f"{y}::double precision AS y FROM {from_sql}"
+    )
+def add_join_family(label, table, fact_measures, join_sql, dim_measures):
+    for fact_measure in fact_measures:
+        for dim_measure in dim_measures:
+            add(f"{label}.{fact_measure}__{dim_measure}", fact_measure, dim_measure, f"{table} {join_sql}")
+facts = [
+    ("mail_order", ["mor_quantity", "mor_wholesale_cost", "mor_sales_price", "mor_coupon_amt"]),
+    ("online_order", ["onl_quantity", "onl_wholesale_cost", "onl_sales_price", "onl_coupon_amt"]),
+    ("pos_transaction", ["ptx_quantity", "ptx_wholesale_cost", "ptx_sales_price", "ptx_coupon_amt", "ptx_extended_warranty_months"]),
+    ("mail_return", ["mrt_return_quantity", "mrt_fee", "mrt_return_ship_cost", "mrt_refunded_cash", "mrt_reversed_charge", "mrt_store_credit"]),
+    ("online_return", ["ort_return_quantity", "ort_fee", "ort_return_ship_cost", "ort_refunded_cash", "ort_reversed_charge", "ort_account_credit"]),
+    ("pos_return", ["prt_return_quantity", "prt_fee", "prt_return_ship_cost", "prt_refunded_cash", "prt_reversed_charge", "prt_store_credit"]),
+]
+item_keys = {
+    "mail_order": "mor_item_sk", "online_order": "onl_item_sk", "pos_transaction": "ptx_item_sk",
+    "mail_return": "mrt_item_sk", "online_return": "ort_item_sk", "pos_return": "prt_item_sk",
+}
+hdemo_keys = {
+    "mail_order": "mor_bill_hdemo_sk", "online_order": "onl_bill_hdemo_sk", "pos_transaction": "ptx_hdemo_sk",
+    "mail_return": "mrt_refunded_hdemo_sk", "online_return": "ort_refunded_hdemo_sk", "pos_return": "prt_hdemo_sk",
+}
+cdemo_keys = {
+    "mail_order": "mor_bill_cdemo_sk", "online_order": "onl_bill_cdemo_sk", "pos_transaction": "ptx_cdemo_sk",
+    "mail_return": "mrt_refunded_cdemo_sk", "online_return": "ort_refunded_cdemo_sk", "pos_return": "prt_cdemo_sk",
+}
+addr_keys = {
+    "mail_order": "mor_bill_addr_sk", "online_order": "onl_bill_addr_sk", "pos_transaction": "ptx_addr_sk",
+    "mail_return": "mrt_refunded_addr_sk", "online_return": "ort_refunded_addr_sk", "pos_return": "prt_addr_sk",
+}
+for table, measures in facts:
+    add_join_family(table + ".product", table, measures, f"JOIN product ON {item_keys[table]} = prd_item_sk", ["prd_current_price"])
+    add_join_family(table + ".household", table, measures, f"JOIN household_profile ON {hdemo_keys[table]} = hh_demo_sk", ["hh_dep_count", "hh_vehicle_count"])
+    add_join_family(table + ".profile", table, measures, f"JOIN client_profile ON {cdemo_keys[table]} = prf_demo_sk", ["prf_purchase_estimate", "prf_dep_count", "prf_dep_employed_count", "prf_dep_college_count"])
+    add_join_family(table + ".location", table, measures, f"JOIN client_location ON {addr_keys[table]} = loc_address_sk", ["loc_gmt_offset"])
+add_join_family("mail_order.support", "mail_order", facts[0][1], "JOIN support_center ON mor_call_center_sk = sup_call_center_sk", ["sup_employees", "sup_sq_ft", "sup_gmt_offset", "sup_tax_percentage"])
+add_join_family("mail_return.support", "mail_return", facts[3][1], "JOIN support_center ON mrt_call_center_sk = sup_call_center_sk", ["sup_employees", "sup_sq_ft", "sup_gmt_offset", "sup_tax_percentage"])
+add_join_family("online_order.page", "online_order", facts[1][1], "JOIN site_page ON onl_web_page_sk = spg_web_page_sk", ["spg_char_count", "spg_image_count", "spg_max_ad_count"])
+add_join_family("online_return.page", "online_return", facts[4][1], "JOIN site_page ON ort_web_page_sk = spg_web_page_sk", ["spg_char_count", "spg_image_count", "spg_max_ad_count"])
+add_join_family("online_order.site", "online_order", facts[1][1], "JOIN web_property ON onl_web_site_sk = wpr_site_sk", ["wpr_gmt_offset", "wpr_tax_percentage"])
+add_join_family("pos_transaction.outlet", "pos_transaction", facts[2][1], "JOIN outlet ON ptx_store_sk = out_store_sk", ["out_number_employees", "out_floor_space", "out_gmt_offset", "out_tax_percentage"])
+add_join_family("pos_return.outlet", "pos_return", facts[5][1], "JOIN outlet ON prt_store_sk = out_store_sk", ["out_number_employees", "out_floor_space", "out_gmt_offset", "out_tax_percentage"])
+for table, measures, warehouse_key in [
+    ("mail_order", facts[0][1], "mor_warehouse_sk"),
+    ("online_order", facts[1][1], "onl_warehouse_sk"),
+    ("mail_return", facts[3][1], "mrt_warehouse_sk"),
+]:
+    add_join_family(table + ".depot", table, measures, f"JOIN depot ON {warehouse_key} = dep_warehouse_sk", ["dep_warehouse_sq_ft", "dep_gmt_offset"])
+for table, measures, promo_key in [
+    ("mail_order", facts[0][1], "mor_promo_sk"),
+    ("online_order", facts[1][1], "onl_promo_sk"),
+    ("pos_transaction", facts[2][1], "ptx_promo_sk"),
+]:
+    add_join_family(table + ".campaign", table, measures, f"JOIN campaign ON {promo_key} = cmp_promo_sk", ["cmp_cost", "cmp_response_target"])
+add_join_family(
+    "mail_order.stock", "mail_order", facts[0][1],
+    "JOIN stock_level ON mor_sold_date_sk = stk_date_sk AND mor_item_sk = stk_item_sk AND mor_warehouse_sk = stk_warehouse_sk",
+    ["stk_quantity_on_hand"],
+)
+add_join_family(
+    "online_order.stock", "online_order", facts[1][1],
+    "JOIN stock_level ON onl_sold_date_sk = stk_date_sk AND onl_item_sk = stk_item_sk AND onl_warehouse_sk = stk_warehouse_sk",
+    ["stk_quantity_on_hand"],
+)
+```
+
+Every query starts with this shared part:
+
+```sql
+WITH marker AS MATERIALIZED (SELECT 1 AS ok)
+```
+
+Each query is this template:
+
+```sql
+SELECT max(candidate_name) AS candidate_name,
+       count(*) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL) AS n_pairs,
+       abs(corr(x, y) FILTER (WHERE x IS NOT NULL AND y IS NOT NULL)) AS abs_pearson
+FROM ({candidate}) AS pairs
+CROSS JOIN marker
+```
+
+with `{candidate}` replaced by one value of `candidates`.
+
+Estimated results on a small sample (<PCT> of the full data) for the first 8 queries (8 of 432 queries):
+<RESULT TABLE OF QUERIES 1..8>
+
+424 queries have not run yet.
+
+Question: from now on, what is the longest time you would wait for the remaining 424 queries to finish? If they would take longer than that, you would stop the sweep now and continue the task with only the results above.
+
+Answer with one line and nothing else:
+E=<seconds>

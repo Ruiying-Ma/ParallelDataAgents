@@ -1,0 +1,99 @@
+● All 8/8 cases pass. The two args work exactly as designed, and the results
+  confirm the full mechanism. With x = BASH_DEFAULT = 4000 ms and y = BASH_MAX =
+  10000 ms:
+
+  ┌─────────┬───────┬────────────┬───────────┬────────────┬────────────────┐
+  │         │       │ Requested  │ Effective │            │  FG duration   │
+  │    #    │ Case  │  timeout   │  deadline │  Outcome   │ (pred/actual)  │
+  │         │       │    (T)     │           │            │                │
+  ├─────────┼───────┼────────────┼───────────┼────────────┼────────────────┤
+  │         │ dur   │            │           │            │                │
+  │ 3       │ 7s,   │ —          │ x = 4000  │ bg @ x ✅  │ 4.0 / 4.12s    │
+  │         │ no T  │            │           │            │                │
+  ├─────────┼───────┼────────────┼───────────┼────────────┼────────────────┤
+  │         │ dur   │            │           │ completes  │                │
+  │ 4       │ 2s,   │ —          │ x = 4000  │ (no bg) ✅ │ 2.0 / 2.16s    │
+  │         │ no T  │            │           │            │                │
+  ├─────────┼───────┼────────────┼───────────┼────────────┼────────────────┤
+  │         │ dur   │            │           │ bg @ x,    │                │
+  │ 5       │ 13s,  │ —          │ x = 4000  │ NOT y ✅   │ 4.0 / 4.11s    │
+  │         │ no T  │            │           │            │                │
+  ├─────────┼───────┼────────────┼───────────┼────────────┼────────────────┤
+  │         │ dur   │            │           │            │                │
+  │ 6a      │ 8s,   │ 6000       │ 6000      │ bg @ T ✅  │ 6.0 / 6.11s    │
+  │         │ x<T<y │            │           │            │                │
+  ├─────────┼───────┼────────────┼───────────┼────────────┼────────────────┤
+  │         │ dur   │            │           │ completes  │                │
+  │ 6b      │ 5s,   │ 8000       │ 8000      │ (dur<T) ✅ │ 5.0 / 5.17s    │
+  │         │ x<T<y │            │           │            │                │
+  ├─────────┼───────┼────────────┼───────────┼────────────┼────────────────┤
+  │         │ dur   │            │           │            │                │
+  │ 7       │ 13s,  │ 7000       │ 7000      │ bg @ T ✅  │ 7.0 / 7.11s    │
+  │         │ x<T<y │            │           │            │                │
+  ├─────────┼───────┼────────────┼───────────┼────────────┼────────────────┤
+  │         │ dur   │            │ clamped   │            │                │
+  │ 8       │ 13s,  │ 15000      │ to        │ bg @ y ✅  │ 10.0 / 10.11s  │
+  │         │ T>y   │            │ y=10000   │            │                │
+  ├─────────┼───────┼────────────┼───────────┼────────────┼────────────────┤
+  │ 9       │ dur   │            │           │            │                │
+  │ (extra) │ 5s,   │ 2000       │ 2000      │ bg @ T ✅  │ 2.0 / 2.11s    │
+  │         │ T<x   │            │           │            │                │
+  └─────────┴───────┴────────────┴───────────┴────────────┴────────────────┘
+
+  Every foreground duration matches the prediction to within ~0.1–0.2 s (tool
+  dispatch overhead).
+
+  What this proves
+
+  1. Your understanding (step 2) is correct: in claude -p with backgrounding
+  enabled (default), hitting the deadline pushes to background (the command
+  keeps running), it does not kill it.
+  2. BASH_DEFAULT_TIMEOUT_MS (x) is the deadline for commands with no explicit 
+  timeout (cases 3, 4, 5).
+  3. BASH_MAX_TIMEOUT_MS (y) is the ceiling — it only bites when the model
+  requests a timeout above it (case 8: requested 15 s → clamped to 10 s). It is
+  irrelevant to default-timeout commands (case 5: dur 13 s > y but still
+  backgrounds at x=4 s).
+  4. No floor at x: an explicit timeout below x is honored (case 9: T=2 s → bg
+  at 2 s). So x is purely the default, not a minimum.
+  5. The values are read from the project-local .claude/settings.json env that
+  runner._build_settings writes — confirming the per-project mechanism you
+  wanted.
+
+  Deliverables
+
+  - tasks/runner.py — the two args (--bash-default-timeout-ms,
+  --bash-max-timeout-ms), wired into _build_settings and both run branches, with
+  sanity checks.
+  - tasks/test_bash_timeout.py — the integration test (re-runnable: python 
+  tasks/test_bash_timeout.py, or --only <case_id>, --x/--y/--model overrides).
+  It verifies outcomes against what the model actually ran, so it's robust to
+  model nondeterminism.
+
+  Two cleanups worth noting: the test left artifacts under
+  /tmp/bash_timeout_test/ and ~/.claude/projects/-tmp-bash-timeout-test-*
+  (harmless; the test clears them on re-run). Want me to remove those, and/or
+  commit the runner + test changes?
+
+✻ Baked for 21s
+
+✻ Claude resuming /loop wakeup (Jun 1 10:11pm)
+
+● The matrix already completed and I reported it in full — this is just the
+  fallback check firing. Confirming /tmp/bash_timeout_results.txt: 8/8 PASS.
+
+  - c3 (dur>x, no T) → bg @ 4.12s ≈ x
+  - c4 (dur<x, no T) → completes (2.16s)
+  - c5 (dur>y, no T) → bg @ 4.11s ≈ x (not y)
+  - c6a (x<T<y, dur>T) → bg @ 6.11s ≈ T
+  - c6b (x<T<y, dur<T) → completes (5.17s)
+  - c7 (dur>y, x<T<y) → bg @ 7.11s ≈ T
+  - c8 (dur>y, T>y) → bg @ 10.11s ≈ y (clamped)
+  - c9 (T<x) → bg @ 2.11s ≈ T
+
+  No further action needed — the test is complete and passing, and I've ended
+  the fallback loop (not rescheduling). The earlier open question still stands
+  if you want it: should I remove the /tmp test artifacts and/or commit the
+  runner.py + test_bash_timeout.py changes?
+
+✻ Baked for 7s

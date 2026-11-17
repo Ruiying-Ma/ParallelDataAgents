@@ -1,0 +1,80 @@
+{
+ "w4": [
+  "T1_sf10__duckdb__w1",
+  "T1_sf10__pg__w1",
+  "T1_sf20__duckdb__w1",
+  "T1_sf20__pg__w1",
+  "T1_sf40__duckdb__w1",
+  "T1_sf40__pg__w1",
+  "T4_sf20__duckdb__w2",
+  "T4_sf20__pg__w2",
+  "T4_v1_sf10__duckdb__w1",
+  "T4_v1_sf10__pg__w2",
+  "T4_v1_sf20__duckdb__w1",
+  "T4_v1_sf20__pg__w1",
+  "T4_v1_sf40__duckdb__w1",
+  "T4_v1_sf40__pg__w1"
+ ],
+ "w1": [
+  "T1_v2_sf10__duckdb__w2",
+  "T1_v2_sf10__pg__w1",
+  "T1_v2_sf20__duckdb__w1",
+  "T1_v2_sf20__pg__w1",
+  "T1_v2_sf40__duckdb__w1",
+  "T1_v2_sf40__pg__w1",
+  "T2_sf10__duckdb__w1",
+  "T2_sf10__pg__w1",
+  "T2_sf20__duckdb__w1",
+  "T2_sf20__pg__w2",
+  "T2_sf40__duckdb__w3",
+  "T2_sf40__pg__w3",
+  "T3_c_sf10__duckdb__w1",
+  "T3_c_sf10__pg__w1",
+  "T3_c_sf20__duckdb__w1",
+  "T3_c_sf20__pg__w1",
+  "T3_c_sf40__duckdb__w1",
+  "T3_c_sf40__pg__w1"
+ ],
+ "w6": [
+  "T2_a_sf10__duckdb__w1",
+  "T2_a_sf10__pg__w1",
+  "T2_a_sf20__duckdb__w1",
+  "T2_a_sf20__pg__w1",
+  "T2_a_sf40__duckdb__w1",
+  "T2_a_sf40__pg__w1",
+  "T3_b_sf10__duckdb__w1",
+  "T3_b_sf10__pg__w2"
+ ],
+ "w2": [
+  "T3_b_sf20__duckdb__w1",
+  "T3_b_sf20__pg__w1",
+  "T3_b_sf40__duckdb__w1",
+  "T3_b_sf40__pg__w1",
+  "T4_sf10__duckdb__w1",
+  "T4_sf10__pg__w1",
+  "T4_sf40__duckdb__w1",
+  "T4_sf40__pg__w1",
+  "T5_c_sf10__duckdb__w1",
+  "T5_c_sf10__pg__w1"
+ ],
+ "w5": [
+  "T3_sf10__duckdb__w1",
+  "T3_sf10__pg__w1",
+  "T3_sf20__duckdb__w1",
+  "T3_sf20__pg__w1",
+  "T3_sf40__duckdb__w1",
+  "T3_sf40__pg__w1",
+  "T5_c_sf20__duckdb__w1",
+  "T5_c_sf20__pg__w1",
+  "T5_sf20__duckdb__w3",
+  "T5_sf20__pg__w1"
+ ],
+ "w3": [
+  "T5_c_sf40__duckdb__w1",
+  "T5_c_sf40__pg__w1",
+  "T5_sf10__duckdb__w1",
+  "T5_sf10__pg__w1",
+  "T5_sf40__duckdb__w1",
+  "T5_sf40__pg__w1"
+ ]
+}

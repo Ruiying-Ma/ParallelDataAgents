@@ -1,0 +1,192 @@
+================================================================================
+UNTANGLE_TEMPLATE -- API MANUAL
+module: rewrite_rules/untangle_template.py
+purpose: split a duckloop sweep (template + per-hole candidate lists) into ATOMIC
+         TEMPLATES -- groups whose instantiated queries share one unoptimized
+         logical-plan shape (operator type + children types), with each hole
+         decomposed into atomic sub-holes.
+see also: unentangle_template.txt (framework + Algorithm A), untangle_atomic_templates.txt (worked 8 tests)
+================================================================================
+
+ONE-LINE FLOW
+-------------
+    catalog  ->  (template, assignments)  ->  untangle_rows  ->  [{template, signatures, columns, rows}]
+    with a VERIFIED 1-1 mapping between input instantiated queries and output rows.
+
+
+================================================================================
+1. THE END-TO-END CALL:  untangle_rows
+================================================================================
+Signature:
+    untangle_rows(template, assignments,
+                  func_cat=DEFAULT_FUNC_CAT, expandable=DEFAULT_EXPANDABLE,
+                  reserved=DEFAULT_RESERVED, table_columns=DEFAULT_TABLE_COLUMNS,
+                  verify=True) -> list[dict]
+
+Inputs:
+    template     : str with placeholders "{hole}".
+    assignments  : list[dict] -- the ACTUAL instantiated queries, one dict {hole: value}
+                   per query (honors any cross-hole where/distinct of the sweep).
+    func_cat, expandable, reserved, table_columns : the CATALOG (see section 3);
+                   defaults are DuckDB built-ins.
+    verify       : if True, assert the bijection (count preserved + 1-1 re-render).
+
+Returns: list of ATOMIC TEMPLATES, each a dict:
+    {"template":   <template with each hole replaced by its frame + {sub-hole} placeholders>,
+     "signatures": {orig_hole: signature, ...},     # why these group together
+     "columns":    [sub_hole_name, ...],            # tuple layout (order of values in a row)
+     "rows":       [(v0, v1, ...), ...]}            # ONE tuple per instantiated query
+
+Guarantees (asserted when verify=True):
+    - COUNT preserved: sum over items of len(rows) == len(assignments).
+    - 1-1 MAPPING: each row re-renders (its atomic template) to the SAME query the
+      original template renders from its assignment (normalized).
+    - Every candidate within one atomic template has the same unoptimized op-tree shape,
+      subject to the two residuals in section 6.
+
+Example:
+    import duckdb, untangle_template as ut, cluster_shapes as cs
+
+    con = duckdb.connect(db_path, read_only=True)
+    fc  = ut.load_func_categories(con)
+    ex  = ut.load_expandable_relations(con)
+    rs  = ut.load_reserved_keywords(con)
+    tc  = ut.load_table_columns(con)
+
+    cap = cs.capture_loop("path/to/script.py")                 # -> {"template","kw","where","distinct",...}
+    assignments = list(cs.assignments_from_lists(
+        cap["kw"], where=cap.get("where"), distinct=cap.get("distinct", False)))
+
+    items = ut.untangle_rows(cap["template"], assignments,
+                             func_cat=fc, expandable=ex, reserved=rs, table_columns=tc,
+                             verify=True)
+    for it in items:
+        print(it["signatures"], "#rows=", len(it["rows"]))
+        print(it["template"])
+        print(it["columns"], it["rows"][0])
+
+
+================================================================================
+2. CONVENIENCE VARIANT:  untangle   (mirrors con.loop; per-hole lists)
+================================================================================
+Signature:
+    untangle(template,
+             func_cat=DEFAULT_FUNC_CAT, expandable=DEFAULT_EXPANDABLE,
+             reserved=DEFAULT_RESERVED, skeleton_fn=None,
+             table_columns=DEFAULT_TABLE_COLUMNS,
+             mode="atomic", **holes) -> list[dict]
+
+Use when you have per-hole value LISTS (full cartesian-product semantics) rather than
+assignments. `holes` = hole_name=[value, ...].
+
+mode:
+    "atomic"  (default) -- lockstep: each op_skeleton slot becomes one atomic sub-hole
+                           (one per-value token walk yields signature + slot values).
+    "minimal"           -- decompose after clustering AND anti-unify shared tokens WITHIN
+                           each slot (smallest templates, e.g. count(distinct {arg})); n-ary.
+    "none"              -- no decomposition (one sub-hole per original hole).
+
+Returns items:
+    {"template": ..., "signatures": {orig_hole: signature},
+     <sub_hole>: [values], ...}          # per-sub-hole LISTS (not paired rows)
+
+NOTE: for the 1-1 paired representation use untangle_rows. `untangle` with per-hole lists
+enumerates the full product; if the sweep had a cross-hole where/distinct, intersect each
+item's product with that filter before executing (structure/grouping is unaffected).
+
+
+================================================================================
+3. THE CATALOG (from the FIXED database)
+================================================================================
+Load once from a read-only connection to the fixed DB; pass into untangle_rows/untangle.
+
+    load_func_categories(con)     -> dict  name(lower) -> {aggregate|window|macro|table_macro}
+    load_expandable_relations(con)-> frozenset  view / table-macro / table-function names (lower)
+    load_reserved_keywords(con)   -> frozenset  reserved keywords (lower)
+    load_table_columns(con)       -> dict  table(lower) -> frozenset(column names lower)
+
+Defaults (built-ins only; pass the real catalog for UDFs/macros/views/bare-col correlation):
+    DEFAULT_FUNC_CAT, DEFAULT_RESERVED, DEFAULT_EXPANDABLE (=frozenset()), DEFAULT_TABLE_COLUMNS (={})
+
+Worker extraction (no Python deps beyond duckdb):
+    python dump_catalog.py <sample.duckdb>  >  catalog.json      # read-only; emits the 4 objects
+Then load catalog.json and rebuild the 4 objects (func_cat dict, frozensets, table_columns).
+
+
+================================================================================
+4. SIGNATURE (the cluster key)
+================================================================================
+    hole_signature(value, func_cat, expandable, reserved, skeleton_fn=None,
+                   scope=None, table_columns=...) -> str
+
+Grammar:  (EPS | FN:<cat> | SKEL:<atoms>) [ "|COR" ]
+    EPS          -- pure scalar hole (contributes no operator)
+    FN:<cat>     -- bare function-name hole; cat in {aggregate,window,macro,table_macro}
+    SKEL:<atoms> -- space-joined op-skeleton atoms:
+                      EXPR AGG_EXPR   ID   REL:<name>   ,  (  )   <STRUCT_KW keyword>
+    |COR         -- appended when the value is correlated (binds an outer relation)
+
+Two values are in the same atomic template iff equal signature on every hole.
+(scope comes from analyze_template(template); |COR needs table_columns for bare columns.)
+
+
+================================================================================
+5. SUPPORTING FUNCTIONS
+================================================================================
+    analyze_template(template) -> {hole: (local_aliases, outer_aliases,
+                                           local_tables, outer_tables)}
+        Per-hole lexical scope (template-level; candidate-independent). Used for correlation.
+
+    cluster_holes(template_id, hole_values, ...) -> {hole: {signature: [values]}}
+        Fast per-hole clustering, O(sum of hole sizes). hole_values = {hole: [value,...]}.
+    num_atomic_templates(per_hole) -> int
+        #atomic templates = product over holes of (#distinct per-hole signatures).
+    compose_buckets(template_id, per_hole) -> yields (key, {hole: [values]})
+        Expand per-hole clusters into full atomic templates without enumerating the product.
+
+    partition(template_id, assignments, ...) -> {key: [assignment,...]}
+        Slow reference clustering over the cartesian product (used by --crosscheck).
+
+    minimize_cluster(values, name) -> (fragment, [(sub_name, [values]), ...])
+        n-ary anti-unification of one cluster (the engine behind mode="minimal").
+
+
+================================================================================
+6. SOUNDNESS & RESIDUALS
+================================================================================
+Equal signature => identical unoptimized op-tree shape, PROVIDED:
+  - the signature captures every plan-shape axis, and
+  - correlation detection is complete.
+
+KNOWN RESIDUALS (see unentangle_template.txt Part 5):
+  #1 subquery TYPE not yet distinguished: scalar `x=(subq)`, EXISTS, IN, ANY/ALL currently
+     collapse to the same SKEL and have DIFFERENT plans -> possible UNSOUND-MERGE.
+     Fix = emit SUBQ:scalar/exists/in/any_all atoms (also TABLESAMPLE -> SAMPLE op).
+  #2 a BARE correlated column resolving via a DERIVED-TABLE/CTE alias (not a base table)
+     may be missed by |COR. Qualified refs and base-table bare cols are sound.
+
+Over-splitting is always safe (sound); only UNSOUND-MERGE breaks the guarantee, and #1 is
+the one known case. Verified non-gaps: aggregate vs window (OVER), GROUP/ROLLUP/GROUPING SETS,
+UNION vs UNION ALL, INNER vs LEFT/RIGHT/FULL JOIN.
+
+
+================================================================================
+7. TOOLING / ARTIFACTS
+================================================================================
+    dump_catalog.py <db>                  standalone read-only catalog -> JSON (for workers)
+    test_untangle.py [--task T] [--sample DB | --catalog-json J] [--crosscheck]
+                                          runs over the 8 real sweeps in samples/results.md
+    unentangle_template.txt               framework + Algorithm A (matches the code)
+    untangle_atomic_templates.txt         the 8 real tests: original vs atomic, row tuples, 1-1 check
+    untangle_check_results.txt            per-hole clustering checks (fast==slow)
+
+
+================================================================================
+8. QUICK REFERENCE
+================================================================================
+    # from a duckloop script + fixed-DB catalog:
+    items = untangle_rows(template, assignments,
+                          func_cat, expandable, reserved, table_columns, verify=True)
+    # item = {"template","signatures","columns","rows"}
+    # rows[i] is one instantiated query's sub-hole values, in `columns` order.
+================================================================================

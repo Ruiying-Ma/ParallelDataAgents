@@ -1,0 +1,23 @@
+{
+ "wid": "T2_sf10__pg__w1",
+ "engine": "pg",
+ "jobs": 5,
+ "worker": "w1",
+ "vm": "parallel-worker-1-correlated-pairs",
+ "pkg_parent": "/home/ruiying021120/bw/pkgs/T2_sf10__pg__w1",
+ "wdir": "/home/ruiying021120/bw/data/T2_sf10__pg__w1",
+ "pg_options": "-c work_mem=96MB -c max_parallel_workers_per_gather=2",
+ "pg_prefix": "fd_hard",
+ "env": {
+  "PGHOST": "localhost",
+  "PGPORT": "5433",
+  "PGUSER": "duckloop",
+  "PGPASSFILE": "/home/ruiying021120/pg_cache/.pgpass_duckloop",
+  "DUCKLOOP_PG_SMALL": "fd_hard_sf10_s1,fd_hard_sf10_s2,fd_hard_sf10_s3,fd_hard_sf10_s4,fd_hard_sf10_s5",
+  "DUCKLOOP_PG_LARGE": "fd_hard_sf10_l1,fd_hard_sf10_l2,fd_hard_sf10_l3,fd_hard_sf10_l4,fd_hard_sf10_l5",
+  "DUCKLOOP_PG_FULL": "fd_hard_sf10_full",
+  "DUCKLOOP_PG_SIDECAR_DIR": "/home/ruiying021120/pg_cache/fd_hard/sf10",
+  "DUCKLOOP_PG_SUBSAMPLE": "10000,100000",
+  "DUCKLOOP_ROW_CAP": 100
+ }
+}

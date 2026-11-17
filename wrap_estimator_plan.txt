@@ -1,0 +1,273 @@
+================================================================================
+WRAP VARIANT — PHYSICAL-PLAN COST ESTIMATOR (implementation plan)
+================================================================================
+Scope: replace the wrap variant's full-data TIME estimate (currently the
+product-of-ratios `_scale_factor` model) with a physical-plan cost model that is
+spill-aware. Keep everything local to duckloop_variants/loop_sample_db/wrap/
+(+ the sidecar builder in tasks/_sample_db_common.py).
+
+
+--------------------------------------------------------------------------------
+1. CORE IDEA
+--------------------------------------------------------------------------------
+For a query, estimate full-data time from the measured sample time by the ratio
+of a per-operator PLAN COST computed on full vs sample cardinalities:
+
+        tf = ts * (Ef / Es)
+
+  ts  = measured wall-clock time of running the query on the SAMPLE (we have it).
+  Es  = plan cost using SAMPLE cardinalities.
+  Ef  = plan cost using FULL   cardinalities.
+
+Why this works:
+  * ts is measured, and the ratio is dimensionless -> all machine constants
+    (CPU speed, per-tuple cost, disk bandwidth) CANCEL. We only need the cost
+    model to get RELATIVE work right, not absolute.
+  * It fixes BOTH known failure modes of the old model:
+      - Joins: cost is additive (EC_build + EC_probe), NOT a product of ratios,
+        so the 19-500 hr materialization blow-ups disappear.
+      - Spill: the spill branch (I/O amplification) fires only in Ef (full
+        spills) and not Es (sample fits in memory), so the phase change shows
+        up IN THE RATIO -> the 10 min -> 35 min under-estimate is captured, and
+        as an actual (large) number, not infinity.
+
+
+--------------------------------------------------------------------------------
+2. INPUTS AND WHERE THEY COME FROM
+--------------------------------------------------------------------------------
+Plan + per-operator cardinality (EC):
+  EXPLAIN (FORMAT json) <query>  on the relevant connection.
+  IMPORTANT: EC lives in extra_info["Estimated Cardinality"].
+  The top-level "cardinality" key is ALWAYS None in DuckDB 1.3.1 -- do NOT read
+  it (that was the earlier false "NULL cardinalities" finding).
+  Verified on base_sf1: SEQ_SCAN/HASH_JOIN/HASH_GROUP_BY all populated
+  (scan EC == exact row count; group-by EC == estimated group count).
+  Es uses EXPLAIN on the SAMPLE db; Ef uses EXPLAIN on the FULL db (each db's
+  OWN plan; divergent plans are fine as long as both use the same cost units).
+
+Row width per column: from column type (sidecar). VARCHAR -> avg length (sidecar).
+NDV per column: sidecar (only needed for the COUNT(DISTINCT) agg-state term).
+memory_limit and threads: from the connection (current_setting), else the
+LoopConnection's stored kwargs.
+
+budget (spill threshold) = memory_limit / threads     [DECISION #3, revisit]
+
+
+--------------------------------------------------------------------------------
+3. PER-OPERATOR COST  E(op)   (spill-aware)
+--------------------------------------------------------------------------------
+budget = memory_limit / threads.  Overestimation is acceptable (DECISION #2),
+so pass counts may be crude. CPU units need not be normalized across operators
+(DECISION #4: unit mixing only affects the small CPU term; log factors are small;
+the spill I/O term dominates when it fires).
+
+STREAMING (SEQ_SCAN, FILTER, PROJECTION, and any op with no large state):
+    E = c * EC_input                      # c a small constant; no spill
+
+HASH JOIN (state = build side):
+    ws = EC_build * row_width_build
+    if ws <= budget:
+        E = EC_build + EC_probe
+    else:
+        passes = ceil(ws / budget)
+        E = (EC_build + EC_probe) * (1 + 2 * passes)
+
+HASH AGGREGATE (state = group hash table):
+    group_row_width = sum(width of group keys)
+                      + sum over COUNT(DISTINCT x) aggs of ( NDV(x) * width(x) )
+        # DECISION #7: per-group distinct-set size upper-bounded by the OVERALL
+        # COUNT(DISTINCT x) (i.e. NDV(x)); cap total at EC_input for sanity.
+    ws = EC_groups * group_row_width
+    if ws <= budget:
+        E = EC_input
+    else:
+        passes = ceil(ws / budget)
+        E = EC_input * (1 + 2 * passes)
+
+SORT / ORDER BY / WINDOW (state = full input):
+    ws = EC_input * row_width
+    if ws <= budget:
+        E = EC_input * log2(EC_input)
+    else:
+        runs = ceil(ws / budget)
+        merge_passes = ceil(log2(runs))
+        E = EC_input * log2(EC_input) + EC_input * 2 * merge_passes
+
+OTHER operators (DECISION #8, implement the rest):
+    DISTINCT               -> hash aggregate (groups = EC_output)
+    WINDOW                 -> sort + streaming
+    UNION/INTERSECT/EXCEPT -> hash aggregate / hash join (dedup)
+    NESTED_LOOP / PIECEWISE_MERGE / IE_JOIN, CROSS_PRODUCT, UNNEST, recursive CTE
+                           -> map to the nearest pattern above
+    Un-annotated EC (UNGROUPED_AGGREGATE, PERFECT_HASH_GROUP_BY, etc.)
+                           -> fall back to the child's EC (safe upper bound);
+                              PERFECT_HASH_GROUP_BY cannot spill by construction.
+
+plan_cost(tree) = sum of E(op) over all operators in the plan.  [always SUM]
+
+
+--------------------------------------------------------------------------------
+4. ESTIMATE PROCEDURE
+--------------------------------------------------------------------------------
+con.execute (single query over real tables -> valid on both dbs):
+    Es = plan_cost(EXPLAIN(query) on sample)
+    Ef = plan_cost(EXPLAIN(query) on full)      # full db opened read-only
+    tf = ts * Ef / Es
+
+con.loop  (DECISION #9: model the two phases separately, sum in time):
+  Phase 1 - materialization (prefix CTE body = the join that builds `base`):
+    Es_mat = plan_cost(EXPLAIN(body) on sample)
+    Ef_mat = plan_cost(EXPLAIN(body) on full)
+    tf_mat = mat_dur * Ef_mat / Es_mat          # mat_dur = sample materialize time
+  Phase 2 - each surviving query over the materialized `base`:
+    Cost ALL operators of the query phase (scan base, group-by, HAVING filter,
+    outer aggregate, projections, and ANY extra joins/sorts/etc. the template
+    contains) -- NOT just the group-by. Only the materialization that built
+    `base` (Phase 1) must be excluded.
+    Es_qi : plan_cost(EXPLAIN(rendered_query) on the SAMPLE). Base is
+            materialized there, so this plan's operators ARE exactly the
+            query-phase operators -> cost the whole plan. All ops
+            covered automatically.
+    Ef_qi : `base` is NOT materialized on full, so inline the prefix:
+              WITH base AS (<body>) <rendered_query reading base>
+            EXPLAIN on full. The inlined plan = materialization join + query
+            ops. Since plan_cost is a pure SUM over operators, isolate the
+            query phase by subtraction:
+              Ef_qi = plan_cost(inlined full) - Ef_mat
+            i.e. cost(join + query_ops) - cost(join) = cost(query_ops), which
+            covers EVERY query operator, not only the group-by.
+            (Caveat: the optimizer may fuse operators when inlined, so the
+            partition is approximate; if Ef_qi <= 0 or the subtraction looks
+            implausible, fall back to _scale_factor for this query.)
+            [Alt, more precise: identify the operator that scans `base` in the
+             inlined plan and cost only the subtree above it. Harder to locate
+             the boundary; subtraction is the default.]
+    tf_qi = per_q[i] * Ef_qi / Es_qi
+    (Two phases are separate because `base` is materialized ONCE but queried
+     per survivor -- fusing would re-charge materialization x n_survivors.)
+  Loop full estimate:  tf = tf_mat + sum_i tf_qi
+                       (return the (total, mat, query) triple as today)
+
+Fallback: on ANY failure (EXPLAIN error, missing EC, etc.) fall back to the
+existing _scale_factor estimate so the loop never breaks.
+
+
+--------------------------------------------------------------------------------
+5. SIDECAR ADDITIONS  (tasks/_sample_db_common.py, build time)
+--------------------------------------------------------------------------------
+Extend build_sample_db so <sample>.sizes.json also holds, per table/column:
+    * NDV  = approx_count_distinct(col)   (fold into the existing per-table scan)
+    * width = byte width from the column type; VARCHAR -> avg length
+Keep the existing per-table row counts (full + sample).
+NOTE: cardinalities come from EXPLAIN, NOT the sidecar; the sidecar NDV is only
+for the COUNT(DISTINCT) agg-state term, and width for the working-set bytes.
+
+
+--------------------------------------------------------------------------------
+6. CODE TOUCH POINTS
+--------------------------------------------------------------------------------
+NEW  wrap/_plan_cost.py:
+    explain_tree(con, sql)        -> list/tree of {name, ec, children, info}
+                                     (EXPLAIN (FORMAT json); read
+                                     extra_info["Estimated Cardinality"])
+    op_cost(node, budget, stats)  -> E for one operator (section 3)
+    plan_cost(con, sql, budget, stats) -> sum E over the tree
+    estimate_ratio(sample_con, full_con, sql, budget, stats) -> Ef/Es
+    helpers to inline a prefix CTE and to isolate the group-by node for the
+    loop query phase.
+
+EDIT wrap/_sample.py:
+    _estimate_exec  -> tf = ts * estimate_ratio(...)   (fallback to _scale_factor)
+    _estimate_loop  -> two-phase (section 4)           (fallback to _scale_factor)
+    keep _scale_factor / _table_sizes_for_estimate as the fallback path.
+    resolve budget = memory_limit/threads from the connection settings.
+
+EDIT tasks/_sample_db_common.py:
+    build_sample_db -> also compute + persist NDV and width (section 5).
+
+
+--------------------------------------------------------------------------------
+7. VALIDATION
+--------------------------------------------------------------------------------
+1. sf100 trace #124 (14 decimal-column GROUP BY): full HASH_GROUP_BY EC ~= 288M
+   -> ws >> budget -> spill branch fires in Ef only -> Ef/Es large -> tf in the
+   HOURS (matches the observed 35+ min hang), not 10 min.
+2. Ground-truth query (d_day_name x i_size x c_birth_country): full group EC
+   ~= 11k -> no spill -> tf ~= seconds (must NOT be inflated).
+3. A narrow single-column group-by and a plain fact-dim join -> finite, sane.
+4. Existing test_wrap.py suite still passes.
+5. Local spill-branch check: force budget tiny on the toy playground so a
+   group-by's ws exceeds it -> tf inflates (exercises the spill path without a
+   big db).
+6. Later A/B: budget = memory_limit vs memory_limit/threads on #124 to see which
+   matches reality (DECISION #3).
+
+
+--------------------------------------------------------------------------------
+8. DECISIONS LOG (from design review)
+--------------------------------------------------------------------------------
+#1  Derived-EC accuracy      -> use DuckDB's estimates as-is (not a problem).
+#2  Spill pass-count crude   -> overestimate is acceptable.
+#3  Per-thread memory        -> use memory_limit/threads for now; test later.
+#4  Unit mixing in sum E     -> ignore (affects only small CPU term).
+#5  Sample vs full plan diverge -> fine; both costed in same units.
+#6  ts x ratio regime assumption -> not a problem.
+#7  row width / agg-state    -> add VARCHAR width to sidecar; agg-state per-group
+                                COUNT(DISTINCT) upper-bounded by overall NDV(col).
+#8  Operator coverage        -> implement the rest (map to nearest pattern).
+#9  Loop CTE / materialization -> model the two phases separately.
+#10 Fan-out / non-FK joins   -> not a problem (workload uses only FK joins).
+
+
+--------------------------------------------------------------------------------
+9. NOTES / DEFERRED
+--------------------------------------------------------------------------------
+* This replaces the TIME estimate only. It is orthogonal to (and subsumes) the
+  earlier "spill -> infinity" gate: instead of infinity, we now produce the
+  actual large time, distinguishing "spills a little" from "spills hard".
+* The ellipsis-of-ratios _scale_factor stays as the fallback path.
+* EXPLAIN cost is ~1 ms and data-size-independent (verified sf10 vs sf100), so
+  the extra EXPLAIN calls on the full db are effectively free.
+* EXPLAIN ANALYZE / system_peak_buffer_memory / system_peak_temp_dir_size are
+  NOT used by the estimator (they require executing the query); reserve them for
+  offline CALIBRATION of the spill pass-count constants (validation step 6).
+
+
+--------------------------------------------------------------------------------
+10. CALIBRATION (empirical — from the sf100 trace + VM tests)
+--------------------------------------------------------------------------------
+(a) SPILL WEIGHT  w = 10.
+    Spill branches use E = ... * (1 + 2 * w * passes)  with w = 10 (was implicitly
+    w = 1). Rationale: the clean (1 + 2*passes) sequential-I/O amplification badly
+    under-costs a high-cardinality hash-agg spill (random thrash / recursive
+    re-partition / possible OOM). With w = 1 the sf100 trace step #124 estimated
+    9.7 min (still under the >=35 min actual, unfinished); with w = 10 it lands at
+    ~54 min -- safely above, which is the intended (over-)estimate direction.
+    w is an empirical fudge factor (NOT a disk random/seq ratio); recalibrate
+    against the trace, not hardware.
+
+(b) SPILL BUDGET = memory_limit / threads   (CONFIRMED on the VM).
+    Test: a 505 MB hash-agg state at memory_limit=512MB -> FIT with threads=1
+    (no spill), but OOM with threads=4 and spilled with threads=8. So the global
+    memory_limit is too optimistic under parallelism; memory_limit/threads matches
+    the 1-thread boundary and conservatively catches the parallel cases.
+    NB: under real pressure DuckDB hash-agg often OOMs rather than spilling
+    gracefully -> such queries can outright FAIL, reinforcing "very expensive".
+
+(c) GROUP-COUNT SOURCE = NDV, NOT DuckDB's EXPLAIN EC   (OVERRIDES decision #1
+    for the group-by input to the spill test).
+    Finding: DuckDB defaults a group-by's estimated cardinality to its INPUT row
+    count on these stats-less DBs (sf1: 2,880,404 ; sf100: 287,997,024 -- exactly
+    the store_sales row count), for BOTH a near-unique 14-decimal key (#124, truly
+    ~288M groups) AND a low-card categorical key (ground-truth, truly ~10.9k). So
+    the EXPLAIN group EC cannot distinguish them and would give the ground-truth a
+    FALSE spill (8.9 min for a seconds-long query).
+    FIX: for the HASH_GROUP_BY spill working-set, compute
+        G = min( product of NDV(group_col) , input_rows )     [sidecar NDVs]
+    -> ground-truth ~10.9k (no spill, seconds) ; #124 ~288M (spill, ~hours).
+    Only the group COUNT needs this override; scan/join EC from EXPLAIN are fine.
+
+(d) STILL TO VALIDATE once (c) is wired in: re-run #124 (expect ~hours) and the
+    ground-truth query (expect seconds, NO spill) with G from NDV + w=10 +
+    budget=memory_limit/threads.
+================================================================================

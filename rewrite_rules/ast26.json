@@ -1,0 +1,2890 @@
+{
+ "error": false,
+ "statements": [
+  {
+   "node": {
+    "type": "SELECT_NODE",
+    "modifiers": [],
+    "cte_map": {
+     "map": [
+      {
+       "key": "all_sales",
+       "value": {
+        "aliases": [],
+        "query": {
+         "node": {
+          "type": "SET_OPERATION_NODE",
+          "modifiers": [],
+          "cte_map": {
+           "map": []
+          },
+          "setop_type": "UNION",
+          "left": {
+           "type": "SELECT_NODE",
+           "modifiers": [],
+           "cte_map": {
+            "map": []
+           },
+           "select_list": [
+            {
+             "class": "CONSTANT",
+             "type": "VALUE_CONSTANT",
+             "alias": "channel",
+             "query_location": 32,
+             "value": {
+              "type": {
+               "id": "VARCHAR",
+               "type_info": null
+              },
+              "is_null": false,
+              "value": "store"
+             }
+            },
+            {
+             "class": "CAST",
+             "type": "OPERATOR_CAST",
+             "alias": "net_paid",
+             "query_location": 66,
+             "child": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 52,
+              "column_names": [
+               "ss",
+               "ss_net_paid"
+              ]
+             },
+             "cast_type": {
+              "id": "DOUBLE",
+              "type_info": null
+             },
+             "try_cast": false
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "quantity",
+             "query_location": 99,
+             "column_names": [
+              "ss",
+              "ss_quantity"
+             ]
+            },
+            {
+             "class": "CAST",
+             "type": "OPERATOR_CAST",
+             "alias": "list_price",
+             "query_location": 143,
+             "child": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 127,
+              "column_names": [
+               "ss",
+               "ss_list_price"
+              ]
+             },
+             "cast_type": {
+              "id": "DOUBLE",
+              "type_info": null
+             },
+             "try_cast": false
+            },
+            {
+             "class": "CAST",
+             "type": "OPERATOR_CAST",
+             "alias": "sales_price",
+             "query_location": 195,
+             "child": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 178,
+              "column_names": [
+               "ss",
+               "ss_sales_price"
+              ]
+             },
+             "cast_type": {
+              "id": "DOUBLE",
+              "type_info": null
+             },
+             "try_cast": false
+            },
+            {
+             "class": "CAST",
+             "type": "OPERATOR_CAST",
+             "alias": "discount_amt",
+             "query_location": 253,
+             "child": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 231,
+              "column_names": [
+               "ss",
+               "ss_ext_discount_amt"
+              ]
+             },
+             "cast_type": {
+              "id": "DOUBLE",
+              "type_info": null
+             },
+             "try_cast": false
+            },
+            {
+             "class": "CAST",
+             "type": "OPERATOR_CAST",
+             "alias": "coupon_amt",
+             "query_location": 306,
+             "child": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 290,
+              "column_names": [
+               "ss",
+               "ss_coupon_amt"
+              ]
+             },
+             "cast_type": {
+              "id": "DOUBLE",
+              "type_info": null
+             },
+             "try_cast": false
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "gender",
+             "query_location": 341,
+             "column_names": [
+              "cd",
+              "cd_gender"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "marital_status",
+             "query_location": 365,
+             "column_names": [
+              "cd",
+              "cd_marital_status"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "education_status",
+             "query_location": 416,
+             "column_names": [
+              "cd",
+              "cd_education_status"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "purchase_estimate",
+             "query_location": 471,
+             "column_names": [
+              "cd",
+              "cd_purchase_estimate"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "credit_rating",
+             "query_location": 528,
+             "column_names": [
+              "cd",
+              "cd_credit_rating"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "dep_count",
+             "query_location": 566,
+             "column_names": [
+              "cd",
+              "cd_dep_count"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "dep_employed_count",
+             "query_location": 607,
+             "column_names": [
+              "cd",
+              "cd_dep_employed_count"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "dep_college_count",
+             "query_location": 666,
+             "column_names": [
+              "cd",
+              "cd_dep_college_count"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "buy_potential",
+             "query_location": 723,
+             "column_names": [
+              "hd",
+              "hd_buy_potential"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "household_dep_count",
+             "query_location": 761,
+             "column_names": [
+              "hd",
+              "hd_dep_count"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "vehicle_count",
+             "query_location": 812,
+             "column_names": [
+              "hd",
+              "hd_vehicle_count"
+             ]
+            },
+            {
+             "class": "CAST",
+             "type": "OPERATOR_CAST",
+             "alias": "current_price",
+             "query_location": 878,
+             "child": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 861,
+              "column_names": [
+               "i",
+               "i_current_price"
+              ]
+             },
+             "cast_type": {
+              "id": "DOUBLE",
+              "type_info": null
+             },
+             "try_cast": false
+            },
+            {
+             "class": "CAST",
+             "type": "OPERATOR_CAST",
+             "alias": "wholesale_cost",
+             "query_location": 934,
+             "child": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 916,
+              "column_names": [
+               "i",
+               "i_wholesale_cost"
+              ]
+             },
+             "cast_type": {
+              "id": "DOUBLE",
+              "type_info": null
+             },
+             "try_cast": false
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "category",
+             "query_location": 962,
+             "column_names": [
+              "i",
+              "i_category"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "item_size",
+             "query_location": 999,
+             "column_names": [
+              "i",
+              "i_size"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "sale_year",
+             "query_location": 1022,
+             "column_names": [
+              "d",
+              "d_year"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "sale_month",
+             "query_location": 1045,
+             "column_names": [
+              "d",
+              "d_moy"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "sale_dow",
+             "query_location": 1079,
+             "column_names": [
+              "d",
+              "d_dow"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "sale_dom",
+             "query_location": 1100,
+             "column_names": [
+              "d",
+              "d_dom"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "holiday",
+             "query_location": 1121,
+             "column_names": [
+              "d",
+              "d_holiday"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "weekend",
+             "query_location": 1156,
+             "column_names": [
+              "d",
+              "d_weekend"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "promo_discount_active",
+             "query_location": 1180,
+             "column_names": [
+              "p",
+              "p_discount_active"
+             ]
+            },
+            {
+             "class": "COLUMN_REF",
+             "type": "COLUMN_REF",
+             "alias": "location_type",
+             "query_location": 1237,
+             "column_names": [
+              "ca",
+              "ca_location_type"
+             ]
+            }
+           ],
+           "from_table": {
+            "type": "JOIN",
+            "alias": "",
+            "sample": null,
+            "query_location": 18446744073709551615,
+            "left": {
+             "type": "JOIN",
+             "alias": "",
+             "sample": null,
+             "query_location": 18446744073709551615,
+             "left": {
+              "type": "JOIN",
+              "alias": "",
+              "sample": null,
+              "query_location": 18446744073709551615,
+              "left": {
+               "type": "JOIN",
+               "alias": "",
+               "sample": null,
+               "query_location": 18446744073709551615,
+               "left": {
+                "type": "JOIN",
+                "alias": "",
+                "sample": null,
+                "query_location": 18446744073709551615,
+                "left": {
+                 "type": "JOIN",
+                 "alias": "",
+                 "sample": null,
+                 "query_location": 18446744073709551615,
+                 "left": {
+                  "type": "BASE_TABLE",
+                  "alias": "ss",
+                  "sample": null,
+                  "query_location": 1283,
+                  "schema_name": "",
+                  "table_name": "store_sales",
+                  "column_name_alias": [],
+                  "catalog_name": "",
+                  "at_clause": null
+                 },
+                 "right": {
+                  "type": "BASE_TABLE",
+                  "alias": "cd",
+                  "sample": null,
+                  "query_location": 1307,
+                  "schema_name": "",
+                  "table_name": "customer_demographics",
+                  "column_name_alias": [],
+                  "catalog_name": "",
+                  "at_clause": null
+                 },
+                 "condition": {
+                  "class": "COMPARISON",
+                  "type": "COMPARE_EQUAL",
+                  "alias": "",
+                  "query_location": 1349,
+                  "left": {
+                   "class": "COLUMN_REF",
+                   "type": "COLUMN_REF",
+                   "alias": "",
+                   "query_location": 1335,
+                   "column_names": [
+                    "cd",
+                    "cd_demo_sk"
+                   ]
+                  },
+                  "right": {
+                   "class": "COLUMN_REF",
+                   "type": "COLUMN_REF",
+                   "alias": "",
+                   "query_location": 1351,
+                   "column_names": [
+                    "ss",
+                    "ss_cdemo_sk"
+                   ]
+                  }
+                 },
+                 "join_type": "INNER",
+                 "ref_type": "REGULAR",
+                 "using_columns": [],
+                 "delim_flipped": false,
+                 "duplicate_eliminated_columns": []
+                },
+                "right": {
+                 "type": "BASE_TABLE",
+                 "alias": "hd",
+                 "sample": null,
+                 "query_location": 1375,
+                 "schema_name": "",
+                 "table_name": "household_demographics",
+                 "column_name_alias": [],
+                 "catalog_name": "",
+                 "at_clause": null
+                },
+                "condition": {
+                 "class": "COMPARISON",
+                 "type": "COMPARE_EQUAL",
+                 "alias": "",
+                 "query_location": 1418,
+                 "left": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 1404,
+                  "column_names": [
+                   "hd",
+                   "hd_demo_sk"
+                  ]
+                 },
+                 "right": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 1420,
+                  "column_names": [
+                   "ss",
+                   "ss_hdemo_sk"
+                  ]
+                 }
+                },
+                "join_type": "INNER",
+                "ref_type": "REGULAR",
+                "using_columns": [],
+                "delim_flipped": false,
+                "duplicate_eliminated_columns": []
+               },
+               "right": {
+                "type": "BASE_TABLE",
+                "alias": "i",
+                "sample": null,
+                "query_location": 1444,
+                "schema_name": "",
+                "table_name": "item",
+                "column_name_alias": [],
+                "catalog_name": "",
+                "at_clause": null
+               },
+               "condition": {
+                "class": "COMPARISON",
+                "type": "COMPARE_EQUAL",
+                "alias": "",
+                "query_location": 1466,
+                "left": {
+                 "class": "COLUMN_REF",
+                 "type": "COLUMN_REF",
+                 "alias": "",
+                 "query_location": 1454,
+                 "column_names": [
+                  "i",
+                  "i_item_sk"
+                 ]
+                },
+                "right": {
+                 "class": "COLUMN_REF",
+                 "type": "COLUMN_REF",
+                 "alias": "",
+                 "query_location": 1468,
+                 "column_names": [
+                  "ss",
+                  "ss_item_sk"
+                 ]
+                }
+               },
+               "join_type": "INNER",
+               "ref_type": "REGULAR",
+               "using_columns": [],
+               "delim_flipped": false,
+               "duplicate_eliminated_columns": []
+              },
+              "right": {
+               "type": "BASE_TABLE",
+               "alias": "d",
+               "sample": null,
+               "query_location": 1491,
+               "schema_name": "",
+               "table_name": "date_dim",
+               "column_name_alias": [],
+               "catalog_name": "",
+               "at_clause": null
+              },
+              "condition": {
+               "class": "COMPARISON",
+               "type": "COMPARE_EQUAL",
+               "alias": "",
+               "query_location": 1517,
+               "left": {
+                "class": "COLUMN_REF",
+                "type": "COLUMN_REF",
+                "alias": "",
+                "query_location": 1505,
+                "column_names": [
+                 "d",
+                 "d_date_sk"
+                ]
+               },
+               "right": {
+                "class": "COLUMN_REF",
+                "type": "COLUMN_REF",
+                "alias": "",
+                "query_location": 1519,
+                "column_names": [
+                 "ss",
+                 "ss_sold_date_sk"
+                ]
+               }
+              },
+              "join_type": "INNER",
+              "ref_type": "REGULAR",
+              "using_columns": [],
+              "delim_flipped": false,
+              "duplicate_eliminated_columns": []
+             },
+             "right": {
+              "type": "BASE_TABLE",
+              "alias": "p",
+              "sample": null,
+              "query_location": 1552,
+              "schema_name": "",
+              "table_name": "promotion",
+              "column_name_alias": [],
+              "catalog_name": "",
+              "at_clause": null
+             },
+             "condition": {
+              "class": "COMPARISON",
+              "type": "COMPARE_EQUAL",
+              "alias": "",
+              "query_location": 1580,
+              "left": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 1567,
+               "column_names": [
+                "p",
+                "p_promo_sk"
+               ]
+              },
+              "right": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 1582,
+               "column_names": [
+                "ss",
+                "ss_promo_sk"
+               ]
+              }
+             },
+             "join_type": "LEFT",
+             "ref_type": "REGULAR",
+             "using_columns": [],
+             "delim_flipped": false,
+             "duplicate_eliminated_columns": []
+            },
+            "right": {
+             "type": "BASE_TABLE",
+             "alias": "ca",
+             "sample": null,
+             "query_location": 1606,
+             "schema_name": "",
+             "table_name": "customer_address",
+             "column_name_alias": [],
+             "catalog_name": "",
+             "at_clause": null
+            },
+            "condition": {
+             "class": "COMPARISON",
+             "type": "COMPARE_EQUAL",
+             "alias": "",
+             "query_location": 1646,
+             "left": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 1629,
+              "column_names": [
+               "ca",
+               "ca_address_sk"
+              ]
+             },
+             "right": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 1648,
+              "column_names": [
+               "ss",
+               "ss_addr_sk"
+              ]
+             }
+            },
+            "join_type": "INNER",
+            "ref_type": "REGULAR",
+            "using_columns": [],
+            "delim_flipped": false,
+            "duplicate_eliminated_columns": []
+           },
+           "where_clause": null,
+           "group_expressions": [],
+           "group_sets": [],
+           "aggregate_handling": "STANDARD_HANDLING",
+           "having": null,
+           "sample": null,
+           "qualify": null
+          },
+          "right": {
+           "type": "SET_OPERATION_NODE",
+           "modifiers": [],
+           "cte_map": {
+            "map": []
+           },
+           "setop_type": "UNION",
+           "left": {
+            "type": "SELECT_NODE",
+            "modifiers": [],
+            "cte_map": {
+             "map": []
+            },
+            "select_list": [
+             {
+              "class": "CONSTANT",
+              "type": "VALUE_CONSTANT",
+              "alias": "",
+              "query_location": 1687,
+              "value": {
+               "type": {
+                "id": "VARCHAR",
+                "type_info": null
+               },
+               "is_null": false,
+               "value": "catalog"
+              }
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 1712,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 1698,
+               "column_names": [
+                "cs",
+                "cs_net_paid"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 1722,
+              "column_names": [
+               "cs",
+               "cs_quantity"
+              ]
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 1754,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 1738,
+               "column_names": [
+                "cs",
+                "cs_list_price"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 1792,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 1775,
+               "column_names": [
+                "cs",
+                "cs_sales_price"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 1824,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 1802,
+               "column_names": [
+                "cs",
+                "cs_ext_discount_amt"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 1850,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 1834,
+               "column_names": [
+                "cs",
+                "cs_coupon_amt"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 1871,
+              "column_names": [
+               "cd",
+               "cd_gender"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 1885,
+              "column_names": [
+               "cd",
+               "cd_marital_status"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 1907,
+              "column_names": [
+               "cd",
+               "cd_education_status"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 1931,
+              "column_names": [
+               "cd",
+               "cd_purchase_estimate"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 1967,
+              "column_names": [
+               "cd",
+               "cd_credit_rating"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 1988,
+              "column_names": [
+               "cd",
+               "cd_dep_count"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2005,
+              "column_names": [
+               "cd",
+               "cd_dep_employed_count"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2031,
+              "column_names": [
+               "cd",
+               "cd_dep_college_count"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2067,
+              "column_names": [
+               "hd",
+               "hd_buy_potential"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2088,
+              "column_names": [
+               "hd",
+               "hd_dep_count"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2105,
+              "column_names": [
+               "hd",
+               "hd_vehicle_count"
+              ]
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 2154,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 2137,
+               "column_names": [
+                "i",
+                "i_current_price"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 2182,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 2164,
+               "column_names": [
+                "i",
+                "i_wholesale_cost"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2192,
+              "column_names": [
+               "i",
+               "i_category"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2206,
+              "column_names": [
+               "i",
+               "i_size"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2227,
+              "column_names": [
+               "d",
+               "d_year"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2237,
+              "column_names": [
+               "d",
+               "d_moy"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2246,
+              "column_names": [
+               "d",
+               "d_dow"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2255,
+              "column_names": [
+               "d",
+               "d_dom"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2264,
+              "column_names": [
+               "d",
+               "d_holiday"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2277,
+              "column_names": [
+               "d",
+               "d_weekend"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2301,
+              "column_names": [
+               "p",
+               "p_discount_active"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2322,
+              "column_names": [
+               "ca",
+               "ca_location_type"
+              ]
+             }
+            ],
+            "from_table": {
+             "type": "JOIN",
+             "alias": "",
+             "sample": null,
+             "query_location": 18446744073709551615,
+             "left": {
+              "type": "JOIN",
+              "alias": "",
+              "sample": null,
+              "query_location": 18446744073709551615,
+              "left": {
+               "type": "JOIN",
+               "alias": "",
+               "sample": null,
+               "query_location": 18446744073709551615,
+               "left": {
+                "type": "JOIN",
+                "alias": "",
+                "sample": null,
+                "query_location": 18446744073709551615,
+                "left": {
+                 "type": "JOIN",
+                 "alias": "",
+                 "sample": null,
+                 "query_location": 18446744073709551615,
+                 "left": {
+                  "type": "JOIN",
+                  "alias": "",
+                  "sample": null,
+                  "query_location": 18446744073709551615,
+                  "left": {
+                   "type": "BASE_TABLE",
+                   "alias": "cs",
+                   "sample": null,
+                   "query_location": 2351,
+                   "schema_name": "",
+                   "table_name": "catalog_sales",
+                   "column_name_alias": [],
+                   "catalog_name": "",
+                   "at_clause": null
+                  },
+                  "right": {
+                   "type": "BASE_TABLE",
+                   "alias": "cd",
+                   "sample": null,
+                   "query_location": 2377,
+                   "schema_name": "",
+                   "table_name": "customer_demographics",
+                   "column_name_alias": [],
+                   "catalog_name": "",
+                   "at_clause": null
+                  },
+                  "condition": {
+                   "class": "COMPARISON",
+                   "type": "COMPARE_EQUAL",
+                   "alias": "",
+                   "query_location": 2419,
+                   "left": {
+                    "class": "COLUMN_REF",
+                    "type": "COLUMN_REF",
+                    "alias": "",
+                    "query_location": 2405,
+                    "column_names": [
+                     "cd",
+                     "cd_demo_sk"
+                    ]
+                   },
+                   "right": {
+                    "class": "COLUMN_REF",
+                    "type": "COLUMN_REF",
+                    "alias": "",
+                    "query_location": 2421,
+                    "column_names": [
+                     "cs",
+                     "cs_bill_cdemo_sk"
+                    ]
+                   }
+                  },
+                  "join_type": "INNER",
+                  "ref_type": "REGULAR",
+                  "using_columns": [],
+                  "delim_flipped": false,
+                  "duplicate_eliminated_columns": []
+                 },
+                 "right": {
+                  "type": "BASE_TABLE",
+                  "alias": "hd",
+                  "sample": null,
+                  "query_location": 2450,
+                  "schema_name": "",
+                  "table_name": "household_demographics",
+                  "column_name_alias": [],
+                  "catalog_name": "",
+                  "at_clause": null
+                 },
+                 "condition": {
+                  "class": "COMPARISON",
+                  "type": "COMPARE_EQUAL",
+                  "alias": "",
+                  "query_location": 2493,
+                  "left": {
+                   "class": "COLUMN_REF",
+                   "type": "COLUMN_REF",
+                   "alias": "",
+                   "query_location": 2479,
+                   "column_names": [
+                    "hd",
+                    "hd_demo_sk"
+                   ]
+                  },
+                  "right": {
+                   "class": "COLUMN_REF",
+                   "type": "COLUMN_REF",
+                   "alias": "",
+                   "query_location": 2495,
+                   "column_names": [
+                    "cs",
+                    "cs_bill_hdemo_sk"
+                   ]
+                  }
+                 },
+                 "join_type": "INNER",
+                 "ref_type": "REGULAR",
+                 "using_columns": [],
+                 "delim_flipped": false,
+                 "duplicate_eliminated_columns": []
+                },
+                "right": {
+                 "type": "BASE_TABLE",
+                 "alias": "i",
+                 "sample": null,
+                 "query_location": 2524,
+                 "schema_name": "",
+                 "table_name": "item",
+                 "column_name_alias": [],
+                 "catalog_name": "",
+                 "at_clause": null
+                },
+                "condition": {
+                 "class": "COMPARISON",
+                 "type": "COMPARE_EQUAL",
+                 "alias": "",
+                 "query_location": 2546,
+                 "left": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 2534,
+                  "column_names": [
+                   "i",
+                   "i_item_sk"
+                  ]
+                 },
+                 "right": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 2548,
+                  "column_names": [
+                   "cs",
+                   "cs_item_sk"
+                  ]
+                 }
+                },
+                "join_type": "INNER",
+                "ref_type": "REGULAR",
+                "using_columns": [],
+                "delim_flipped": false,
+                "duplicate_eliminated_columns": []
+               },
+               "right": {
+                "type": "BASE_TABLE",
+                "alias": "d",
+                "sample": null,
+                "query_location": 2571,
+                "schema_name": "",
+                "table_name": "date_dim",
+                "column_name_alias": [],
+                "catalog_name": "",
+                "at_clause": null
+               },
+               "condition": {
+                "class": "COMPARISON",
+                "type": "COMPARE_EQUAL",
+                "alias": "",
+                "query_location": 2597,
+                "left": {
+                 "class": "COLUMN_REF",
+                 "type": "COLUMN_REF",
+                 "alias": "",
+                 "query_location": 2585,
+                 "column_names": [
+                  "d",
+                  "d_date_sk"
+                 ]
+                },
+                "right": {
+                 "class": "COLUMN_REF",
+                 "type": "COLUMN_REF",
+                 "alias": "",
+                 "query_location": 2599,
+                 "column_names": [
+                  "cs",
+                  "cs_sold_date_sk"
+                 ]
+                }
+               },
+               "join_type": "INNER",
+               "ref_type": "REGULAR",
+               "using_columns": [],
+               "delim_flipped": false,
+               "duplicate_eliminated_columns": []
+              },
+              "right": {
+               "type": "BASE_TABLE",
+               "alias": "p",
+               "sample": null,
+               "query_location": 2632,
+               "schema_name": "",
+               "table_name": "promotion",
+               "column_name_alias": [],
+               "catalog_name": "",
+               "at_clause": null
+              },
+              "condition": {
+               "class": "COMPARISON",
+               "type": "COMPARE_EQUAL",
+               "alias": "",
+               "query_location": 2660,
+               "left": {
+                "class": "COLUMN_REF",
+                "type": "COLUMN_REF",
+                "alias": "",
+                "query_location": 2647,
+                "column_names": [
+                 "p",
+                 "p_promo_sk"
+                ]
+               },
+               "right": {
+                "class": "COLUMN_REF",
+                "type": "COLUMN_REF",
+                "alias": "",
+                "query_location": 2662,
+                "column_names": [
+                 "cs",
+                 "cs_promo_sk"
+                ]
+               }
+              },
+              "join_type": "LEFT",
+              "ref_type": "REGULAR",
+              "using_columns": [],
+              "delim_flipped": false,
+              "duplicate_eliminated_columns": []
+             },
+             "right": {
+              "type": "BASE_TABLE",
+              "alias": "ca",
+              "sample": null,
+              "query_location": 2686,
+              "schema_name": "",
+              "table_name": "customer_address",
+              "column_name_alias": [],
+              "catalog_name": "",
+              "at_clause": null
+             },
+             "condition": {
+              "class": "COMPARISON",
+              "type": "COMPARE_EQUAL",
+              "alias": "",
+              "query_location": 2726,
+              "left": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 2709,
+               "column_names": [
+                "ca",
+                "ca_address_sk"
+               ]
+              },
+              "right": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 2728,
+               "column_names": [
+                "cs",
+                "cs_bill_addr_sk"
+               ]
+              }
+             },
+             "join_type": "INNER",
+             "ref_type": "REGULAR",
+             "using_columns": [],
+             "delim_flipped": false,
+             "duplicate_eliminated_columns": []
+            },
+            "where_clause": null,
+            "group_expressions": [],
+            "group_sets": [],
+            "aggregate_handling": "STANDARD_HANDLING",
+            "having": null,
+            "sample": null,
+            "qualify": null
+           },
+           "right": {
+            "type": "SELECT_NODE",
+            "modifiers": [],
+            "cte_map": {
+             "map": []
+            },
+            "select_list": [
+             {
+              "class": "CONSTANT",
+              "type": "VALUE_CONSTANT",
+              "alias": "",
+              "query_location": 2772,
+              "value": {
+               "type": {
+                "id": "VARCHAR",
+                "type_info": null
+               },
+               "is_null": false,
+               "value": "web"
+              }
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 2793,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 2779,
+               "column_names": [
+                "ws",
+                "ws_net_paid"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2803,
+              "column_names": [
+               "ws",
+               "ws_quantity"
+              ]
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 2835,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 2819,
+               "column_names": [
+                "ws",
+                "ws_list_price"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 2873,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 2856,
+               "column_names": [
+                "ws",
+                "ws_sales_price"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 2905,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 2883,
+               "column_names": [
+                "ws",
+                "ws_ext_discount_amt"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 2931,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 2915,
+               "column_names": [
+                "ws",
+                "ws_coupon_amt"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2952,
+              "column_names": [
+               "cd",
+               "cd_gender"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2966,
+              "column_names": [
+               "cd",
+               "cd_marital_status"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 2988,
+              "column_names": [
+               "cd",
+               "cd_education_status"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3012,
+              "column_names": [
+               "cd",
+               "cd_purchase_estimate"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3048,
+              "column_names": [
+               "cd",
+               "cd_credit_rating"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3069,
+              "column_names": [
+               "cd",
+               "cd_dep_count"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3086,
+              "column_names": [
+               "cd",
+               "cd_dep_employed_count"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3112,
+              "column_names": [
+               "cd",
+               "cd_dep_college_count"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3148,
+              "column_names": [
+               "hd",
+               "hd_buy_potential"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3169,
+              "column_names": [
+               "hd",
+               "hd_dep_count"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3186,
+              "column_names": [
+               "hd",
+               "hd_vehicle_count"
+              ]
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 3235,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 3218,
+               "column_names": [
+                "i",
+                "i_current_price"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "CAST",
+              "type": "OPERATOR_CAST",
+              "alias": "",
+              "query_location": 3263,
+              "child": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 3245,
+               "column_names": [
+                "i",
+                "i_wholesale_cost"
+               ]
+              },
+              "cast_type": {
+               "id": "DOUBLE",
+               "type_info": null
+              },
+              "try_cast": false
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3273,
+              "column_names": [
+               "i",
+               "i_category"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3287,
+              "column_names": [
+               "i",
+               "i_size"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3308,
+              "column_names": [
+               "d",
+               "d_year"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3318,
+              "column_names": [
+               "d",
+               "d_moy"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3327,
+              "column_names": [
+               "d",
+               "d_dow"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3336,
+              "column_names": [
+               "d",
+               "d_dom"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3345,
+              "column_names": [
+               "d",
+               "d_holiday"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3358,
+              "column_names": [
+               "d",
+               "d_weekend"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3382,
+              "column_names": [
+               "p",
+               "p_discount_active"
+              ]
+             },
+             {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3403,
+              "column_names": [
+               "ca",
+               "ca_location_type"
+              ]
+             }
+            ],
+            "from_table": {
+             "type": "JOIN",
+             "alias": "",
+             "sample": null,
+             "query_location": 18446744073709551615,
+             "left": {
+              "type": "JOIN",
+              "alias": "",
+              "sample": null,
+              "query_location": 18446744073709551615,
+              "left": {
+               "type": "JOIN",
+               "alias": "",
+               "sample": null,
+               "query_location": 18446744073709551615,
+               "left": {
+                "type": "JOIN",
+                "alias": "",
+                "sample": null,
+                "query_location": 18446744073709551615,
+                "left": {
+                 "type": "JOIN",
+                 "alias": "",
+                 "sample": null,
+                 "query_location": 18446744073709551615,
+                 "left": {
+                  "type": "JOIN",
+                  "alias": "",
+                  "sample": null,
+                  "query_location": 18446744073709551615,
+                  "left": {
+                   "type": "BASE_TABLE",
+                   "alias": "ws",
+                   "sample": null,
+                   "query_location": 3432,
+                   "schema_name": "",
+                   "table_name": "web_sales",
+                   "column_name_alias": [],
+                   "catalog_name": "",
+                   "at_clause": null
+                  },
+                  "right": {
+                   "type": "BASE_TABLE",
+                   "alias": "cd",
+                   "sample": null,
+                   "query_location": 3454,
+                   "schema_name": "",
+                   "table_name": "customer_demographics",
+                   "column_name_alias": [],
+                   "catalog_name": "",
+                   "at_clause": null
+                  },
+                  "condition": {
+                   "class": "COMPARISON",
+                   "type": "COMPARE_EQUAL",
+                   "alias": "",
+                   "query_location": 3496,
+                   "left": {
+                    "class": "COLUMN_REF",
+                    "type": "COLUMN_REF",
+                    "alias": "",
+                    "query_location": 3482,
+                    "column_names": [
+                     "cd",
+                     "cd_demo_sk"
+                    ]
+                   },
+                   "right": {
+                    "class": "COLUMN_REF",
+                    "type": "COLUMN_REF",
+                    "alias": "",
+                    "query_location": 3498,
+                    "column_names": [
+                     "ws",
+                     "ws_bill_cdemo_sk"
+                    ]
+                   }
+                  },
+                  "join_type": "INNER",
+                  "ref_type": "REGULAR",
+                  "using_columns": [],
+                  "delim_flipped": false,
+                  "duplicate_eliminated_columns": []
+                 },
+                 "right": {
+                  "type": "BASE_TABLE",
+                  "alias": "hd",
+                  "sample": null,
+                  "query_location": 3527,
+                  "schema_name": "",
+                  "table_name": "household_demographics",
+                  "column_name_alias": [],
+                  "catalog_name": "",
+                  "at_clause": null
+                 },
+                 "condition": {
+                  "class": "COMPARISON",
+                  "type": "COMPARE_EQUAL",
+                  "alias": "",
+                  "query_location": 3570,
+                  "left": {
+                   "class": "COLUMN_REF",
+                   "type": "COLUMN_REF",
+                   "alias": "",
+                   "query_location": 3556,
+                   "column_names": [
+                    "hd",
+                    "hd_demo_sk"
+                   ]
+                  },
+                  "right": {
+                   "class": "COLUMN_REF",
+                   "type": "COLUMN_REF",
+                   "alias": "",
+                   "query_location": 3572,
+                   "column_names": [
+                    "ws",
+                    "ws_bill_hdemo_sk"
+                   ]
+                  }
+                 },
+                 "join_type": "INNER",
+                 "ref_type": "REGULAR",
+                 "using_columns": [],
+                 "delim_flipped": false,
+                 "duplicate_eliminated_columns": []
+                },
+                "right": {
+                 "type": "BASE_TABLE",
+                 "alias": "i",
+                 "sample": null,
+                 "query_location": 3601,
+                 "schema_name": "",
+                 "table_name": "item",
+                 "column_name_alias": [],
+                 "catalog_name": "",
+                 "at_clause": null
+                },
+                "condition": {
+                 "class": "COMPARISON",
+                 "type": "COMPARE_EQUAL",
+                 "alias": "",
+                 "query_location": 3623,
+                 "left": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 3611,
+                  "column_names": [
+                   "i",
+                   "i_item_sk"
+                  ]
+                 },
+                 "right": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 3625,
+                  "column_names": [
+                   "ws",
+                   "ws_item_sk"
+                  ]
+                 }
+                },
+                "join_type": "INNER",
+                "ref_type": "REGULAR",
+                "using_columns": [],
+                "delim_flipped": false,
+                "duplicate_eliminated_columns": []
+               },
+               "right": {
+                "type": "BASE_TABLE",
+                "alias": "d",
+                "sample": null,
+                "query_location": 3648,
+                "schema_name": "",
+                "table_name": "date_dim",
+                "column_name_alias": [],
+                "catalog_name": "",
+                "at_clause": null
+               },
+               "condition": {
+                "class": "COMPARISON",
+                "type": "COMPARE_EQUAL",
+                "alias": "",
+                "query_location": 3674,
+                "left": {
+                 "class": "COLUMN_REF",
+                 "type": "COLUMN_REF",
+                 "alias": "",
+                 "query_location": 3662,
+                 "column_names": [
+                  "d",
+                  "d_date_sk"
+                 ]
+                },
+                "right": {
+                 "class": "COLUMN_REF",
+                 "type": "COLUMN_REF",
+                 "alias": "",
+                 "query_location": 3676,
+                 "column_names": [
+                  "ws",
+                  "ws_sold_date_sk"
+                 ]
+                }
+               },
+               "join_type": "INNER",
+               "ref_type": "REGULAR",
+               "using_columns": [],
+               "delim_flipped": false,
+               "duplicate_eliminated_columns": []
+              },
+              "right": {
+               "type": "BASE_TABLE",
+               "alias": "p",
+               "sample": null,
+               "query_location": 3709,
+               "schema_name": "",
+               "table_name": "promotion",
+               "column_name_alias": [],
+               "catalog_name": "",
+               "at_clause": null
+              },
+              "condition": {
+               "class": "COMPARISON",
+               "type": "COMPARE_EQUAL",
+               "alias": "",
+               "query_location": 3737,
+               "left": {
+                "class": "COLUMN_REF",
+                "type": "COLUMN_REF",
+                "alias": "",
+                "query_location": 3724,
+                "column_names": [
+                 "p",
+                 "p_promo_sk"
+                ]
+               },
+               "right": {
+                "class": "COLUMN_REF",
+                "type": "COLUMN_REF",
+                "alias": "",
+                "query_location": 3739,
+                "column_names": [
+                 "ws",
+                 "ws_promo_sk"
+                ]
+               }
+              },
+              "join_type": "LEFT",
+              "ref_type": "REGULAR",
+              "using_columns": [],
+              "delim_flipped": false,
+              "duplicate_eliminated_columns": []
+             },
+             "right": {
+              "type": "BASE_TABLE",
+              "alias": "ca",
+              "sample": null,
+              "query_location": 3763,
+              "schema_name": "",
+              "table_name": "customer_address",
+              "column_name_alias": [],
+              "catalog_name": "",
+              "at_clause": null
+             },
+             "condition": {
+              "class": "COMPARISON",
+              "type": "COMPARE_EQUAL",
+              "alias": "",
+              "query_location": 3803,
+              "left": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 3786,
+               "column_names": [
+                "ca",
+                "ca_address_sk"
+               ]
+              },
+              "right": {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 3805,
+               "column_names": [
+                "ws",
+                "ws_bill_addr_sk"
+               ]
+              }
+             },
+             "join_type": "INNER",
+             "ref_type": "REGULAR",
+             "using_columns": [],
+             "delim_flipped": false,
+             "duplicate_eliminated_columns": []
+            },
+            "where_clause": null,
+            "group_expressions": [],
+            "group_sets": [],
+            "aggregate_handling": "STANDARD_HANDLING",
+            "having": null,
+            "sample": null,
+            "qualify": null
+           },
+           "setop_all": true
+          },
+          "setop_all": true
+         },
+         "named_param_map": []
+        },
+        "materialized": "CTE_MATERIALIZE_DEFAULT",
+        "key_targets": []
+       }
+      },
+      {
+       "key": "binned",
+       "value": {
+        "aliases": [],
+        "query": {
+         "node": {
+          "type": "SELECT_NODE",
+          "modifiers": [],
+          "cte_map": {
+           "map": []
+          },
+          "select_list": [
+           {
+            "class": "COLUMN_REF",
+            "type": "COLUMN_REF",
+            "alias": "",
+            "query_location": 3850,
+            "column_names": [
+             "gender"
+            ]
+           },
+           {
+            "class": "COLUMN_REF",
+            "type": "COLUMN_REF",
+            "alias": "",
+            "query_location": 3858,
+            "column_names": [
+             "net_paid"
+            ]
+           },
+           {
+            "class": "CAST",
+            "type": "OPERATOR_CAST",
+            "alias": "attr",
+            "query_location": 3887,
+            "child": {
+             "class": "COMPARISON",
+             "type": "COMPARE_EQUAL",
+             "alias": "",
+             "query_location": 3877,
+             "left": {
+              "class": "COLUMN_REF",
+              "type": "COLUMN_REF",
+              "alias": "",
+              "query_location": 3869,
+              "column_names": [
+               "channel"
+              ]
+             },
+             "right": {
+              "class": "CONSTANT",
+              "type": "VALUE_CONSTANT",
+              "alias": "",
+              "query_location": 3879,
+              "value": {
+               "type": {
+                "id": "VARCHAR",
+                "type_info": null
+               },
+               "is_null": false,
+               "value": "store"
+              }
+             }
+            },
+            "cast_type": {
+             "id": "INTEGER",
+             "type_info": null
+            },
+            "try_cast": false
+           }
+          ],
+          "from_table": {
+           "type": "BASE_TABLE",
+           "alias": "",
+           "sample": null,
+           "query_location": 3914,
+           "schema_name": "",
+           "table_name": "all_sales",
+           "column_name_alias": [],
+           "catalog_name": "",
+           "at_clause": null
+          },
+          "where_clause": {
+           "class": "CONJUNCTION",
+           "type": "CONJUNCTION_AND",
+           "alias": "",
+           "query_location": 3954,
+           "children": [
+            {
+             "class": "OPERATOR",
+             "type": "COMPARE_IN",
+             "alias": "",
+             "query_location": 3941,
+             "children": [
+              {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 3934,
+               "column_names": [
+                "gender"
+               ]
+              },
+              {
+               "class": "CONSTANT",
+               "type": "VALUE_CONSTANT",
+               "alias": "",
+               "query_location": 3945,
+               "value": {
+                "type": {
+                 "id": "VARCHAR",
+                 "type_info": null
+                },
+                "is_null": false,
+                "value": "F"
+               }
+              },
+              {
+               "class": "CONSTANT",
+               "type": "VALUE_CONSTANT",
+               "alias": "",
+               "query_location": 3949,
+               "value": {
+                "type": {
+                 "id": "VARCHAR",
+                 "type_info": null
+                },
+                "is_null": false,
+                "value": "M"
+               }
+              }
+             ]
+            },
+            {
+             "class": "OPERATOR",
+             "type": "OPERATOR_IS_NOT_NULL",
+             "alias": "",
+             "query_location": 3967,
+             "children": [
+              {
+               "class": "COLUMN_REF",
+               "type": "COLUMN_REF",
+               "alias": "",
+               "query_location": 3958,
+               "column_names": [
+                "net_paid"
+               ]
+              }
+             ]
+            }
+           ]
+          },
+          "group_expressions": [],
+          "group_sets": [],
+          "aggregate_handling": "STANDARD_HANDLING",
+          "having": null,
+          "sample": null,
+          "qualify": null
+         },
+         "named_param_map": []
+        },
+        "materialized": "CTE_MATERIALIZE_DEFAULT",
+        "key_targets": []
+       }
+      },
+      {
+       "key": "dist",
+       "value": {
+        "aliases": [],
+        "query": {
+         "node": {
+          "type": "SELECT_NODE",
+          "modifiers": [],
+          "cte_map": {
+           "map": []
+          },
+          "select_list": [
+           {
+            "class": "COLUMN_REF",
+            "type": "COLUMN_REF",
+            "alias": "",
+            "query_location": 4003,
+            "column_names": [
+             "attr"
+            ]
+           },
+           {
+            "class": "FUNCTION",
+            "type": "FUNCTION",
+            "alias": "f_pct",
+            "query_location": 4068,
+            "function_name": "/",
+            "schema": "",
+            "children": [
+             {
+              "class": "FUNCTION",
+              "type": "FUNCTION",
+              "alias": "",
+              "query_location": 4026,
+              "function_name": "*",
+              "schema": "",
+              "children": [
+               {
+                "class": "CONSTANT",
+                "type": "VALUE_CONSTANT",
+                "alias": "",
+                "query_location": 4020,
+                "value": {
+                 "type": {
+                  "id": "DECIMAL",
+                  "type_info": {
+                   "type": "DECIMAL_TYPE_INFO",
+                   "alias": "",
+                   "extension_info": null,
+                   "width": 4,
+                   "scale": 1
+                  }
+                 },
+                 "is_null": false,
+                 "value": 1000
+                }
+               },
+               {
+                "class": "FUNCTION",
+                "type": "FUNCTION",
+                "alias": "",
+                "query_location": 4028,
+                "function_name": "sum",
+                "schema": "",
+                "children": [
+                 {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 4032,
+                  "column_names": [
+                   "net_paid"
+                  ]
+                 }
+                ],
+                "filter": {
+                 "class": "COMPARISON",
+                 "type": "COMPARE_EQUAL",
+                 "alias": "",
+                 "query_location": 4062,
+                 "left": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 4056,
+                  "column_names": [
+                   "gender"
+                  ]
+                 },
+                 "right": {
+                  "class": "CONSTANT",
+                  "type": "VALUE_CONSTANT",
+                  "alias": "",
+                  "query_location": 4063,
+                  "value": {
+                   "type": {
+                    "id": "VARCHAR",
+                    "type_info": null
+                   },
+                   "is_null": false,
+                   "value": "F"
+                  }
+                 }
+                },
+                "order_bys": {
+                 "type": "ORDER_MODIFIER",
+                 "orders": []
+                },
+                "distinct": false,
+                "is_operator": false,
+                "export_state": false,
+                "catalog": ""
+               }
+              ],
+              "filter": null,
+              "order_bys": {
+               "type": "ORDER_MODIFIER",
+               "orders": []
+              },
+              "distinct": false,
+              "is_operator": true,
+              "export_state": false,
+              "catalog": ""
+             },
+             {
+              "class": "SUBQUERY",
+              "type": "SUBQUERY",
+              "alias": "",
+              "query_location": 4083,
+              "subquery_type": "SCALAR",
+              "subquery": {
+               "node": {
+                "type": "SELECT_NODE",
+                "modifiers": [],
+                "cte_map": {
+                 "map": []
+                },
+                "select_list": [
+                 {
+                  "class": "FUNCTION",
+                  "type": "FUNCTION",
+                  "alias": "",
+                  "query_location": 4091,
+                  "function_name": "sum",
+                  "schema": "",
+                  "children": [
+                   {
+                    "class": "COLUMN_REF",
+                    "type": "COLUMN_REF",
+                    "alias": "",
+                    "query_location": 4095,
+                    "column_names": [
+                     "net_paid"
+                    ]
+                   }
+                  ],
+                  "filter": null,
+                  "order_bys": {
+                   "type": "ORDER_MODIFIER",
+                   "orders": []
+                  },
+                  "distinct": false,
+                  "is_operator": false,
+                  "export_state": false,
+                  "catalog": ""
+                 }
+                ],
+                "from_table": {
+                 "type": "BASE_TABLE",
+                 "alias": "",
+                 "sample": null,
+                 "query_location": 4110,
+                 "schema_name": "",
+                 "table_name": "binned",
+                 "column_name_alias": [],
+                 "catalog_name": "",
+                 "at_clause": null
+                },
+                "where_clause": {
+                 "class": "COMPARISON",
+                 "type": "COMPARE_EQUAL",
+                 "alias": "",
+                 "query_location": 4129,
+                 "left": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 4123,
+                  "column_names": [
+                   "gender"
+                  ]
+                 },
+                 "right": {
+                  "class": "CONSTANT",
+                  "type": "VALUE_CONSTANT",
+                  "alias": "",
+                  "query_location": 4130,
+                  "value": {
+                   "type": {
+                    "id": "VARCHAR",
+                    "type_info": null
+                   },
+                   "is_null": false,
+                   "value": "F"
+                  }
+                 }
+                },
+                "group_expressions": [],
+                "group_sets": [],
+                "aggregate_handling": "STANDARD_HANDLING",
+                "having": null,
+                "sample": null,
+                "qualify": null
+               },
+               "named_param_map": []
+              },
+              "child": null,
+              "comparison_type": "INVALID"
+             }
+            ],
+            "filter": null,
+            "order_bys": {
+             "type": "ORDER_MODIFIER",
+             "orders": []
+            },
+            "distinct": false,
+            "is_operator": true,
+            "export_state": false,
+            "catalog": ""
+           },
+           {
+            "class": "FUNCTION",
+            "type": "FUNCTION",
+            "alias": "m_pct",
+            "query_location": 4204,
+            "function_name": "/",
+            "schema": "",
+            "children": [
+             {
+              "class": "FUNCTION",
+              "type": "FUNCTION",
+              "alias": "",
+              "query_location": 4162,
+              "function_name": "*",
+              "schema": "",
+              "children": [
+               {
+                "class": "CONSTANT",
+                "type": "VALUE_CONSTANT",
+                "alias": "",
+                "query_location": 4156,
+                "value": {
+                 "type": {
+                  "id": "DECIMAL",
+                  "type_info": {
+                   "type": "DECIMAL_TYPE_INFO",
+                   "alias": "",
+                   "extension_info": null,
+                   "width": 4,
+                   "scale": 1
+                  }
+                 },
+                 "is_null": false,
+                 "value": 1000
+                }
+               },
+               {
+                "class": "FUNCTION",
+                "type": "FUNCTION",
+                "alias": "",
+                "query_location": 4164,
+                "function_name": "sum",
+                "schema": "",
+                "children": [
+                 {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 4168,
+                  "column_names": [
+                   "net_paid"
+                  ]
+                 }
+                ],
+                "filter": {
+                 "class": "COMPARISON",
+                 "type": "COMPARE_EQUAL",
+                 "alias": "",
+                 "query_location": 4198,
+                 "left": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 4192,
+                  "column_names": [
+                   "gender"
+                  ]
+                 },
+                 "right": {
+                  "class": "CONSTANT",
+                  "type": "VALUE_CONSTANT",
+                  "alias": "",
+                  "query_location": 4199,
+                  "value": {
+                   "type": {
+                    "id": "VARCHAR",
+                    "type_info": null
+                   },
+                   "is_null": false,
+                   "value": "M"
+                  }
+                 }
+                },
+                "order_bys": {
+                 "type": "ORDER_MODIFIER",
+                 "orders": []
+                },
+                "distinct": false,
+                "is_operator": false,
+                "export_state": false,
+                "catalog": ""
+               }
+              ],
+              "filter": null,
+              "order_bys": {
+               "type": "ORDER_MODIFIER",
+               "orders": []
+              },
+              "distinct": false,
+              "is_operator": true,
+              "export_state": false,
+              "catalog": ""
+             },
+             {
+              "class": "SUBQUERY",
+              "type": "SUBQUERY",
+              "alias": "",
+              "query_location": 4219,
+              "subquery_type": "SCALAR",
+              "subquery": {
+               "node": {
+                "type": "SELECT_NODE",
+                "modifiers": [],
+                "cte_map": {
+                 "map": []
+                },
+                "select_list": [
+                 {
+                  "class": "FUNCTION",
+                  "type": "FUNCTION",
+                  "alias": "",
+                  "query_location": 4227,
+                  "function_name": "sum",
+                  "schema": "",
+                  "children": [
+                   {
+                    "class": "COLUMN_REF",
+                    "type": "COLUMN_REF",
+                    "alias": "",
+                    "query_location": 4231,
+                    "column_names": [
+                     "net_paid"
+                    ]
+                   }
+                  ],
+                  "filter": null,
+                  "order_bys": {
+                   "type": "ORDER_MODIFIER",
+                   "orders": []
+                  },
+                  "distinct": false,
+                  "is_operator": false,
+                  "export_state": false,
+                  "catalog": ""
+                 }
+                ],
+                "from_table": {
+                 "type": "BASE_TABLE",
+                 "alias": "",
+                 "sample": null,
+                 "query_location": 4246,
+                 "schema_name": "",
+                 "table_name": "binned",
+                 "column_name_alias": [],
+                 "catalog_name": "",
+                 "at_clause": null
+                },
+                "where_clause": {
+                 "class": "COMPARISON",
+                 "type": "COMPARE_EQUAL",
+                 "alias": "",
+                 "query_location": 4265,
+                 "left": {
+                  "class": "COLUMN_REF",
+                  "type": "COLUMN_REF",
+                  "alias": "",
+                  "query_location": 4259,
+                  "column_names": [
+                   "gender"
+                  ]
+                 },
+                 "right": {
+                  "class": "CONSTANT",
+                  "type": "VALUE_CONSTANT",
+                  "alias": "",
+                  "query_location": 4266,
+                  "value": {
+                   "type": {
+                    "id": "VARCHAR",
+                    "type_info": null
+                   },
+                   "is_null": false,
+                   "value": "M"
+                  }
+                 }
+                },
+                "group_expressions": [],
+                "group_sets": [],
+                "aggregate_handling": "STANDARD_HANDLING",
+                "having": null,
+                "sample": null,
+                "qualify": null
+               },
+               "named_param_map": []
+              },
+              "child": null,
+              "comparison_type": "INVALID"
+             }
+            ],
+            "filter": null,
+            "order_bys": {
+             "type": "ORDER_MODIFIER",
+             "orders": []
+            },
+            "distinct": false,
+            "is_operator": true,
+            "export_state": false,
+            "catalog": ""
+           }
+          ],
+          "from_table": {
+           "type": "BASE_TABLE",
+           "alias": "",
+           "sample": null,
+           "query_location": 4289,
+           "schema_name": "",
+           "table_name": "binned",
+           "column_name_alias": [],
+           "catalog_name": "",
+           "at_clause": null
+          },
+          "where_clause": null,
+          "group_expressions": [
+           {
+            "class": "COLUMN_REF",
+            "type": "COLUMN_REF",
+            "alias": "",
+            "query_location": 4305,
+            "column_names": [
+             "attr"
+            ]
+           }
+          ],
+          "group_sets": [
+           [
+            0
+           ]
+          ],
+          "aggregate_handling": "STANDARD_HANDLING",
+          "having": null,
+          "sample": null,
+          "qualify": null
+         },
+         "named_param_map": []
+        },
+        "materialized": "CTE_MATERIALIZE_DEFAULT",
+        "key_targets": []
+       }
+      }
+     ]
+    },
+    "select_list": [
+     {
+      "class": "FUNCTION",
+      "type": "FUNCTION",
+      "alias": "avg_diff",
+      "query_location": 4319,
+      "function_name": "avg",
+      "schema": "",
+      "children": [
+       {
+        "class": "FUNCTION",
+        "type": "FUNCTION",
+        "alias": "",
+        "query_location": 4323,
+        "function_name": "abs",
+        "schema": "",
+        "children": [
+         {
+          "class": "FUNCTION",
+          "type": "FUNCTION",
+          "alias": "",
+          "query_location": 4332,
+          "function_name": "-",
+          "schema": "",
+          "children": [
+           {
+            "class": "COLUMN_REF",
+            "type": "COLUMN_REF",
+            "alias": "",
+            "query_location": 4327,
+            "column_names": [
+             "f_pct"
+            ]
+           },
+           {
+            "class": "COLUMN_REF",
+            "type": "COLUMN_REF",
+            "alias": "",
+            "query_location": 4333,
+            "column_names": [
+             "m_pct"
+            ]
+           }
+          ],
+          "filter": null,
+          "order_bys": {
+           "type": "ORDER_MODIFIER",
+           "orders": []
+          },
+          "distinct": false,
+          "is_operator": true,
+          "export_state": false,
+          "catalog": ""
+         }
+        ],
+        "filter": null,
+        "order_bys": {
+         "type": "ORDER_MODIFIER",
+         "orders": []
+        },
+        "distinct": false,
+        "is_operator": false,
+        "export_state": false,
+        "catalog": ""
+       }
+      ],
+      "filter": null,
+      "order_bys": {
+       "type": "ORDER_MODIFIER",
+       "orders": []
+      },
+      "distinct": false,
+      "is_operator": false,
+      "export_state": false,
+      "catalog": ""
+     },
+     {
+      "class": "FUNCTION",
+      "type": "FUNCTION",
+      "alias": "group_count",
+      "query_location": 4354,
+      "function_name": "count_star",
+      "schema": "",
+      "children": [],
+      "filter": null,
+      "order_bys": {
+       "type": "ORDER_MODIFIER",
+       "orders": []
+      },
+      "distinct": false,
+      "is_operator": false,
+      "export_state": false,
+      "catalog": ""
+     }
+    ],
+    "from_table": {
+     "type": "BASE_TABLE",
+     "alias": "",
+     "sample": null,
+     "query_location": 4383,
+     "schema_name": "",
+     "table_name": "dist",
+     "column_name_alias": [],
+     "catalog_name": "",
+     "at_clause": null
+    },
+    "where_clause": null,
+    "group_expressions": [],
+    "group_sets": [],
+    "aggregate_handling": "STANDARD_HANDLING",
+    "having": null,
+    "sample": null,
+    "qualify": null
+   },
+   "named_param_map": []
+  }
+ ]
+}

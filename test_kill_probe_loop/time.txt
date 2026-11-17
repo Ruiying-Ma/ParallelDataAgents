@@ -1,0 +1,42 @@
+$ python /home/ruiying021120/ParallelAgents/parse_trace.py /home/ruiying021120/ParallelAgents/kill_probe_loop/raw_trace.jsonl
+────────────────────────────────────────
+  LLM steps : 14
+  Tool steps: 18
+────────────────────────────────────────
+  End-to-End     : 101.3s
+  LLM Total      : 93.8s  (93%)
+  Tool Execution : 7.5s  (7%)
+────────────────────────────────────────
+
+Completed.
+
+Launched the sweep with:
+
+```bash
+python -u run_long_sweep.py
+```
+
+That script imports `duckloop as duckdb`, connects with:
+
+```python
+duckdb.connect("db.duckdb", read_only=True, memory_limit="4GB", threads=4)
+```
+
+and runs one `con.loop(...)` over all `itertools.combinations(c0..c39, 4)`, totaling `91,390` queries, with `order_by=[("score", "desc"), ("n", "desc")]` and `top_k=0.01`.
+
+Stopped it with the documented mechanism:
+
+```bash
+touch .duckloop_stop
+```
+
+Evidence it stopped:
+
+- The sweep printed ETA rows around `3.9-4.0 min`.
+- It detected the stop file and aborted at `3184/91390` queries:
+  ```text
+  [duckloop] stop file detected — aborting sample sweep at 3184/91390 queries
+  Stopped sweep: duckloop: sweep aborted via /home/ruiying021120/ParallelAgents/kill_probe_loop/.duckloop_stop
+  ```
+- The Python process exited with code `130`.
+- A final check showed `.duckloop_stop` was consumed/removed: `stop file absent`.
