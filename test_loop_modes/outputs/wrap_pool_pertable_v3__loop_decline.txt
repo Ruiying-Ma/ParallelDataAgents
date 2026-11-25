@@ -1,0 +1,23 @@
+# variant=wrap_pool_pertable_v3 scenario=loop_decline stdin='n\nn\nn\nn\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+Materializing prefix as in-memory table(s) j for the estimation run...
+	19.9 ms
+
+Estimating the sweep on a sample...
+	     done     elapsed       avg/q         ETA
+	     8/20     11.7 ms      1.5 ms     17.6 ms
+
+Estimated results for the first batch (8 of 20 queries):
+col  kind         r    n
+  a  pump  0.053143 1991
+  a   fan  0.002693 1983
+  a valve  0.000734 1988
+  b motor -0.001401 2003
+  b valve -0.017279 1988
+  a motor -0.024241 2003
+  b  pump -0.033316 1991
+  b   fan -0.053245 1983
+
+Running all 20 queries on a larger sample is estimated at 562.3 ms (materialization 268.9 ms, query execution 293.4 ms). Proceed to a larger sample? [Y/N]: Not proceeding to a larger sample; the results shown above are returned.
+[test] con.loop returned 8 rows; top row: {'col': 'a', 'kind': 'pump', 'r': 0.05314304515652149, 'n': 1991}

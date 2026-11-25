@@ -1,0 +1,18 @@
+# variant=wrap_pool_pertable_v1 scenario=exec stdin=''
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+
+Query results on the full data db.duckdb (10 rows):
+ region      n    avg_t
+      0 300000 1.248411
+      1 300000 1.250451
+      2 300000 1.250718
+      3 300000 1.253019
+      4 300000 1.250618
+      5 300000 1.250206
+      6 300000 1.250340
+      7 300000 1.250146
+      8 300000 1.252173
+      9 300000 1.250476
+Elapsed on the full data: 21.8 ms.
+[test] con.execute returned 10 rows; sum(n) = 3000000

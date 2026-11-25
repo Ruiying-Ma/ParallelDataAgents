@@ -188,7 +188,8 @@ def _fmt(x):
 
 def format_line(label, dfs, *, ordered=True, sample_word="small"):
     """The stddev sentence from per-sample result frames (primary first; all
-    share the schema). ``sample_word`` names the tier ("small" or "larger").
+    share the schema). ``sample_word`` names the tier ("small" or "larger"; "" for
+    the one-sample v1 mode).
     ``None`` if there is nothing to report (<2 samples, no numeric column, or no
     aligned rows)."""
     if not dfs or len(dfs) < 2:
@@ -218,7 +219,8 @@ def format_line(label, dfs, *, ordered=True, sample_word="small"):
     if r > 1:
         tag = (f" (per-row min–max over {r} rows"
                + ("" if ordered else ", unordered/positional") + ")")
-    return (f"For {label}, the standard deviation across {len(dfs)} {sample_word} "
+    word = f"{sample_word} " if sample_word else ""   # "" -> "across 5 samples"
+    return (f"For {label}, the standard deviation across {len(dfs)} {word}"
             f"samples is: " + ", ".join(parts) + tag + ".")
 
 

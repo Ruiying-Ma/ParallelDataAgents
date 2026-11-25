@@ -1,0 +1,53 @@
+# variant=wrap_pool_pertable_v3 scenario=loop_nokill stdin='y\ny\ny\ny\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+Materializing prefix as in-memory table(s) j for the estimation run...
+	19.5 ms
+
+Estimating the sweep on a sample...
+	     done     elapsed       avg/q         ETA
+	     8/20     12.5 ms      1.6 ms     18.8 ms
+
+Estimated results for the first batch (8 of 20 queries):
+col  kind         r    n
+  a valve  0.017500 2022
+  a  pump  0.003423 1965
+  a   fan  0.003357 2057
+  b  pump  0.000439 1965
+  a motor -0.010167 1912
+  b valve -0.020476 2022
+  b motor -0.025342 1912
+  b   fan -0.057134 2057
+
+Running all 20 queries on a larger sample is estimated at 592.5 ms (materialization 279.4 ms, query execution 313.1 ms). Proceed to a larger sample? [Y/N]: 
+Running all 20 queries on a larger sample...
+Materializing prefix as in-memory table(s) j for the larger sample run...
+	72.4 ms
+	     done     elapsed       avg/q         ETA
+	    20/20     24.7 ms      1.2 ms      0.0 ms
+
+Results over a larger sample (20 rows returned):
+col  kind         r     n
+  c valve  0.990363 19989
+  c motor  0.990328 19973
+  c  pump  0.990307 20049
+  c   fan  0.990295 20023
+  a   fan  0.017589 20023
+  d valve  0.007606 19989
+  d   fan  0.005887 20023
+  b  pump  0.005266 20049
+  d  pump  0.003892 20049
+  e valve  0.002271 19989
+  e  pump  0.002034 20049
+  a valve  0.001512 19989
+  e motor  0.001234 19973
+  b valve -0.000183 19989
+  e   fan -0.000404 20023
+  b motor -0.000901 19973
+  a  pump -0.002121 20049
+  b   fan -0.004711 20023
+  a motor -0.009302 19973
+  d motor -0.016734 19973
+
+For the top-1 query, the standard deviation across 5 larger samples is: r = 3.889e-05, n = 82.74.
+[test] con.loop returned 20 rows; top row: {'col': 'c', 'kind': 'valve', 'r': 0.9903631077847408, 'n': 19989}

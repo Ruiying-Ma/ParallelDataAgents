@@ -1,0 +1,55 @@
+# variant=wrap_pool_pertable scenario=loop_nokill stdin='y\ny\ny\ny\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+Materializing prefix as in-memory table(s) j for the estimation run...
+	27.0 ms
+
+Estimating the sweep on a sample...
+	     done     elapsed       avg/q         ETA   killed
+	     8/20     29.0 ms      3.6 ms     43.5 ms        3
+
+Estimated results for the first batch (8 of 20 queries):
+col  kind         r    n
+  a  pump  0.029611 1997
+  a   fan  0.023825 2019
+  b motor -0.016414 1986
+  b valve -0.026272 1998
+  b   fan -0.043696 2019
+
+Finishing the remaining 12 queries on the sample is estimated at ~43.5 ms (see the ETA column above). Proceed with the rest of the estimation pass? [Y/N]: 
+	    20/20     60.5 ms      3.0 ms      0.0 ms        6
+
+Estimated results for all 20 queries:
+col  kind         r    n
+  c valve  0.990533 1998
+  a  pump  0.029611 1997
+  a   fan  0.023825 2019
+  d valve  0.011520 1998
+  e valve -0.000369 1998
+  e motor -0.003244 1986
+  b motor -0.016414 1986
+  d motor -0.018591 1986
+  b valve -0.026272 1998
+  d  pump -0.029765 1997
+  b   fan -0.043696 2019
+
+The following candidates were discarded for running longer than 4e-05s:
+(col, kind): [('a', 'valve')]
+... and 8 more; the full list of 9 discarded candidates is stored in 223915_discarded.csv (~40 tokens, 10 lines)
+
+For the top-1 query, the standard deviation across 5 small samples is: r = 0.0002404, n = 56.96.
+
+Running the top_k=0.1 (2) queries on a larger sample is estimated at 523.5 ms (materialization 419.1 ms, query execution 104.4 ms). Proceed to a larger sample? [Y/N]: 
+Running the top_k=0.1 (2) queries on a larger sample...
+Materializing prefix as in-memory table(s) j for the larger sample run...
+	71.4 ms
+	     done     elapsed       avg/q         ETA   killed
+	      2/2      6.0 ms      3.0 ms      0.0 ms        0
+
+Results over a larger sample (2 rows returned):
+col  kind         r     n
+  c valve  0.990348 20143
+  a  pump -0.000247 19906
+
+For the top-1 query, the standard deviation across 5 larger samples is: r = 5.957e-05, n = 138.2.
+[test] con.loop returned 2 rows; top row: {'col': 'c', 'kind': 'valve', 'r': 0.9903476893503511, 'n': 20143}

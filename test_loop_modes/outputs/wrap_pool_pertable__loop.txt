@@ -1,0 +1,63 @@
+# variant=wrap_pool_pertable scenario=loop stdin='y\ny\ny\ny\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+Materializing prefix as in-memory table(s) j for the estimation run...
+	30.3 ms
+
+Estimating the sweep on a sample...
+	     done     elapsed       avg/q         ETA   killed
+	     8/20     14.5 ms      1.8 ms     21.7 ms        0
+
+Estimated results for the first batch (8 of 20 queries):
+col  kind         r    n
+  a  pump  0.006658 1946
+  a valve  0.005799 2024
+  b valve  0.005391 2024
+  b  pump  0.004129 1946
+  a motor -0.006173 1979
+  b motor -0.006860 1979
+  a   fan -0.016456 2006
+  b   fan -0.021366 2006
+
+Finishing the remaining 12 queries on the sample is estimated at ~21.7 ms (see the ETA column above). Proceed with the rest of the estimation pass? [Y/N]: 
+	    20/20     33.7 ms      1.7 ms      0.0 ms        0
+
+Estimated results for all 20 queries:
+col  kind         r    n
+  c valve  0.990791 2024
+  c  pump  0.990421 1946
+  c   fan  0.990396 2006
+  c motor  0.989958 1979
+  e motor  0.028310 1979
+  e  pump  0.021615 1946
+  e valve  0.014984 2024
+  d valve  0.014487 2024
+  d  pump  0.014022 1946
+  a  pump  0.006658 1946
+  d motor  0.005880 1979
+  a valve  0.005799 2024
+  b valve  0.005391 2024
+  b  pump  0.004129 1946
+  e   fan  0.001042 2006
+  d   fan -0.004049 2006
+  a motor -0.006173 1979
+  b motor -0.006860 1979
+  a   fan -0.016456 2006
+  b   fan -0.021366 2006
+
+For the top-1 query, the standard deviation across 5 small samples is: r = 0.0003388, n = 18.23.
+
+Running the top_k=0.1 (2) queries on a larger sample is estimated at 411.3 ms (materialization 386.5 ms, query execution 24.8 ms). Proceed to a larger sample? [Y/N]: 
+Running the top_k=0.1 (2) queries on a larger sample...
+Materializing prefix as in-memory table(s) j for the larger sample run...
+	90.7 ms
+	     done     elapsed       avg/q         ETA   killed
+	      2/2      6.2 ms      3.1 ms      0.0 ms        0
+
+Results over a larger sample (2 rows returned):
+col  kind        r     n
+  c  pump 0.990344 19967
+  c valve 0.990303 20013
+
+For the top-1 query, the standard deviation across 5 larger samples is: r = 7.169e-05, n = 76.38.
+[test] con.loop returned 2 rows; top row: {'col': 'c', 'kind': 'pump', 'r': 0.9903443576691826, 'n': 19967}

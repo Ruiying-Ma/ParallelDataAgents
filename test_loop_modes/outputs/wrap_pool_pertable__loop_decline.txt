@@ -1,0 +1,23 @@
+# variant=wrap_pool_pertable scenario=loop_decline stdin='n\nn\nn\nn\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+Materializing prefix as in-memory table(s) j for the estimation run...
+	18.8 ms
+
+Estimating the sweep on a sample...
+	     done     elapsed       avg/q         ETA   killed
+	     8/20     16.8 ms      2.1 ms     25.2 ms        0
+
+Estimated results for the first batch (8 of 20 queries):
+col  kind         r    n
+  a   fan  0.004859 2029
+  b   fan  0.003248 2029
+  a valve -0.001479 2069
+  b valve -0.003360 2069
+  b motor -0.009088 1940
+  a  pump -0.009860 1953
+  a motor -0.019666 1940
+  b  pump -0.021112 1953
+
+Finishing the remaining 12 queries on the sample is estimated at ~25.2 ms (see the ETA column above). Proceed with the rest of the estimation pass? [Y/N]: Stopping after the first batch; its estimated results (shown above) are returned.
+[test] con.loop returned 8 rows; top row: {'col': 'a', 'kind': 'fan', 'r': 0.004858816657673559, 'n': 2029}

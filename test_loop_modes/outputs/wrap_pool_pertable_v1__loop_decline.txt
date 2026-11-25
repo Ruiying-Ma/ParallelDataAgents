@@ -1,0 +1,35 @@
+# variant=wrap_pool_pertable_v1 scenario=loop_decline stdin=''
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+Materializing prefix as in-memory table(s) j for the sample run...
+	76.5 ms
+
+Running all 20 queries on the sample...
+	     done     elapsed       avg/q         ETA
+	    20/20     34.8 ms      1.7 ms      0.0 ms
+
+Results over the sample (20 rows returned):
+col  kind         r     n
+  c motor  0.990431 20093
+  c valve  0.990300 19952
+  c   fan  0.990268 19952
+  c  pump  0.990175 19906
+  a   fan  0.009949 19952
+  d   fan  0.009379 19952
+  e motor  0.002517 20093
+  d  pump  0.002419 19906
+  e valve  0.001810 19952
+  a  pump  0.001649 19906
+  a valve  0.001275 19952
+  b motor -0.000044 20093
+  b valve -0.000080 19952
+  b  pump -0.000623 19906
+  e  pump -0.001189 19906
+  b   fan -0.002673 19952
+  d valve -0.003577 19952
+  e   fan -0.010587 19952
+  d motor -0.013120 20093
+  a motor -0.014532 20093
+
+For the top-1 query, the standard deviation across 5 samples is: r = 8.605e-05, n = 83.48.
+[test] con.loop returned 20 rows; top row: {'col': 'c', 'kind': 'motor', 'r': 0.9904311914289531, 'n': 20093}

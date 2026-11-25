@@ -1,0 +1,50 @@
+# variant=wrap_pool_pertable_v2 scenario=exec stdin='y\ny\ny\ny\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+
+Estimated query results (estimated on a sample):
+ region    n    avg_t
+      0 2981 1.236696
+      1 2997 1.236195
+      2 3131 1.270991
+      3 3010 1.248150
+      4 3079 1.246759
+      5 2962 1.225526
+      6 3052 1.247304
+      7 2968 1.252158
+      8 2992 1.251745
+      9 2949 1.234690
+
+For this query, the standard deviation across 5 small samples is: region = 0, n = 20.24–76.56, avg_t = 0.005424–0.01749 (per-row min–max over 10 rows).
+
+Elapsed on the estimation: 6.0 ms. Estimated time on a larger sample: 59.6 ms. Proceed to run this query on a larger sample? [Y/N]: 
+Estimated query results (estimated on a larger sample):
+ region     n    avg_t
+      0 29939 1.244063
+      1 30280 1.253788
+      2 30237 1.255413
+      3 29962 1.248233
+      4 30260 1.250953
+      5 29948 1.252656
+      6 30027 1.248323
+      7 29894 1.245637
+      8 30048 1.245335
+      9 29771 1.251587
+
+For this query, the standard deviation across 5 larger samples is: region = 0, n = 89.61–183, avg_t = 0.002074–0.005325 (per-row min–max over 10 rows).
+
+Elapsed on the estimation on the larger sample: 19.7 ms. Estimated time on the full data db.duckdb: 49.1 ms. Proceed to run this query on the full data? [Y/N]: 
+Query results on the full data db.duckdb (10 rows):
+ region      n    avg_t
+      0 300000 1.248411
+      1 300000 1.250451
+      2 300000 1.250718
+      3 300000 1.253019
+      4 300000 1.250618
+      5 300000 1.250206
+      6 300000 1.250340
+      7 300000 1.250146
+      8 300000 1.252173
+      9 300000 1.250476
+Elapsed on the full data: 19.7 ms.
+[test] con.execute returned 10 rows; sum(n) = 3000000
