@@ -1,0 +1,15 @@
+fd_hard_a	DuckDB	40	201	started 2026-11-11T00:58:29Z
+gender_spending_pattern	DuckDB	10	206	started 2026-11-12T23:38:59Z
+gender_spending_pattern	PostgreSQL	80	601	started 2026-11-19T18:33:27Z
+gender_spending_pattern_b	PostgreSQL	80	607	started 2026-11-19T17:20:57Z
+habitual_returner_discovery_v2	PostgreSQL	40	201	started 2026-11-11T05:10:50Z
+habitual_returner_discovery_v2	PostgreSQL	80	600	started 2026-11-18T18:08:11Z
+habitual_returner_discovery_v2	PostgreSQL	80	601	started 2026-11-18T20:42:54Z
+habitual_returner_discovery_v2	PostgreSQL	80	607	started 2026-11-19T11:13:41Z
+habitual_returner_discovery_v2	PostgreSQL	80	608	started 2026-11-19T13:32:24Z
+habitual_returner_discovery_v2	PostgreSQL	80	609	started 2026-11-19T16:07:54Z
+habitual_returner_discovery_v2_v1	DuckDB	80	307	started 2026-11-17T14:13:55Z
+habitual_returner_discovery_v2_v1	PostgreSQL	80	301	started 2026-11-18T02:03:54Z
+habitual_returner_discovery_v2_v1	PostgreSQL	80	302	started 2026-11-18T04:26:40Z
+habitual_returner_discovery_v2_v1	PostgreSQL	80	305	started 2026-11-18T00:20:10Z
+habitual_returner_discovery_v2_v1	PostgreSQL	80	306	started 2026-11-18T02:46:36Z
