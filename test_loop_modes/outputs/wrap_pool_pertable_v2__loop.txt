@@ -1,0 +1,49 @@
+# variant=wrap_pool_pertable_v2 scenario=loop stdin='y\ny\ny\ny\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+Materializing prefix as in-memory table(s) j for the estimation run...
+	20.3 ms
+
+Estimating the sweep on a sample...
+	     done     elapsed       avg/q         ETA
+	    20/20     23.3 ms      1.2 ms      0.0 ms
+
+Estimated results for all 20 queries:
+col  kind         r    n
+  c valve  0.990558 2041
+  c motor  0.990306 1983
+  c   fan  0.990251 2013
+  c  pump  0.989962 1945
+  d valve  0.057680 2041
+  e  pump  0.022688 1945
+  e valve  0.020823 2041
+  b valve  0.014436 2041
+  e motor  0.011926 1983
+  d motor  0.006298 1983
+  d  pump  0.003370 1945
+  a valve  0.000877 2041
+  e   fan -0.006365 2013
+  d   fan -0.012779 2013
+  a  pump -0.013284 1945
+  b motor -0.014265 1983
+  b  pump -0.017843 1945
+  a motor -0.023634 1983
+  a   fan -0.028344 2013
+  b   fan -0.031753 2013
+
+For the top-1 query, the standard deviation across 5 small samples is: r = 0.000284, n = 56.79.
+
+Running the top_k=0.1 (2) queries on a larger sample is estimated at 292.5 ms (materialization 268.9 ms, query execution 23.6 ms). Proceed to a larger sample? [Y/N]: 
+Running the top_k=0.1 (2) queries on a larger sample...
+Materializing prefix as in-memory table(s) j for the larger sample run...
+	74.0 ms
+	     done     elapsed       avg/q         ETA
+	      2/2      5.9 ms      3.0 ms      0.0 ms
+
+Results over a larger sample (2 rows returned):
+col  kind        r     n
+  c valve 0.990313 20098
+  c motor 0.990252 20001
+
+For the top-1 query, the standard deviation across 5 larger samples is: r = 0.000127, n = 99.55.
+[test] con.loop returned 2 rows; top row: {'col': 'c', 'kind': 'valve', 'r': 0.9903129358823349, 'n': 20098}

@@ -1,0 +1,14 @@
+# variant=wrap_pool_pertable_v1 scenario=loop_single stdin=''
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+
+Running all 1 queries on the sample...
+	     done     elapsed       avg/q         ETA
+	      1/1    117.2 ms    117.2 ms      0.0 ms
+
+Results over the sample (1 rows returned):
+col kind        r     n
+  c pump 0.990357 19863
+
+For the top-1 query, the standard deviation across 5 samples is: r = 5.704e-05, n = 104.
+[test] con.loop returned 1 rows: [{'col': 'c', 'kind': 'pump', 'r': 0.9903570707467007, 'n': 19863}]

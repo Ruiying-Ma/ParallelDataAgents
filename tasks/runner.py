@@ -181,7 +181,8 @@ _DUCKLOOP_PRIMITIVES: dict[str, Path] = {}
 DUCKLOOP_VARIANTS = ("mat_para_sample_trim", "wrap", "wrap_pool", "wrap_pool_pertable",
                      "wrap_pool_noprefix", "wrap_pool_pertable_noprefix",
                      "wrap_pool_pertable_noloop", "wrap_pool_pertable_noloop_newprompt",
-                     "wrap_pool_pertable_pg")
+                     "wrap_pool_pertable_pg",
+                     "wrap_pool_pertable_v1", "wrap_pool_pertable_v2", "wrap_pool_pertable_v3")
 
 # The variant-specific files that override / extend the base ``duckloop/``
 # skeleton (``_DUCKLOOP_ALWAYS_FILES`` above), plus its README. NOTE: the sample
@@ -250,13 +251,37 @@ _NOLOOP_MARKER = ".duckloop_noloop"
 # on the new (explore-first) prompt instead of the old one.
 _WRAP_POOL_LARGE_NEWPROMPT_NOLOOP = REPO_ROOT / "duckloop_readmes" / "wrap_pool_large_newprompt_noloop.md"
 _NOLOOP_NEWPROMPT_SUFFIX = "_noloop_newprompt"
+# Loop-mode ablations of the R-prompt loop (wrap_pool_pertable_v1/_v2/_v3, DuckDB
+# only). Same assembly as wrap_pool_pertable; setup drops ``_LOOP_MODE_MARKER``
+# (holding v1/v2/v3) next to the package, which switches con.loop / con.execute
+# (``_pertable._MODE``), and ships the mode's README. None runs a per-query kill.
+#   v1: ONE sample (the larger tier, staged as the only sample); con.loop runs
+#       every query on it, no prompt; con.execute runs on the full data directly.
+#   v2: con.loop runs the whole small pass, no first-batch stop.
+#   v3: con.loop stops after the first batch, then runs ALL queries on the
+#       larger sample.
+_LOOP_MODES = ("v1", "v2", "v3")
+_LOOP_MODE_MARKER = ".duckloop_mode"
+_LOOP_MODE_README = {m: REPO_ROOT / "duckloop_readmes" / f"wrap_pool_large_newprompt_{m}.md"
+                     for m in _LOOP_MODES}
+
+
+def _loop_mode(v):
+    """``"v1"`` / ``"v2"`` / ``"v3"`` for a loop-mode variant name, else ``None``."""
+    for m in _LOOP_MODES:
+        if v and v.endswith(f"_{m}"):
+            return m
+    return None
 
 
 def _base_variant(v):
-    """Strip the ``_noprefix`` / ``_noloop`` / ``_noloop_newprompt`` suffix so such
-    a variant drives the same behavior (assembly / samples / layout) as its base;
-    the full name is kept only for the README choice, the no-loop marker and the
-    trial name."""
+    """Strip the ``_noprefix`` / ``_noloop`` / ``_noloop_newprompt`` suffix (and a
+    loop-mode ``_v1``/``_v2``/``_v3``) so such a variant drives the same behavior
+    (assembly / samples / layout) as its base; the full name is kept only for the
+    README choice, the no-loop / loop-mode marker and the trial name."""
+    m = _loop_mode(v)
+    if m:
+        return v.replace(f"_{m}", "", 1)
     for suffix in (_NOPREFIX_SUFFIX, _NOLOOP_NEWPROMPT_SUFFIX, _NOLOOP_SUFFIX):
         if v and v.endswith(suffix):
             return v[: -len(suffix)]
@@ -293,7 +318,8 @@ _PERTABLE_RATIO_SAMPLE_TASKS = frozenset({"fd_hard", "fd_hard_a", "fd_hard_b", "
 _PYTHONPATH_VARIANTS = ("wrap", "wrap_pool", "wrap_pool_pertable",
                         "wrap_pool_noprefix", "wrap_pool_pertable_noprefix",
                         "wrap_pool_pertable_noloop", "wrap_pool_pertable_noloop_newprompt",
-                        "wrap_pool_pertable_pg")
+                        "wrap_pool_pertable_pg",
+                        "wrap_pool_pertable_v1", "wrap_pool_pertable_v2", "wrap_pool_pertable_v3")
 
 # ``wrap_pool_pertable_pg`` is the PostgreSQL port of wrap_pool_pertable
 # (pgloop/wrap_pool_pertable): the agent's ``import psycopg`` is rebound to the
@@ -1010,6 +1036,7 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     _noprefix = str(variant).endswith(_NOPREFIX_SUFFIX)
     _noloop_new = str(variant).endswith(_NOLOOP_NEWPROMPT_SUFFIX)
     _noloop = _noloop_new or str(variant).endswith(_NOLOOP_SUFFIX)
+    _mode = _loop_mode(variant)
     variant = _base_variant(variant)
     work = folder / "work"
     work.mkdir(parents=True, exist_ok=True)
@@ -1059,6 +1086,9 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     if _noloop:
         (folder / _NOLOOP_MARKER).write_text("")
         print(f"[duckloop] no-loop ablation: wrote {_NOLOOP_MARKER} (con.loop removed)")
+    if _mode:
+        (folder / _LOOP_MODE_MARKER).write_text(_mode)
+        print(f"[duckloop] loop-mode ablation: wrote {_LOOP_MODE_MARKER} ({_mode})")
     print(f"[duckloop] assembled {variant} package -> {dst} (outside agent cwd {work})")
 
     # 3. Build the sample(s) from work/db.duckdb, then relocate to <folder>
@@ -1109,8 +1139,10 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
     # Share another task's db_cache when the synthesized db + samples are identical.
     _ctask = _DB_CACHE_ALIAS.get(task_name, task_name)
 
-    def _build_and_place(out_name, ratio, minr, maxr):
-        out = sample_dir / out_name
+    def _build_and_place(out_name, ratio, minr, maxr, dst_name=None):
+        # ``dst_name``: place under another name (v1 stages the larger sample as
+        # the only one, db.sample.duckdb); ``out_name`` stays the cache key.
+        out = sample_dir / (dst_name or out_name)
         if _dbcache is not None:
             try:
                 if _dbcache.place_sample(_ctask, sf, out_name, ratio, minr, maxr, out):
@@ -1166,25 +1198,54 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         # other cached tiers (e.g. 20k / 200k); default 100k small, 1m large.
         _ksmall = os.environ.get("DUCKLOOP_PERTABLE_SMALL", "100k")
         _klarge = os.environ.get("DUCKLOOP_PERTABLE_LARGE", "1m")
-        if not _dbcache.place_pertable_sample(_ctask, sf, _klarge,
-                                              sample_dir / "db.sample.large.duckdb"):
-            raise FileNotFoundError(
-                f"no cached pertable{_klarge} primary (db.sample.pertable{_klarge}.duckdb) for "
-                f"task {_ctask!r} sf{sf}; build it with "
-                f"test_cte_sampling/build_pertable_sample.py.")
-        if not _dbcache.place_pertable_sample(_ctask, sf, _ksmall,
-                                              sample_dir / "db.sample.duckdb"):
-            raise FileNotFoundError(
-                f"no cached pertable{_ksmall} primary (db.sample.pertable{_ksmall}.duckdb) "
-                f"for task {_ctask!r} sf{sf}; build it with "
-                f"test_cte_sampling/build_pertable_sample.py.")
-        _sreps = _dbcache.place_pertable_replicas(
-            _ctask, sf, _ksmall, sample_dir, dst_prefix="db.sample.rep")
-        _lreps = _dbcache.place_pertable_replicas(
-            _ctask, sf, _klarge, sample_dir, dst_prefix="db.sample.large.rep")
-        print(f"[duckloop] wrap_pool_pertable: placed pertable{_ksmall} primary + "
-              f"{len(_sreps)} replica(s) and pertable{_klarge} primary + {len(_lreps)} "
-              f"replica(s) -> {sample_dir}")
+        if _mode == "v1":
+            # v1: ONE sample -- the larger tier, under the small-sample names
+            # (db.sample.duckdb + db.sample.rep*), so nothing reveals a smaller one.
+            if not _dbcache.place_pertable_sample(_ctask, sf, _klarge,
+                                                  sample_dir / "db.sample.duckdb"):
+                raise FileNotFoundError(
+                    f"no cached pertable{_klarge} primary (db.sample.pertable{_klarge}.duckdb) "
+                    f"for task {_ctask!r} sf{sf}; build it with "
+                    f"test_cte_sampling/build_pertable_sample.py.")
+            _reps1 = _dbcache.place_pertable_replicas(
+                _ctask, sf, _klarge, sample_dir, dst_prefix="db.sample.rep")
+            print(f"[duckloop] wrap_pool_pertable v1: placed pertable{_klarge} primary + "
+                  f"{len(_reps1)} replica(s) as the ONLY sample -> {sample_dir}")
+        else:
+            if not _dbcache.place_pertable_sample(_ctask, sf, _klarge,
+                                                  sample_dir / "db.sample.large.duckdb"):
+                raise FileNotFoundError(
+                    f"no cached pertable{_klarge} primary (db.sample.pertable{_klarge}.duckdb) for "
+                    f"task {_ctask!r} sf{sf}; build it with "
+                    f"test_cte_sampling/build_pertable_sample.py.")
+            if not _dbcache.place_pertable_sample(_ctask, sf, _ksmall,
+                                                  sample_dir / "db.sample.duckdb"):
+                raise FileNotFoundError(
+                    f"no cached pertable{_ksmall} primary (db.sample.pertable{_ksmall}.duckdb) "
+                    f"for task {_ctask!r} sf{sf}; build it with "
+                    f"test_cte_sampling/build_pertable_sample.py.")
+            _sreps = _dbcache.place_pertable_replicas(
+                _ctask, sf, _ksmall, sample_dir, dst_prefix="db.sample.rep")
+            _lreps = _dbcache.place_pertable_replicas(
+                _ctask, sf, _klarge, sample_dir, dst_prefix="db.sample.large.rep")
+            print(f"[duckloop] wrap_pool_pertable: placed pertable{_ksmall} primary + "
+                  f"{len(_sreps)} replica(s) and pertable{_klarge} primary + {len(_lreps)} "
+                  f"replica(s) -> {sample_dir}")
+    elif _mode == "v1":
+        # v1 on a ratio-sample task: ONE sample -- the larger ratio sample (+ its
+        # cached replicas) under the small-sample names (db.sample.duckdb /
+        # db.sample.rep*); the cache keys stay the larger sample's.
+        print(f"[duckloop] v1: staging only the larger sample as db.sample.duckdb")
+        _build_and_place("db.sample.large.duckdb", rl, ml, xl, dst_name="db.sample.duckdb")
+        if _dbcache is not None:
+            try:
+                _reps1 = _dbcache.place_replicas(
+                    _ctask, sf, "db.sample.large.duckdb", rl, ml, xl, sample_dir,
+                    dst_prefix="db.sample.rep")
+                print(f"[duckloop] v1: staged {len(_reps1)} replicate sample(s) "
+                      f"for cross-sample stddev -> {sample_dir}")
+            except Exception as e:
+                print(f"[duckloop] v1 replica staging skipped ({e})")
     else:
         if two_sample:
             print(f"[duckloop] sf={sf}: building two samples (larger first)")
@@ -1244,6 +1305,21 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
             readme_path = _WRAP_POOL_README_LARGE if two_sample else _WRAP_POOL_README_SMALL
         if not readme_path.is_file():
             readme_path = _WRAP_README_LARGE if two_sample else _WRAP_README_SMALL
+    elif _mode:
+        # Loop-mode manual (wrap_pool_large_newprompt.md, the R-prompt README,
+        # edited for the mode). No fallback; it wins over DUCKLOOP_README.
+        readme_path = _LOOP_MODE_README[_mode]
+        if os.environ.get("DUCKLOOP_README"):
+            print(f"[duckloop] loop mode {_mode}: ignoring DUCKLOOP_README="
+                  f"{os.environ['DUCKLOOP_README']} (the mode ships its own README)")
+        if not readme_path.is_file():
+            raise FileNotFoundError(f"{readme_path} not found (needed by loop mode {_mode})")
+    elif variant == "wrap_pool_pertable" and os.environ.get("DUCKLOOP_README"):
+        # README override (env DUCKLOOP_README = a file name in duckloop_readmes/),
+        # e.g. wrap_pool_large_newprompt_gemini.md. No fallback: a missing file is an error.
+        readme_path = REPO_ROOT / "duckloop_readmes" / os.environ["DUCKLOOP_README"]
+        if not readme_path.is_file():
+            raise FileNotFoundError(f"DUCKLOOP_README: {readme_path} not found")
     elif variant == "wrap_pool_pertable":
         # Prefer the variant's own README; fall back to wrap_pool's, then wrap's.
         readme_path = _WRAP_POOL_PERTABLE_README_LARGE if two_sample else _WRAP_POOL_PERTABLE_README_SMALL
@@ -1279,11 +1355,12 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
             print(f"[duckloop] WARNING: no {sc.name}; README uses the sampling ratio")
         return f"{ratio * 100:g}"
 
+    # v1: db.sample.duckdb IS the larger sample (its ratio, for the fallback).
     _small_pct = (_os.environ.get("DUCKLOOP_SAMPLE_RATIO_PCT")
-                  or _actual_pct("db.sample.duckdb", sample_ratio))
+                  or _actual_pct("db.sample.duckdb", rl if _mode == "v1" else sample_ratio))
     readme = readme.replace("{{sample_ratio}}", _small_pct)
     _msg = f"small={_small_pct}%"
-    if two_sample:
+    if two_sample and _mode != "v1":
         _large_pct = (_os.environ.get("DUCKLOOP_SAMPLE_RATIO_LARGE_PCT")
                       or _actual_pct("db.sample.large.duckdb", rl))
         readme = readme.replace("{{sample_ratio_large}}", _large_pct)
@@ -1293,6 +1370,8 @@ def _setup_wrap_variant(folder: Path, *, sample_ratio, min_rows, max_rows,
         # con.loop prefix sub-sample rows for this (task, sf), read by
         # wrap_agent_env -> DUCKLOOP_SUBSAMPLE (same table as pgloop).
         _sub = _loop_subsample(_ctask, sf)
+        if _mode == "v1":       # the one sample is the larger tier: its sub-sample size
+            _sub = (_sub[1], _sub[1])
         (folder / _SUBSAMPLE_MARKER).write_text(",".join(str(n) for n in _sub))
         print(f"[duckloop] con.loop sub-sample rows (small, large) = {_sub}")
     # Ship the README as a SEPARATE file (loop_augmented_duckdb.md) next to

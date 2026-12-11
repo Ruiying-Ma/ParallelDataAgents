@@ -1,0 +1,53 @@
+# variant=wrap_pool_pertable_v3 scenario=loop stdin='y\ny\ny\ny\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+Materializing prefix as in-memory table(s) j for the estimation run...
+	20.3 ms
+
+Estimating the sweep on a sample...
+	     done     elapsed       avg/q         ETA
+	     8/20     12.2 ms      1.5 ms     18.4 ms
+
+Estimated results for the first batch (8 of 20 queries):
+col  kind         r    n
+  b valve  0.016774 2020
+  b motor  0.009902 1972
+  a motor -0.000943 1972
+  a valve -0.005418 2020
+  b  pump -0.012568 1996
+  a   fan -0.025886 1989
+  b   fan -0.029583 1989
+  a  pump -0.035021 1996
+
+Running all 20 queries on a larger sample is estimated at 597.2 ms (materialization 291.3 ms, query execution 305.9 ms). Proceed to a larger sample? [Y/N]: 
+Running all 20 queries on a larger sample...
+Materializing prefix as in-memory table(s) j for the larger sample run...
+	76.4 ms
+	     done     elapsed       avg/q         ETA
+	    20/20     27.7 ms      1.4 ms      0.0 ms
+
+Results over a larger sample (20 rows returned):
+col  kind         r     n
+  c motor  0.990309 19961
+  c   fan  0.990301 20238
+  c valve  0.990266 20000
+  c  pump  0.990259 19935
+  d valve  0.012507 20000
+  d   fan  0.007809 20238
+  a   fan  0.007549 20238
+  a valve  0.007398 20000
+  a  pump  0.006752 19935
+  d  pump  0.005312 19935
+  e valve  0.002306 20000
+  e   fan  0.002077 20238
+  e motor  0.000965 19961
+  e  pump  0.000567 19935
+  a motor  0.000222 19961
+  b   fan -0.002205 20238
+  b valve -0.003592 20000
+  b  pump -0.007919 19935
+  d motor -0.008902 19961
+  b motor -0.011170 19961
+
+For the top-1 query, the standard deviation across 5 larger samples is: r = 9.244e-05, n = 152.6.
+[test] con.loop returned 20 rows; top row: {'col': 'c', 'kind': 'motor', 'r': 0.9903089511206058, 'n': 19961}

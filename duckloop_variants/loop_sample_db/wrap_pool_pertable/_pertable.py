@@ -68,6 +68,31 @@ _SMALL_SUBSAMPLE, _LARGE_SUBSAMPLE = _subsample_rows()
 _LARGE_TIER_TIMEOUT_S = 3600.0
 
 
+# Loop-mode ablations (wrap_pool_pertable_v1 / _v2 / _v3): the runner drops
+# ``.duckloop_mode`` (holding the mode name) next to the package. No marker = the
+# default flow described in the module docstring.
+#   v1: ONE sample (the runner stages only the larger tier, as db.sample.*).
+#       con.loop runs every query on it, no prompt; con.execute runs on the full
+#       data directly.
+#   v2: con.loop runs the whole small pass without the first-batch stop.
+#   v3: con.loop stops after the first batch and then runs ALL queries on the
+#       larger sample (no rest-of-small pass, no top_k / top_p trimming).
+# Every mode runs without any per-query kill limit (and so no ``killed`` column).
+def _read_mode():
+    marker = Path(__file__).resolve().parent.parent / ".duckloop_mode"
+    try:
+        mode = marker.read_text().strip()
+    except OSError:
+        return ""
+    if mode not in ("v1", "v2", "v3"):
+        raise ValueError(f"duckloop: unknown loop mode {mode!r} in {marker}")
+    return mode
+
+
+_MODE = _read_mode()
+_NO_KILL = bool(_MODE)
+
+
 # ── shared small helpers ─────────────────────────────────────────────────────
 def _restore_cfg(con, memory_limit, threads):
     """Re-apply the caller's FULL memory_limit / threads to ``con`` (undo a
@@ -364,9 +389,10 @@ def _run_pool_mem(conn, eff_prefix, indexed_chunks, sql_params, *, total_queries
                 cur.interrupt()
             except Exception:
                 pass
-        timer = threading.Timer(timeout, _kill)
+        timer = None if _NO_KILL else threading.Timer(timeout, _kill)
         t0 = time.perf_counter()
-        timer.start()
+        if timer is not None:
+            timer.start()
         try:
             df = cur.execute(eff_prefix + _sample._wrap(idx, part), sql_params).df()
             dt = time.perf_counter() - t0
@@ -387,7 +413,8 @@ def _run_pool_mem(conn, eff_prefix, indexed_chunks, sql_params, *, total_queries
                 return True
             raise
         finally:
-            timer.cancel()
+            if timer is not None:
+                timer.cancel()
 
     def _interrupt_all():
         with lock:
@@ -399,14 +426,16 @@ def _run_pool_mem(conn, eff_prefix, indexed_chunks, sql_params, *, total_queries
     def _row(ran_now, elapsed_now):   # one progress-table row (incl. running kills)
         avg = elapsed_now / ran_now if ran_now else 0.0
         eta = max(total_queries - ran_now, 0) * avg
+        killed = "" if _NO_KILL else f"  {len(discarded):>7}"
         print(f"\t{f'{ran_now}/{total_queries}':>9}  {_sample._fmt_dur(elapsed_now):>10}  "
-              f"{_sample._fmt_dur(avg):>10}  {_sample._fmt_dur(eta):>10}  "
-              f"{len(discarded):>7}", flush=True)
+              f"{_sample._fmt_dur(avg):>10}  {_sample._fmt_dur(eta):>10}"
+              f"{killed}", flush=True)
         _speculate.mark(ctl)
 
     if batch_index_offset == 0 and not state.header:   # header once, before the first row
-        print(f"\t{'done':>9}  {'elapsed':>10}  {'avg/q':>10}  {'ETA':>10}  "
-              f"{'killed':>7}", flush=True)
+        killed = "" if _NO_KILL else f"  {'killed':>7}"
+        print(f"\t{'done':>9}  {'elapsed':>10}  {'avg/q':>10}  {'ETA':>10}"
+              f"{killed}", flush=True)
         state.header = True
         _speculate.mark(ctl)
     # a resumed pass continues the table: counts and elapsed of the stopped call(s)
@@ -603,6 +632,9 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
     if _af_tokens:
         print(_materialize.autofix_log_line(_af_tokens, _af_ok, running="query"),
               flush=True)
+    if _MODE == "v1":
+        return _run_exec_full(sample_conn, query, parameters, original_path=original_path,
+                              threads=threads, memory_limit=memory_limit, logger=logger)
     sample_path = _sample._database_path(sample_conn)
 
     # Equal budget across all small samples: primary + replicas each get /(#reps+1).
@@ -806,6 +838,61 @@ def run_exec(sample_conn, query, parameters=None, *, original_path=None,
                 c.close()
 
 
+def _run_exec_full(sample_conn, query, parameters, *, original_path, threads,
+                   memory_limit, logger):
+    """v1 con.execute: the query runs on the FULL data directly, at the full
+    budget (no sample tiers, no stddev, no estimate, no prompt). Prints what the
+    default flow's full-data stage prints. An in-memory connection has no full
+    database, so the query runs on it as-is."""
+    if not original_path:
+        cur = (sample_conn.execute(query, parameters) if parameters is not None
+               else sample_conn.execute(query))
+        if getattr(sample_conn, "description", None) is None:
+            return _sample._ExecResult(None)
+        return _sample._ExecResult(cur.df())
+    full_conn = _sample._open_full_connection(original_path, threads, memory_limit,
+                                              forbid_spill=True)
+    try:
+        cur = full_conn.cursor()
+        _sample._set_progress_bar(cur, False)
+        if logger is not None:
+            logger.event("exec_start", kind="full")
+        try:
+            with _ProgressBar(cur):
+                t1 = time.perf_counter()
+                (cur.execute(query, parameters) if parameters is not None
+                 else cur.execute(query))
+                df = cur.df() if cur.description is not None else None
+                dur = time.perf_counter() - t1
+        except Exception as e:
+            if _sample._is_spill_error(e):
+                print(f"\n{_sample._spill_msg('the full data')}", flush=True)
+                return _sample._ExecResult(None)
+            raise
+        finally:
+            with contextlib.suppress(Exception):
+                cur.close()
+        if logger is not None:
+            logger.event("exec_end", kind="full")
+        if df is None:
+            return _sample._ExecResult(None)
+        tier_name = Path(original_path).name
+        print(flush=True)
+        if _sample._print_results_capped(
+            f"Query results on the full data {tier_name} ({len(df)} rows)"
+            if len(df) <= _sample._ROW_DISPLAY_CAP
+            else f"Query results on the full data {tier_name}",
+            df):
+            dumped = _sample._dump_full_result(df)
+            if dumped:
+                print(f"The full result is stored in {dumped.path} (~{dumped.tokens} tokens, {dumped.lines} lines)", flush=True)
+        print(f"Elapsed on the full data: {_sample._fmt_dur(dur)}.", flush=True)
+        return _sample._ExecResult(df)
+    finally:
+        with contextlib.suppress(Exception):
+            full_conn.close()
+
+
 def _exec_tier_stage(tier, tier_conn, query, parameters, memory_limit, threads,
                      kind, logger):
     """The run of one escalation tier as a resumable speculation stage. LARGER
@@ -938,6 +1025,45 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             print(f"... and {n_killed - _sample._DISCARD_PREVIEW} more; {where}",
                   flush=True)
 
+    def _v1_results():
+        """v1: the one pass is final -- show its results (ordered by ``order_by``;
+        no trimming) and the top-1 stddev across the replicas, then return."""
+        result = _sample._finalize(S.combined, order_cols, param_keys, param_combos)
+        print(flush=True)
+        if _sample._print_results_capped(
+            f"Results over the sample ({len(result)} rows returned)"
+            if len(result) <= _sample._ROW_DISPLAY_CAP
+            else "Results over the sample",
+            result,
+        ):
+            dumped = _sample._dump_full_result(result)
+            if dumped:
+                print(f"The full result is stored in {dumped.path} (~{dumped.tokens} tokens, {dumped.lines} lines)", flush=True)
+        try:
+            top1 = _v1_top1(S.combined)
+            primary = (S.combined[S.combined[_sample._QIDX] == top1]
+                       .drop(columns=[_sample._QIDX]).reset_index(drop=True))
+            if _stddev.numeric_columns(primary):
+                reps = _stddev.run_top1_subsampled_on_replicas(
+                    prefix, parts[top1], _SMALL_SUBSAMPLE, sql_params,
+                    memory_limit=memory_limit, threads=threads)
+                line = _stddev.format_line(
+                    "the top-1 query", [primary] + reps,
+                    ordered=_stddev.is_ordered(parts[top1]), sample_word="")
+                if line:
+                    print("\n" + line, flush=True)
+        except Exception:
+            pass
+        return _speculate.Done(result)
+
+    def _v1_top1(combined):
+        qids = combined[_sample._QIDX]
+        if order_cols:
+            ranked = _sample._rank(combined, order_cols)
+            if ranked is not None and not ranked.empty:
+                return int(ranked[_sample._QIDX].iloc[0])
+        return int(qids.min())
+
     # ---- steps (``_speculate.run_chain``: live up to the first prompt, then
     # ---- chained in the background through every remaining step) ----
     def s_first(ctl):
@@ -948,17 +1074,22 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         S.sample_path = _sample._database_path(conn)
         S.use_pool = n_queries > 1
         S.eff_sample, S.mat_dur, S.scratch = _prepare_prefix(
-            conn, prefix, "estimation", n_queries, _SMALL_SUBSAMPLE)
+            conn, prefix, "sample" if _MODE == "v1" else "estimation", n_queries,
+            _SMALL_SUBSAMPLE)
         if S.use_pool:
             _run = functools.partial(_run_pool_mem, scratch=S.scratch)
         else:
             def _run(*a, **k):   # inline path: same 5-tuple contract, no discards
                 c, r, e, pq = _sample._run_batches(*a, **k)
                 return c, r, e, pq, []
-        print("\nEstimating the sweep on a sample...", flush=True)
+        if _MODE == "v1":
+            print(f"\nRunning all {n_queries} queries on the sample...", flush=True)
+        else:
+            print("\nEstimating the sweep on a sample...", flush=True)
+        # v1 / v2: the whole pass in one go (no first-batch stop).
         S.combined, S.ran, S.elapsed, S.per_q, disc0 = _run(
-            sample_conn, S.eff_sample, indexed[:1], sql_params,
-            total_queries=n_queries, logger=logger, kind="sample",
+            sample_conn, S.eff_sample, indexed if _MODE in ("v1", "v2") else indexed[:1],
+            sql_params, total_queries=n_queries, logger=logger, kind="sample",
         )
         S.discarded += disc0
         if S.combined is None:
@@ -972,8 +1103,10 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             )
             _report_discards(None, None)
             return _speculate.Done(_pd.DataFrame())
-        S.rest = indexed[1:]
-        if not S.rest:
+        if _MODE == "v1":
+            return _v1_results()
+        S.rest = [] if _MODE in ("v2", "v3") else indexed[1:]
+        if not S.rest and _MODE != "v3":
             return _speculate.NEXT
         # ---- INTERACTION 1: pause after the first batch ----
         print(flush=True)
@@ -981,6 +1114,11 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         _sample._print_results_capped(
             f"Estimated results for the first batch "
             f"({S.ran} of {n_queries} queries)", first)
+        if _MODE == "v3":
+            # s_summary / s_estimate / s_small_stddev then set up, estimate and
+            # ask for ALL queries on the larger sample.
+            S.first = first
+            return _speculate.NEXT
         avg = S.elapsed / S.ran if S.ran else 0.0
         eta = max(n_queries - S.ran, 0) * avg
         S.rest_state = _PoolState()
@@ -1021,6 +1159,12 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
 
     def s_summary(ctl):
         """Sample pass complete: show all results; survivors; the tier."""
+        if _MODE == "v3":
+            # Only the first batch ran on the small sample (already shown); EVERY
+            # query goes to the larger sample, untrimmed.
+            S.sample_results = S.first
+            S.survivors, S.trimmed = list(range(n_queries)), False
+            return _set_tier()
         S.sample_results = _sample._finalize(S.combined, order_cols, param_keys,
                                              param_combos)
         print(flush=True)
@@ -1062,6 +1206,9 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             )
             return _speculate.Done(
                 S.combined.iloc[0:0].drop(columns=[_sample._QIDX]).reset_index(drop=True))
+        return _set_tier()
+
+    def _set_tier():
         # ---- the ONE escalation tier (the larger sample; full only if none staged) ----
         S.small_sidecar = _sample._sidecar_for(S.sample_path)
         if large_path:
@@ -1100,11 +1247,18 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
             factor = work / S.elapsed
             if factor > 1:
                 per_q_est = {i: t / factor for i, t in S.per_q.items()}
+        # v3: only the first batch ran on the small sample. Estimate those queries
+        # on the tier, then extrapolate the query part to all N (x N / #measured).
+        est_idx = sorted(S.per_q) if _MODE == "v3" else S.survivors
         S.est = _estimate_loop_between(
-            sample_conn, S.tier_conn, parts, S.survivors, per_q_est, prefix, S.mat_dur,
+            sample_conn, S.tier_conn, parts, est_idx, per_q_est, prefix, S.mat_dur,
             sizes, n_rows_s=_SMALL_SUBSAMPLE,
             n_rows_f=None if tier["is_full"] else _LARGE_SUBSAMPLE,   # full tier: unsampled
             inline_s=not S.use_pool)
+        if _MODE == "v3" and est_idx and S.est[0] is not None:
+            total, est_mat, est_query, mat_spill, query_spill = S.est
+            est_query *= S.n_run / len(est_idx)
+            S.est = (est_mat + est_query, est_mat, est_query, mat_spill, query_spill)
         _speculate.check(ctl)
         return _speculate.NEXT
 
@@ -1113,30 +1267,32 @@ def run_passes(conn, prefix, chunks, sql_params, logger=None,
         10k loop `combined`; replicas run the top-1 over their OWN 10k reservoir
         sub-sample of the prefix (apples-to-apples), budget split across the
         replicas (/4). Numeric-output gate; never fatal. Then INTERACTION 2."""
-        try:
-            _qids = S.combined[_sample._QIDX]
-            if order_cols:
-                _ranked_s = _sample._rank(S.combined, order_cols)
-                _top1 = (int(_ranked_s[_sample._QIDX].iloc[0])
-                         if _ranked_s is not None and not _ranked_s.empty
-                         else int(_qids.min()))
-            else:
-                _top1 = int(_qids.min())
-            _primary_top1 = (S.combined[S.combined[_sample._QIDX] == _top1]
-                             .drop(columns=[_sample._QIDX]).reset_index(drop=True))
-            if _stddev.numeric_columns(_primary_top1):
-                _rep_dfs = _stddev.run_top1_subsampled_on_replicas(
-                    prefix, parts[_top1], _SMALL_SUBSAMPLE, sql_params,
-                    memory_limit=memory_limit, threads=threads, ctl=ctl)
-                _line = _stddev.format_line(
-                    "the top-1 query", [_primary_top1] + _rep_dfs,
-                    ordered=_stddev.is_ordered(parts[_top1]))
-                if _line:
-                    print("\n" + _line, flush=True)
-        except _speculate.Stopped:
-            raise
-        except Exception:
-            pass
+        # v3: no stddev at this stop (only the first batch ran on the small sample).
+        if _MODE != "v3":
+            try:
+                _qids = S.combined[_sample._QIDX]
+                if order_cols:
+                    _ranked_s = _sample._rank(S.combined, order_cols)
+                    _top1 = (int(_ranked_s[_sample._QIDX].iloc[0])
+                             if _ranked_s is not None and not _ranked_s.empty
+                             else int(_qids.min()))
+                else:
+                    _top1 = int(_qids.min())
+                _primary_top1 = (S.combined[S.combined[_sample._QIDX] == _top1]
+                                 .drop(columns=[_sample._QIDX]).reset_index(drop=True))
+                if _stddev.numeric_columns(_primary_top1):
+                    _rep_dfs = _stddev.run_top1_subsampled_on_replicas(
+                        prefix, parts[_top1], _SMALL_SUBSAMPLE, sql_params,
+                        memory_limit=memory_limit, threads=threads, ctl=ctl)
+                    _line = _stddev.format_line(
+                        "the top-1 query", [_primary_top1] + _rep_dfs,
+                        ordered=_stddev.is_ordered(parts[_top1]))
+                    if _line:
+                        print("\n" + _line, flush=True)
+            except _speculate.Stopped:
+                raise
+            except Exception:
+                pass
         est_total, est_mat, est_query, mat_spill, query_spill = S.est
         spill_note = " (possible disk spill)"
 

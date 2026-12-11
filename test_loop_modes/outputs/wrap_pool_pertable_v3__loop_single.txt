@@ -1,0 +1,23 @@
+# variant=wrap_pool_pertable_v3 scenario=loop_single stdin='y\ny\ny\ny\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+
+Estimating the sweep on a sample...
+	     done     elapsed       avg/q         ETA
+	      1/1      5.4 ms      5.4 ms      0.0 ms
+
+Estimated results for the first batch (1 of 1 queries):
+col kind        r    n
+  c pump 0.990393 2015
+
+Running all 1 queries on a larger sample is estimated at 53.8 ms (materialization 0.0 ms, query execution 53.8 ms). Proceed to a larger sample? [Y/N]: 
+Running all 1 queries on a larger sample...
+	     done     elapsed       avg/q         ETA
+	      1/1    109.0 ms    109.0 ms      0.0 ms
+
+Results over a larger sample (1 rows returned):
+col kind        r     n
+  c pump 0.990296 19868
+
+For the top-1 query, the standard deviation across 5 larger samples is: r = 7.358e-05, n = 207.9.
+[test] con.loop returned 1 rows: [{'col': 'c', 'kind': 'pump', 'r': 0.9902963380714941, 'n': 19868}]

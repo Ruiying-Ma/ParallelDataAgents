@@ -1,0 +1,37 @@
+# variant=wrap_pool_pertable_v2 scenario=loop_decline stdin='n\nn\nn\nn\n'
+# work/.sample: ['db.sample.duckdb', 'db.sample.duckdb.sizes.json', 'db.sample.large.duckdb', 'db.sample.large.duckdb.sizes.json', 'db.sample.large.rep1.duckdb', 'db.sample.large.rep2.duckdb', 'db.sample.large.rep3.duckdb', 'db.sample.large.rep4.duckdb', 'db.sample.rep1.duckdb', 'db.sample.rep2.duckdb', 'db.sample.rep3.duckdb', 'db.sample.rep4.duckdb']
+
+Materializing prefix as in-memory table(s) j for the estimation run...
+	26.6 ms
+
+Estimating the sweep on a sample...
+	     done     elapsed       avg/q         ETA
+	    20/20     29.2 ms      1.5 ms      0.0 ms
+
+Estimated results for all 20 queries:
+col  kind         r    n
+  c motor  0.990648 1995
+  c valve  0.990447 2031
+  c  pump  0.990343 1975
+  c   fan  0.989892 1961
+  d valve  0.035527 2031
+  e valve  0.026747 2031
+  b valve  0.022622 2031
+  e motor  0.021121 1995
+  a valve  0.014572 2031
+  d motor  0.014511 1995
+  a  pump  0.014180 1975
+  a motor  0.009772 1995
+  e   fan  0.008104 1961
+  a   fan  0.005816 1961
+  b  pump -0.003082 1975
+  b motor -0.015099 1995
+  b   fan -0.015113 1961
+  d   fan -0.017122 1961
+  d  pump -0.027917 1975
+  e  pump -0.036222 1975
+
+For the top-1 query, the standard deviation across 5 small samples is: r = 0.0002327, n = 50.93.
+
+Running the top_k=0.1 (2) queries on a larger sample is estimated at 389.6 ms (materialization 352.1 ms, query execution 37.5 ms). Proceed to a larger sample? [Y/N]: Not proceeding to a larger sample; the results shown above are returned.
+[test] con.loop returned 20 rows; top row: {'col': 'c', 'kind': 'motor', 'r': 0.9906477237505943, 'n': 1995}
