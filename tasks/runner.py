@@ -324,7 +324,7 @@ _PYTHONPATH_VARIANTS = ("wrap", "wrap_pool", "wrap_pool_pertable",
 # ``wrap_pool_pertable_pg`` is the PostgreSQL port of wrap_pool_pertable
 # (pgloop/wrap_pool_pertable): the agent's ``import psycopg`` is rebound to the
 # pgloop package, and every tier is a prebuilt PostgreSQL database on this
-# worker (``parallel_vms/build_pg_cache.py``): <task>_sf<sf>_{s1..s5,l1..l5,full},
+# worker (``build_pg_cache.py``): <task>_sf<sf>_{s1..s5,l1..l5,full},
 # with sidecars in ~/pg_cache/<task>/sf<sf>/. Setup copies nothing -- it only
 # checks that the databases exist. Every later step (agent env, prompt, archive
 # cleanup) keys off the marker file ``_PG_MARKER`` that setup writes, since the
@@ -1486,7 +1486,7 @@ def _setup_pg_variant(folder: Path, *, sf, connector) -> None:
     if missing:
         raise FileNotFoundError(
             f"wrap_pool_pertable_pg: missing PostgreSQL database(s) {missing}; build "
-            f"them with parallel_vms/build_pg_cache.py --task {ctask} --sf {sf}.")
+            f"them with build_pg_cache.py --task {ctask} --sf {sf}.")
     sidecar_dir = _PG_CACHE_ROOT / ctask / f"sf{sf}"
     no_sc = [n for n in tiers["small"] + tiers["large"]
              if not (sidecar_dir / f"{n}.sizes.json").is_file()]

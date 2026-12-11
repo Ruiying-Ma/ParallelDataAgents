@@ -31,6 +31,10 @@ tasks/*/trials*/
 tasks/*/test*
 tasks/test*
 test*/
+!test_cte_sampling/
+test_cte_sampling/*
+!test_cte_sampling/build_pertable_sample.py
+!test_cte_sampling/common.py
 brainstorm_join_complexity.txt
 environment.yaml
 duckloop_events.jsonl
@@ -64,7 +68,8 @@ move_claude_to_trials.py
 parse_steps.py
 *trial*.sh
 task_vanilla_*_old.md
-parallel_vms/
+parallel_vms/*
+!parallel_vms/make_var_samples.py
 parallel_results/
 tmp_inspect_sample.py
 probe_*.py
@@ -304,3 +309,15 @@ read_unopt_ext/
 # duckloop cost-model design notes (code-adjacent docs, not committed with the code)
 duckloop_variants/loop_sample_db/wrap/plan_cost_spill_refinement.md
 duckloop_variants/loop_sample_db/wrap_pool_pertable/INMEM_PREFIX_PLAN.md
+
+# Tasks not used in the paper (not listed in README.md)
+tasks/correlated_pairs_v1/
+tasks/fd/
+tasks/fd_hard_b/
+tasks/fd_hard_c/
+tasks/gender_spending_pattern_a/
+tasks/gender_spending_pattern_d/
+tasks/habitual_returner_discovery/
+tasks/mv_staleness/
+tasks/trend_diagnosis_v2/
+tasks/view_reverse_engineering/
