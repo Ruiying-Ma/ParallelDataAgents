@@ -41,7 +41,7 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+REPO = Path(__file__).resolve().parent
 
 # ── TPC-DS primary keys, verbatim from the official tools/tpcds.sql ──────────
 # (24 tables; dbgen_version has none). Created as

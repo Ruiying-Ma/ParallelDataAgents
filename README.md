@@ -1,6 +1,6 @@
 # Guide
 
-This is the repository for [Guided Speculation for Efficient Agentic Exploration](./technical_report.pdf). Data and agentic trajectories are available on [Google Drive](https://drive.google.com/drive/folders/1gYr_-bu-Wyd3ODyx-SJaKxP-mgjJ4-zn?usp=drive_link).
+This is the repository for [Guided Speculation for Efficient Agentic Exploration](./technical_report.pdf). Data, prompts, and agentic trajectories are available on [Google Drive](https://drive.google.com/drive/folders/1gYr_-bu-Wyd3ODyx-SJaKxP-mgjJ4-zn?usp=drive_link).
 
 
 ## Prerequisites
@@ -40,10 +40,9 @@ python build_pg_cache.py --task <task> --sf <sf> --pg "host=localhost user=pgadm
 | T4: habitual returners | [`habitual_returner_discovery_v2`](./tasks/habitual_returner_discovery_v2/), [`habitual_returner_discovery_v2_v1`](./tasks/habitual_returner_discovery_v2_v1/) |
 | T5: trend diagnosis | [`trend_diagnosis_a`](./tasks/trend_diagnosis_a/), [`trend_diagnosis_a_c`](./tasks/trend_diagnosis_a_c/) |
 
-The prompt for each task is in `tasks/<task>/task_vanilla_cmpr_budg.md`. All agents tested in the paper share this prompt.
+The prompts for all tasks are on [Google Drive](https://drive.google.com/drive/folders/1c4Oer9vTrpQd-KFfVFUwsEk2wd96r2vJ). 
 
-The Guide agent's prompt also includes a description of the system ([DuckDB](./duckloop_readmes/wrap_pool_large_newprompt.md), 
-[PostgreSQL](./pgloop/readmes/wrap_pool_pertable_pg_large.md)).
+The Guide agent's prompt also includes a description of the system ([DuckDB](https://drive.google.com/file/d/1Xr4tzbWscZ2Mph-5qnEJGjX4hKwwSV4p/view), [PostgreSQL](https://drive.google.com/file/d/1u5de0S9MntTPHlP9HQx9sKPQUtBZ6_hT/view)).
 
 
 ## How to Run Agents

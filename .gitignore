@@ -321,3 +321,9 @@ tasks/habitual_returner_discovery/
 tasks/mv_staleness/
 tasks/trend_diagnosis_v2/
 tasks/view_reverse_engineering/
+
+# Paper experiment index (kept local)
+paper_metadata/
+
+# Paper trajectories (shared on Google Drive)
+traces.zip
